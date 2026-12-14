@@ -15,7 +15,7 @@ Because core RTL, static verification, formal ganging equivalence proofs, and `8
   - `8×4` `4×16` depth-8 probe (`49203431773`): `50,743` stdcells, `71.2%` post-CTS, **`104.61%` `Metal3` horizontal congestion** (6h DRT timeout).
   - `8×4` `4×12` depth-4 congestion fix (`49279736501`): dropped `Metal3` to **`56.74%` (`0` overflow, `-48.3%` wirelength)**, `0` DRC/LVS/Antenna/Hold, `35.61 MHz` slow corner.
   - Slow-corner slew/timing push (`49308955618` on `19c589e`): eliminated all `296` slew and `4` cap violations (`Metal3` `58.82%`, `0` overflow), reaching **`46.45 MHz`** (`-1.527 ns` setup WS, all `69` violating paths starting solely from `u_matchwire.merge01`).
-  - Targeted `gAllReg` + `6.5 ns` setup margin fix (`eca0db7` / `2256421`): pre-registered `gAllReg := d(6) & d(4) & d(5)` (`0` extra FFs), checked in real CIRCT-elaborated `src/MatchWireTop.v` with CI `git diff` drift guard (`3ff68f9`), all `test`/`formal`/`docs` green, and GDS build [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516) now running.
+  - Targeted `gAllReg` + `6.5 ns` setup margin fix (`eca0db7` / `2256421`): pre-registered `gAllReg := d(6) & d(4) & d(5)` (`0` extra FFs), checked in real CIRCT-elaborated `src/MatchWireTop.v` with CI `git diff` drift guard (`3ff68f9`), all `test`/`formal`/`docs` green, and **GDS build [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516) PASSED all 4 signoff jobs** (`gds`, `gl_test`, `precheck`, `viewer`): **`50.47 MHz`** (`+0.185 ns` slow setup WS) / `80.74 MHz` nom / `122.42 MHz` fast, **`55.64%` `Metal3`** (`0` overflow), **`51.04%` core utilization** (`40,351` active stdcells, `4,622` FFs), `1,865,533 µm` routed wirelength, `19.09 mW` nominal power, `0` DRC/LVS/Antenna/Slew/Cap/Hold errors, `10/10` Precheck, and `7/7` Gate-Level Simulation!
 - **Verification & Bring-Up Baseline Currently Green:**
   - `MatchWireVerifier.scala`: 15/15 built-in protocols `[PASS (STRICT)]`, including 2-FF 3-cycle self-readback hazard checks (`Option[Int]` + datapath `inA` consumers) and strict `EmitBitstreams` gate (`host/verified_bitstreams.json` + CI diff check).
   - `75,000`-cycle differential fuzzing (`50k` single-bank + `25k` 4-bank ganged vs. `GoldenModel.scala`).
@@ -26,11 +26,11 @@ Because core RTL, static verification, formal ganging equivalence proofs, and `8
 
 ## Redefined Weekly Master Plan (Dec 14, 2026 → Jan 18, 2027)
 
-### Week 1 (Dec 14–20, 2026) — `50 MHz` `8×4` GDS Signoff & Full `gl_test`
-- **Goals:**
-  - Confirm `49346351516` (`gAllReg` + `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`) closes **`>= 50.0 MHz`** in `nom_slow_1p08V_125C` with `0` hold, `0` slew, `0` cap, `0` DRC/LVS/Antenna errors, and `Metal3 < 70%` (`0` overflow).
-  - Pass Tiny Tapeout `precheck`, run all `7/7` `cocotb` tests under `GATES=yes` / `gl_test`, and inspect the deployed 3D GDS viewer (`https://ulriktj.github.io/matchwire-asic/`).
-- **Exit Gate:** Clean `8×4` GDS at `>= 50 MHz` worst corner + green `precheck` + `7/7` `gl_test`.
+### Week 1 (Dec 14–20, 2026) — `50 MHz` `8×4` GDS Signoff & Full `gl_test` ✅ COMPLETE (`49346351516`)
+- **Verified Results:**
+  - `49346351516` (`gAllReg` + `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`) closed **`50.4671 MHz`** (`+0.1851 ns` setup WS, `+0.4933 ns` hold WS) in `nom_slow_1p08V_125C`, `80.74 MHz` in `nom_typ`, and `122.42 MHz` in `nom_fast`, with `0` hold, `0` slew, `0` cap, `0` Magic/KLayout DRC, `0` LVS, and `0` Antenna errors, `55.64%` `Metal3` (`0` overflow), and `51.04%` stdcell utilization.
+  - Passed Tiny Tapeout `precheck` (`10/10`, including full KLayout SG13CMOS5L DRC), passed all `7/7` `cocotb` tests in Gate-Level Simulation (`gl_test`, `400.3 s`), and published the 3D GDS viewer (`https://ulriktj.github.io/matchwire-asic/`).
+- **Remaining Check:** Open the live 3D GDS viewer in browser and review routing/pad layout.
 
 ### Week 2 (Dec 21–27, 2026) — Unbounded Formal Upgrades & Protocol Showcase (Zero Silicon Risk)
 - **Goals:**
