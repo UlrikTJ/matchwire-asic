@@ -2,18 +2,19 @@ name: test
 on: [push, workflow_dispatch]
 jobs:
   test:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Install iverilog and verilator
-        shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog verilator
+      - name: Setup OSS CAD Suite (Verilator >= 5.036 + Icarus Verilog)
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      # Set Python up and install cocotb + protocol BFMs
+      # Set Python up AFTER OSS CAD Suite so actions/setup-python takes PATH priority
       - name: Setup python
         uses: actions/setup-python@v7
         with:
@@ -24,7 +25,7 @@ jobs:
         run: pip install -r test/requirements.txt
 
       - name: Setup JDK
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -40,8 +41,11 @@ jobs:
         working-directory: chisel
         run: sbt --batch test "runMain matchwire.EmitVerilog"
 
-      - name: Verilator static lint
-        run: verilator --lint-only -Wall -Wno-DECLFILENAME --top-module tt_um_matchwire src/project.v src/MatchWireTop.v
+      - name: Check simulator versions & Verilator static lint
+        run: |
+          verilator --version
+          iverilog -V | head -n 1
+          verilator --lint-only -Wall -Wno-DECLFILENAME --top-module tt_um_matchwire src/project.v src/MatchWireTop.v
 
       - name: Run cocotb tests (Verilator)
         run: |
