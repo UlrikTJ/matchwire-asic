@@ -426,13 +426,10 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.clock.step(4)
 
       val txBytes = Seq(0xa5, 0x3c)
-      spi.pushTx(0, txBytes)
-
       val highWidths = ArrayBuffer[Int]()
       var prevPin = 0
       var hiLen   = 0
-      var cyc     = 0
-      while (highWidths.length < 16 && cyc < 1200) {
+      spi.onCycle = () => {
         val pin = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
         if (pin == 1) {
           hiLen += 1
@@ -441,8 +438,14 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           hiLen = 0
         }
         prevPin = pin
-        dut.clock.step(1); cyc += 1
       }
+      spi.pushTx(0, txBytes)
+
+      var cyc = 0
+      while (highWidths.length < 16 && cyc < 1200) {
+        spi.step(1); cyc += 1
+      }
+      spi.onCycle = () => ()
 
       highWidths.length should be (16)
       val decoded = (0 until 2).map { byteIdx =>
@@ -474,26 +477,30 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.clock.step(4)
 
       val payload = Seq(0x3b, 0x4c) // 0x3b starts with MSB=0 -> !0 = 1 -> immediate rising edge on cycle 0
+      val rawSamples = ArrayBuffer[Int]()
+      var started = false
+      spi.onCycle = () => {
+        val pin = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        if (!started && pin == 1) started = true
+        if (started) rawSamples += pin
+      }
       spi.pushTx(0, payload)
 
-      // Capture pin until first rising edge, then sample midpoint of each half-bit across all 16 bits
       var waitCyc = 0
-      while (((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) == 0 && waitCyc < 300) {
-        dut.clock.step(1); waitCyc += 1
+      while (rawSamples.length < 16 * halfBit * 2 && waitCyc < 600) {
+        spi.step(1); waitCyc += 1
       }
-      waitCyc should be < 300
+      spi.onCycle = () => ()
 
-      // Now sitting at cycle 0 of bit 0's HALF_1 (length = 10 cycles); step to center of HALF_1
-      dut.clock.step(halfBit / 2)
-      val decoded = (0 until 2).map { _ =>
+      rawSamples.length should be >= (16 * halfBit * 2)
+      val decoded = (0 until 2).map { byteIdx =>
         var b = 0
-        for (_ <- 0 until 8) {
-          val h1 = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
-          dut.clock.step(halfBit)
-          val h2 = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        for (bitIdx <- 0 until 8) {
+          val base = (byteIdx * 8 + bitIdx) * halfBit * 2
+          val h1 = rawSamples(base + halfBit / 2)
+          val h2 = rawSamples(base + halfBit + halfBit / 2)
           h1 should not be h2 // Guaranteed mid-bit Manchester transition
           b = (b << 1) | h2
-          dut.clock.step(halfBit)
         }
         b
       }

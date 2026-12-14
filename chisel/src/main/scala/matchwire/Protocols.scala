@@ -229,11 +229,11 @@ object Protocols {
       Rule(Key(state = Some(WAIT_A), inARise = Some(1)),
            Act(STROBE, outA = OutOp.Drive1, timer = TimerOp.LoadT1, aux = AuxOp.Inc, evOut = EvOutOp.FireEv0),
            name = "photonic_coinc_ba"),
-      // Window timeout -> back to IDLE
-      Rule(Key(state = Some(WAIT_B), timerZero = Some(1)),
+      // Window timeout -> back to IDLE (only if matching photon did not arrive on boundary cycle)
+      Rule(Key(state = Some(WAIT_B), timerZero = Some(1), inBRise = Some(0)),
            Act(IDLE),
            name = "photonic_timeout_b"),
-      Rule(Key(state = Some(WAIT_A), timerZero = Some(1)),
+      Rule(Key(state = Some(WAIT_A), timerZero = Some(1), inARise = Some(0)),
            Act(IDLE),
            name = "photonic_timeout_a"),
       // End of strobe pulse
@@ -331,7 +331,7 @@ object Protocols {
     val RST_REC       = 3
     val SLOT_LO       = 4
     val SLOT_BODY     = 5
-    val SLOT_DONE     = 6
+    val SLOT_REC      = 6
     Seq(
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
            Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
@@ -360,13 +360,13 @@ object Protocols {
       Rule(Key(state = Some(SLOT_LO), timerZero = Some(1), srBit = Some(0)),
            Act(SLOT_BODY, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "ow_write0_hold"),
-      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1), cntZero = Some(0)),
+      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1)),
+           Act(SLOT_REC, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "ow_slot_rec"),
+      Rule(Key(state = Some(SLOT_REC), timerZero = Some(1), cntZero = Some(0)),
            Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec),
            name = "ow_next_bit"),
-      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1), cntZero = Some(1)),
-           Act(SLOT_DONE, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
-           name = "ow_byte_rec"),
-      Rule(Key(state = Some(SLOT_DONE), timerZero = Some(1)),
+      Rule(Key(state = Some(SLOT_REC), timerZero = Some(1), cntZero = Some(1)),
            Act(IDLE, outA = OutOp.Drive1),
            name = "ow_done")
     )
@@ -436,7 +436,7 @@ object Protocols {
       Rule(Key(state = Some(WAIT_B), inBRise = Some(1)),
            Act(CAP_B_HI, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, aux = AuxOp.Inc, evOut = EvOutOp.FireEv0),
            name = "pt_coinc_b_lo"),
-      Rule(Key(state = Some(WAIT_B), timerZero = Some(1)),
+      Rule(Key(state = Some(WAIT_B), timerZero = Some(1), inBRise = Some(0)),
            Act(IDLE),
            name = "pt_timeout"),
       Rule(Key(state = Some(CAP_B_HI)),
