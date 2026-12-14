@@ -2,7 +2,7 @@ package matchwire
 
 import chisel3._
 import chisel3.util._
-import circt.stage.ChiselStage
+import _root_.circt.stage.ChiselStage
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
