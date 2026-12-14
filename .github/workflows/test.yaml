@@ -1,5 +1,8 @@
 name: test
 on: [push, workflow_dispatch]
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   chisel-and-verilator:
     runs-on: ubuntu-24.04

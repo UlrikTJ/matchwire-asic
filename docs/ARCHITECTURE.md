@@ -31,7 +31,7 @@ Instead of a monolithic 64-rule CAM with wide routing and a 64-to-1 priority enc
                       ┌──────────────────────────────────┐
                       │  EngineDatapath E0, E1, E2, E3   │
                       │  (state, timer, sr, aux, crc,    │
-                      │   4-deep TX/RX FIFOs)            │
+                      │   8-deep TX/RX FIFOs, timestamp) │
                       └───────────────┬──────────────────┘
                                       │
           ┌───────────────────────────┴───────────────────────────┐
@@ -116,7 +116,7 @@ To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416
 | `0x01` | `WRITE_STAGING` | 1–9 bytes | Shifts bytes into the 72-bit staging register |
 | `0x02` | `COMMIT_RULE` | `[rule_idx[5:0]]` | 1-hot writes staging register into rule `rule_idx` (`bank = rule_idx[5:4]`), gated by `!bank_locked[bank]` |
 | `0x03` | `WRITE_CFG` | `[addr, data_bytes...]` | Writes global (`run_en`, `merge_*`, `od_mask`, pin muxes, `crc_poly`, `crc_init_ones`, `crc_xorout`) or per-engine (`T0`, `T1`, `N_cfg`, `AUX_cfg`, `CONST_cfg`, `msb_first`, `ev_in_sel`, `wdog_limit`) registers |
-| `0x04` | `READ_STATUS` | `[status_0, status_1, ...]` | Reads `run_en`, FIFO levels/sticky overflow-underflow flags, `wdog_fault[3:0]`, and `write_locked_err` |
+| `0x04` | `READ_STATUS` | `[status_addr] → byte` | Reads `RunWdog` (`0x00`), `FifoFlags` (`0x01`), `StickyErr` (`0x02`), `Eng0..3State` (`0x03`, `0x05..0x07`), `WhoAmI` (`0x04`=`0xA5`), `TimestampLo/Hi` (`0x08/0x09`) |
 | `0x05` | `PUSH_TX` | `[engine_id[1:0]], byte` | Pushes 1 byte into `E[engine_id]` TX FIFO |
 | `0x06` | `POP_RX` | `[engine_id[1:0]] → byte` | Pops 1 byte from `E[engine_id]` RX FIFO onto `host_miso` |
 
@@ -132,7 +132,8 @@ Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
 * **`aux[3:0]` + `AUX_cfg[3:0]`:** Separate 4-bit auxiliary counter with its own dedicated reload preset `AUX_cfg` (e.g., bit-stuffing run-length tracking independent of `bitcnt`).
 * **`sr[7:0]` + `CONST_cfg[7:0]` + `last_sampled_bit`:** 8-bit shift register (configurable `msb_first`) and 1-bit `same_bit = (inA == last_sampled_bit)` comparator for NRZI, Manchester, and bit-stuffing.
 * **`crc[15:0]`:** 16-bit programmable LFSR with shared `crc_poly[15:0]`, 1-bit `crc_init_ones` (seeds `0xFFFF` vs `0x0000` on `RESET`), and 1-bit `crc_xorout` (optional bitwise invert on `LOAD_CRC_LO/HI`).
-* **4-deep TX FIFO & 4-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
+* **8-deep TX FIFO & 8-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
+* **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable over Host SPI (`0x08/0x09`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` for tear-free `LOAD_TIMER_HI`).
 * **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
 
 ---
@@ -216,7 +217,7 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 | UART RX (with glitch filter) | ~7 | 1×16 | `T1 = 0.5T` start-bit center sample + `T0 = 1.0T` |
 | I²C Master (open-drain + clock stretch + ACK/NACK) | ~13 | 1×16 | Full TX+RX+Repeated START ~20–24 rules in `2×32` bank |
 | Photonic Coincidence Window + 1-Cycle Switch Strobe | ~7 | 1×16 | Cross-engine `ev_bus` triggers SPI DAC + UART log |
-| **Stretch:** 1-Wire / WS2812, Manchester/PPM + CRC, CAN/USB-LS bit-stuffing | 12–28 | `1×16` / `2×32` | Uses `same_bit`, `aux`, and `crc_poly` |
+| **Stretch:** WS2812B, Manchester TX, 1-Wire Master, PS/2 RX, Photonic Timestamp, Framed CRC-16 Packet | 5–19 | `1×16` / `2×32` | Uses `same_bit`, `aux`, `crc_poly`, and atomic 16-bit `timestamp` |
 
 ### Realistic Area Budget (`ihp-sg13cmos5l`, `8×4` Tiles ≈ 1.1–1.22 mm²)
 * **TCAM storage (64 rules × 69 FFs):** ~4,416 FFs

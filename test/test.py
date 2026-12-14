@@ -32,7 +32,13 @@ CFG_ENG0_WDOG_LO  = 0x48
 STAT_RUN_WDOG   = 0x00
 STAT_FIFO_FLAGS = 0x01
 STAT_STICKY_ERR = 0x02
+STAT_ENG0_STATE = 0x03
 STAT_WHOAMI     = 0x04
+STAT_ENG1_STATE = 0x05
+STAT_ENG2_STATE = 0x06
+STAT_ENG3_STATE = 0x07
+STAT_TS_LO      = 0x08
+STAT_TS_HI      = 0x09
 
 
 def pack_rule(key_val=0, key_mask=0, valid=True,
@@ -249,3 +255,38 @@ async def test_uart_rx_with_baud_drift(dut):
         received.append(rx[-1])
 
     assert bytes(received) == msg, f"Expected {msg!r}, got {bytes(received)!r}"
+
+
+@cocotb.test()
+async def test_multi_engine_and_ganging(dut):
+    spi = await setup_dut(dut)
+
+    # 1. Verify 16-bit free-running timestamp advances cleanly across rollover
+    t0_lo = await read_status(spi, STAT_TS_LO)
+    t0_hi = await read_status(spi, STAT_TS_HI)
+    t0 = (t0_hi << 8) | t0_lo
+    await ClockCycles(dut.clk, 300)
+    t1_lo = await read_status(spi, STAT_TS_LO)
+    t1_hi = await read_status(spi, STAT_TS_HI)
+    t1 = (t1_hi << 8) | t1_lo
+    assert ((t1 - t0) & 0xFFFF) >= 300, f"Timestamp delta too small: t0={t0}, t1={t1}"
+
+    # 2. Test 2x32 Bank 0+1 ganging (rule in Bank 1 index 16 drives E0!) + concurrent E2
+    blank = pack_rule(valid=False)
+    for i in range(16):
+        await commit_rule(spi, i, blank)
+    await commit_rule(spi, 16, pack_rule(*make_key(state=0), True, next_state=2, out_a=2))
+    await commit_rule(spi, 17, pack_rule(*make_key(state=2), True, next_state=2, out_a=2))
+    await commit_rule(spi, 32, pack_rule(*make_key(state=0), True, next_state=3, out_a=2))
+    await commit_rule(spi, 33, pack_rule(*make_key(state=3), True, next_state=3, out_a=2))
+
+    # uo_out[2] (uart_tx_pin) = E0.outA (0x00), uo_out[3] = E2.outA (0x06)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x06)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x15)  # merge01=1, run_en[0]=1, run_en[2]=1
+    await ClockCycles(dut.clk, 5)
+
+    assert await read_status(spi, STAT_ENG0_STATE) == 2
+    assert await read_status(spi, STAT_ENG1_STATE) == 0  # E1 frozen under merge01
+    assert await read_status(spi, STAT_ENG2_STATE) == 3
+    assert int(dut.uart_tx_pin.value) == 1
+    assert ((int(dut.uo_out.value) >> 3) & 1) == 1

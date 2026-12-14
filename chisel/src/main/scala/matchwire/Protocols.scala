@@ -242,4 +242,290 @@ object Protocols {
            name = "photonic_strobe_end")
     )
   }
+
+  /**
+   * WS2812B-style Pulse-Width Modulation TX (MSB-first, constant period = T0 + T1).
+   * Logic 1 = High(T0) + Low(T1); Logic 0 = High(T1) + Low(T0).
+   */
+  def ws2812bTxRules(): Seq[Rule] = {
+    val IDLE       = 0
+    val BIT_START  = 1
+    val HIGH_PHASE = 2
+    val LOW_PHASE  = 3
+    val LOW_LAST   = 4
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(BIT_START, outA = OutOp.Drive0, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "ws2812_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0),
+           name = "ws2812_idle"),
+      Rule(Key(state = Some(BIT_START), srBit = Some(1)),
+           Act(HIGH_PHASE, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "ws2812_first_hi1"),
+      Rule(Key(state = Some(BIT_START), srBit = Some(0)),
+           Act(HIGH_PHASE, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "ws2812_first_hi0"),
+      Rule(Key(state = Some(HIGH_PHASE), timerZero = Some(1), srBit = Some(1), cntZero = Some(0)),
+           Act(LOW_PHASE, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "ws2812_lo1_shift"),
+      Rule(Key(state = Some(HIGH_PHASE), timerZero = Some(1), srBit = Some(0), cntZero = Some(0)),
+           Act(LOW_PHASE, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "ws2812_lo0_shift"),
+      Rule(Key(state = Some(HIGH_PHASE), timerZero = Some(1), srBit = Some(1), cntZero = Some(1)),
+           Act(LOW_LAST, outA = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "ws2812_lo1_last"),
+      Rule(Key(state = Some(HIGH_PHASE), timerZero = Some(1), srBit = Some(0), cntZero = Some(1)),
+           Act(LOW_LAST, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "ws2812_lo0_last"),
+      Rule(Key(state = Some(LOW_PHASE), timerZero = Some(1), srBit = Some(1)),
+           Act(HIGH_PHASE, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "ws2812_next_hi1"),
+      Rule(Key(state = Some(LOW_PHASE), timerZero = Some(1), srBit = Some(0)),
+           Act(HIGH_PHASE, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "ws2812_next_hi0"),
+      Rule(Key(state = Some(LOW_LAST), timerZero = Some(1), txValid = Some(1)),
+           Act(BIT_START, outA = OutOp.Drive0, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "ws2812_next_byte"),
+      Rule(Key(state = Some(LOW_LAST), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0),
+           name = "ws2812_done")
+    )
+  }
+
+  /** IEEE 802.3 Bi-Phase Manchester TX: first half !bit, second half bit (T0 = half-bit). */
+  def manchesterTxRules(): Seq[Rule] = {
+    val IDLE   = 0
+    val HALF_1 = 1
+    val HALF_2 = 2
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "manch_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0),
+           name = "manch_idle"),
+      Rule(Key(state = Some(HALF_1), timerZero = Some(1)),
+           Act(HALF_2, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
+           name = "manch_mid_edge"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(0)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "manch_next_bit"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "manch_next_byte"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0),
+           name = "manch_done")
+    )
+  }
+
+  /**
+   * 1-Wire Open-Drain Master TX (Reset + Presence Sample -> 1-Byte LSB-first Write).
+   * Pushes presence sample byte to RX FIFO (bit 7 = sampled bus: 0x00=present, 0x80=absent).
+   */
+  def oneWireMasterTxRules(): Seq[Rule] = {
+    val IDLE          = 0
+    val RST_LO        = 1
+    val RST_PRES_WAIT = 2
+    val RST_REC       = 3
+    val SLOT_LO       = 4
+    val SLOT_BODY     = 5
+    val SLOT_DONE     = 6
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "ow_reset_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "ow_idle"),
+      Rule(Key(state = Some(RST_LO), timerZero = Some(1), auxZero = Some(0)),
+           Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "ow_reset_hold"),
+      Rule(Key(state = Some(RST_LO), timerZero = Some(1), auxZero = Some(1)),
+           Act(RST_PRES_WAIT, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "ow_reset_rel"),
+      Rule(Key(state = Some(RST_PRES_WAIT), timerZero = Some(1)),
+           Act(RST_REC, outA = OutOp.Drive1, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ow_sample_presence"),
+      Rule(Key(state = Some(RST_REC), timerZero = Some(1), txValid = Some(1)),
+           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "ow_start_byte"),
+      Rule(Key(state = Some(RST_REC), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "ow_abort_empty"),
+      Rule(Key(state = Some(SLOT_LO), timerZero = Some(1), srBit = Some(1)),
+           Act(SLOT_BODY, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "ow_write1_rel"),
+      Rule(Key(state = Some(SLOT_LO), timerZero = Some(1), srBit = Some(0)),
+           Act(SLOT_BODY, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "ow_write0_hold"),
+      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1), cntZero = Some(0)),
+           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "ow_next_bit"),
+      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1), cntZero = Some(1)),
+           Act(SLOT_DONE, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "ow_byte_rec"),
+      Rule(Key(state = Some(SLOT_DONE), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "ow_done")
+    )
+  }
+
+  /** PS/2 Synchronous Device-to-Host Frame RX (inA=DATA, inB=PS2_CLK falling-edge sampled, LSB-first). */
+  def ps2RxRules(): Seq[Rule] = {
+    val IDLE   = 0
+    val DATA   = 1
+    val PARITY = 2
+    val STOP   = 3
+    Seq(
+      Rule(Key(state = Some(IDLE), inBFall = Some(1), inA = Some(0)),
+           Act(DATA, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           name = "ps2_start"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(0)),
+           Act(DATA, timer = TimerOp.Pause, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ps2_data_bit"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(1)),
+           Act(PARITY, timer = TimerOp.Pause, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ps2_data_push"),
+      Rule(Key(state = Some(PARITY), inBFall = Some(1)),
+           Act(STOP, timer = TimerOp.Pause),
+           name = "ps2_parity"),
+      Rule(Key(state = Some(STOP), inBFall = Some(1)),
+           Act(IDLE),
+           name = "ps2_stop")
+    )
+  }
+
+  /**
+   * Photonic Coincidence + Atomic 16-bit Timestamp Capture (tsCaptureMode = 1).
+   * Pushes t_A[7:0], t_A[15:8] on Detector A arrival; if Detector B arrives within T0 cycles,
+   * fires switch strobe (T1) + Ev0 + aux++ and pushes t_B[7:0], t_B[15:8] with zero rollover tearing.
+   */
+  def photonicTimestampRules(): Seq[Rule] = {
+    val IDLE           = 0
+    val CAP_A_HI       = 1
+    val WAIT_B         = 2
+    val CAP_B_HI       = 3
+    val STROBE         = 4
+    val CAP_A_HI_SIMUL = 5
+    val CAP_A_THEN_B   = 6
+    val CAP_B_LO       = 7
+    Seq(
+      Rule(Key(state = Some(IDLE), inARise = Some(1), inBRise = Some(1)),
+           Act(CAP_A_HI_SIMUL, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, aux = AuxOp.Inc, evOut = EvOutOp.FireEv0),
+           name = "pt_simul_a_lo"),
+      Rule(Key(state = Some(IDLE), inARise = Some(1)),
+           Act(CAP_A_HI, timer = TimerOp.LoadT0, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx),
+           name = "pt_a_lo"),
+      Rule(Key(state = Some(CAP_A_HI_SIMUL)),
+           Act(CAP_B_LO, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx),
+           name = "pt_simul_a_hi"),
+      Rule(Key(state = Some(CAP_A_HI), inBRise = Some(1)),
+           Act(CAP_A_THEN_B, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx, aux = AuxOp.Inc, evOut = EvOutOp.FireEv0),
+           name = "pt_a_hi_b_arrived"),
+      Rule(Key(state = Some(CAP_A_HI)),
+           Act(WAIT_B, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx),
+           name = "pt_a_hi"),
+      Rule(Key(state = Some(CAP_A_THEN_B)),
+           Act(CAP_B_HI, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx),
+           name = "pt_b_lo_fast"),
+      Rule(Key(state = Some(CAP_B_LO)),
+           Act(CAP_B_HI, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx),
+           name = "pt_b_lo"),
+      Rule(Key(state = Some(WAIT_B), inBRise = Some(1)),
+           Act(CAP_B_HI, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, aux = AuxOp.Inc, evOut = EvOutOp.FireEv0),
+           name = "pt_coinc_b_lo"),
+      Rule(Key(state = Some(WAIT_B), timerZero = Some(1)),
+           Act(IDLE),
+           name = "pt_timeout"),
+      Rule(Key(state = Some(CAP_B_HI)),
+           Act(STROBE, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx),
+           name = "pt_b_hi"),
+      Rule(Key(state = Some(STROBE), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0),
+           name = "pt_strobe_end")
+    )
+  }
+
+  /**
+   * 19-Rule Framed Packet TX + Hardware CRC-16 (requires 2x32 ganged banks, merge01 = 1).
+   * Sends [constCfg=SOF] [auxCfg+1 TX FIFO bytes w/ CRC-16] [CRC_HI] [CRC_LO] [constCfg=EOF] over SPI Mode 0,
+   * then fires Host IRQ.
+   */
+  def framedCrc16Tx2x32Rules(): Seq[Rule] = {
+    val IDLE     = 0
+    val SOF_LO   = 1
+    val SOF_HI   = 2
+    val PAY_LO   = 3
+    val PAY_HI   = 4
+    val CRCHI_LO = 5
+    val CRCHI_HI = 6
+    val CRCLO_LO = 7
+    val CRCLO_HI = 8
+    val EOF_LO   = 9
+    val EOF_HI   = 10
+    val CS_HOLD  = 11
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(SOF_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, sr = SrOp.LoadConst, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg, crc = CrcOp.Reset),
+           name = "pkt_start_sof"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outB = OutOp.Drive0, outC = OutCOp.Drive1),
+           name = "pkt_idle"),
+      Rule(Key(state = Some(SOF_LO), timerZero = Some(1)),
+           Act(SOF_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "pkt_sof_hi"),
+      Rule(Key(state = Some(SOF_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(SOF_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "pkt_sof_next"),
+      Rule(Key(state = Some(SOF_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(PAY_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "pkt_pay_first"),
+      Rule(Key(state = Some(PAY_LO), timerZero = Some(1)),
+           Act(PAY_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0, crc = CrcOp.StepSrBit),
+           name = "pkt_pay_hi_crc"),
+      Rule(Key(state = Some(PAY_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(PAY_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "pkt_pay_bit"),
+      Rule(Key(state = Some(PAY_HI), timerZero = Some(1), cntZero = Some(1), auxZero = Some(0)),
+           Act(PAY_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "pkt_pay_next_byte"),
+      Rule(Key(state = Some(PAY_HI), timerZero = Some(1), cntZero = Some(1), auxZero = Some(1)),
+           Act(CRCHI_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcHi, cnt = CntOp.LoadNCfg),
+           name = "pkt_crc_hi_start"),
+      Rule(Key(state = Some(CRCHI_LO), timerZero = Some(1)),
+           Act(CRCHI_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "pkt_crc_hi_clk"),
+      Rule(Key(state = Some(CRCHI_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(CRCHI_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "pkt_crc_hi_next"),
+      Rule(Key(state = Some(CRCHI_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(CRCLO_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg),
+           name = "pkt_crc_lo_start"),
+      Rule(Key(state = Some(CRCLO_LO), timerZero = Some(1)),
+           Act(CRCLO_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "pkt_crc_lo_clk"),
+      Rule(Key(state = Some(CRCLO_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(CRCLO_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "pkt_crc_lo_next"),
+      Rule(Key(state = Some(CRCLO_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(EOF_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadConst, cnt = CntOp.LoadNCfg),
+           name = "pkt_eof_start"),
+      Rule(Key(state = Some(EOF_LO), timerZero = Some(1)),
+           Act(EOF_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "pkt_eof_hi"),
+      // Bank 1 (indices 16..18) in 2x32 ganged mode:
+      Rule(Key(state = Some(EOF_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(EOF_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "pkt_eof_next"),
+      Rule(Key(state = Some(EOF_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(CS_HOLD, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "pkt_cs_hold"),
+      Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
+           Act(IDLE, outC = OutCOp.Drive1, evOut = EvOutOp.FireHostIrq),
+           name = "pkt_done_irq")
+    )
+  }
 }

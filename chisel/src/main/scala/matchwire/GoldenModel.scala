@@ -38,12 +38,14 @@ object GoldenModel {
     var nCfg: Int         = 0
     var auxCfg: Int       = 0
     var constCfg: Int     = 0
-    var msbFirst: Boolean = false
-    var wdogLimit: Int    = 0
+    var msbFirst: Boolean      = false
+    var tsCaptureMode: Boolean = false
+    var tsHiLatch: Int         = 0
+    var wdogLimit: Int         = 0
   }
 
   case class GlobalCfg(
-    fifoDepth:   Int = 4,
+    fifoDepth:   Int = 8,
     crcPoly:     Int = 0x1021,
     crcInitOnes: Boolean = false,
     crcXorout:   Boolean = false
@@ -60,7 +62,8 @@ object GoldenModel {
     evIn:        Int = 0,
     hostTxPush:  Option[Int] = None,
     hostRxPop:   Boolean = false,
-    clearSticky: Boolean = false
+    clearSticky: Boolean = false,
+    timestamp:   Int = 0
   )
 
   def computeLiveKey(e: EngineState, in: StepInputs, cfg: GlobalCfg): Int = {
@@ -114,14 +117,15 @@ object GoldenModel {
     }
 
     if (!in.runEn) {
-      e.state   = 0
-      e.timer   = 0
-      e.bitcnt  = 0
-      e.aux     = 0
-      e.outA    = PinOut()
-      e.outB    = PinOut()
-      e.outC    = PinOut()
-      e.wdogCnt = 0
+      e.state     = 0
+      e.timer     = 0
+      e.bitcnt    = 0
+      e.aux       = 0
+      e.outA      = PinOut()
+      e.outB      = PinOut()
+      e.outC      = PinOut()
+      e.wdogCnt   = 0
+      e.tsHiLatch = 0
     } else if (wasWdogFault) {
       e.state   = 0
       e.outA    = PinOut()
@@ -164,8 +168,10 @@ object GoldenModel {
             case SrOp.Shift       => srShifted
             case SrOp.LoadTx      => txHeadBefore
             case SrOp.LoadConst   => e.constCfg & 0xff
-            case SrOp.LoadTimerLo => e.timer & 0xff
-            case SrOp.LoadTimerHi => (e.timer >> 8) & 0xff
+            case SrOp.LoadTimerLo =>
+              if (e.tsCaptureMode) in.timestamp & 0xff else e.timer & 0xff
+            case SrOp.LoadTimerHi =>
+              if (e.tsCaptureMode) e.tsHiLatch & 0xff else (e.timer >> 8) & 0xff
             case SrOp.LoadCrcLo   => crcEff & 0xff
             case SrOp.LoadCrcHi   => (crcEff >> 8) & 0xff
           }
@@ -219,6 +225,9 @@ object GoldenModel {
           }
 
           e.sr = srNext
+          if (e.tsCaptureMode && srOp == SrOp.LoadTimerLo) {
+            e.tsHiLatch = (in.timestamp >> 8) & 0xff
+          }
           if (srOp == SrOp.Shift) {
             e.lastSampled = in.inA
           }

@@ -12,30 +12,30 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "SyncFifo"
 
-  it should "handle push, pop, simultaneous push+pop when full, and sticky flags" in {
-    simulate(new SyncFifo(8, 4)) { dut =>
+  it should "handle push, pop, simultaneous push+pop when full, and sticky flags (depth 8)" in {
+    simulate(new SyncFifo(8, 8)) { dut =>
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       dut.io.valid.expect(false.B)
       dut.io.ready.expect(true.B)
 
-      // Fill 4 items
-      for (i <- 1 to 4) {
+      // Fill 8 items
+      for (i <- 1 to 8) {
         dut.io.push.poke(true.B); dut.io.pushData.poke((i * 10).U); dut.io.pop.poke(false.B)
         dut.clock.step(1)
       }
       dut.io.push.poke(false.B)
       dut.io.valid.expect(true.B)
       dut.io.ready.expect(false.B)
-      dut.io.count.expect(4.U)
+      dut.io.count.expect(8.U)
       dut.io.popData.expect(10.U)
 
       // Simultaneous push+pop while full should succeed without overflow
-      dut.io.push.poke(true.B); dut.io.pushData.poke(50.U); dut.io.pop.poke(true.B)
+      dut.io.push.poke(true.B); dut.io.pushData.poke(90.U); dut.io.pop.poke(true.B)
       dut.clock.step(1)
       dut.io.push.poke(false.B); dut.io.pop.poke(false.B)
       dut.io.overflow.expect(false.B)
       dut.io.underflow.expect(false.B)
-      dut.io.count.expect(4.U)
+      dut.io.count.expect(8.U)
       dut.io.popData.expect(20.U)
 
       // Overflow when pushing full without pop
@@ -94,7 +94,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
   behavior of "EngineDatapath CRC-16/CCITT"
 
   it should "compute CRC-16/CCITT-FALSE = 0x29B1 for ASCII '123456789'" in {
-    simulate(new EngineDatapath(4)) { dut =>
+    simulate(new EngineDatapath(8)) { dut =>
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       dut.io.runEn.poke(true.B)
       dut.io.crcPoly.poke(0x1021.U)
@@ -132,34 +132,36 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "Differential Fuzzing vs GoldenModel"
 
-  it should "match GoldenModel cycle-by-cycle over 10,000 randomized cycles (1x16)" in {
+  it should "match GoldenModel cycle-by-cycle over 10,000 randomized cycles (1x16, depth-8, timestamp)" in {
     class BankPlusEngine extends Module {
       val io = IO(new Bundle {
-        val runEn       = Input(Bool())
-        val wrEn        = Input(Bool())
-        val wrIdx       = Input(UInt(4.W))
-        val wrData      = Input(UInt(RuleWidth.W))
-        val inA         = Input(Bool())
-        val inARise     = Input(Bool())
-        val inAFall     = Input(Bool())
-        val inB         = Input(Bool())
-        val inBRise     = Input(Bool())
-        val inBFall     = Input(Bool())
-        val evIn        = Input(UInt(2.W))
-        val hostTxPush  = Input(Bool())
-        val hostTxData  = Input(UInt(8.W))
-        val hostRxPop   = Input(Bool())
-        val clearSticky = Input(Bool())
-        val t0          = Input(UInt(16.W))
-        val t1          = Input(UInt(16.W))
-        val nCfg        = Input(UInt(4.W))
-        val auxCfg      = Input(UInt(4.W))
-        val constCfg    = Input(UInt(8.W))
-        val msbFirst    = Input(Bool())
-        val crcPoly     = Input(UInt(16.W))
-        val crcInitOnes = Input(Bool())
-        val crcXorout   = Input(Bool())
-        val wdogLimit   = Input(UInt(16.W))
+        val runEn         = Input(Bool())
+        val wrEn          = Input(Bool())
+        val wrIdx         = Input(UInt(4.W))
+        val wrData        = Input(UInt(RuleWidth.W))
+        val inA           = Input(Bool())
+        val inARise       = Input(Bool())
+        val inAFall       = Input(Bool())
+        val inB           = Input(Bool())
+        val inBRise       = Input(Bool())
+        val inBFall       = Input(Bool())
+        val evIn          = Input(UInt(2.W))
+        val hostTxPush    = Input(Bool())
+        val hostTxData    = Input(UInt(8.W))
+        val hostRxPop     = Input(Bool())
+        val clearSticky   = Input(Bool())
+        val t0            = Input(UInt(16.W))
+        val t1            = Input(UInt(16.W))
+        val nCfg          = Input(UInt(4.W))
+        val auxCfg        = Input(UInt(4.W))
+        val constCfg      = Input(UInt(8.W))
+        val msbFirst      = Input(Bool())
+        val tsCaptureMode = Input(Bool())
+        val timestamp     = Input(UInt(16.W))
+        val crcPoly       = Input(UInt(16.W))
+        val crcInitOnes   = Input(Bool())
+        val crcXorout     = Input(Bool())
+        val wdogLimit     = Input(UInt(16.W))
 
         val outA      = Output(new PinDrive)
         val outB      = Output(new PinDrive)
@@ -176,7 +178,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       })
 
       val bank = Module(new TcamBank(16))
-      val eng  = Module(new EngineDatapath(4))
+      val eng  = Module(new EngineDatapath(8))
 
       bank.io.liveKey := eng.io.liveKey
       bank.io.locked  := io.runEn
@@ -184,30 +186,32 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       bank.io.wrIdx   := io.wrIdx
       bank.io.wrData  := io.wrData
 
-      eng.io.runEn       := io.runEn
-      eng.io.hit         := bank.io.hit
-      eng.io.action      := bank.io.action
-      eng.io.inA         := io.inA
-      eng.io.inARise     := io.inARise
-      eng.io.inAFall     := io.inAFall
-      eng.io.inB         := io.inB
-      eng.io.inBRise     := io.inBRise
-      eng.io.inBFall     := io.inBFall
-      eng.io.evIn        := io.evIn
-      eng.io.t0          := io.t0
-      eng.io.t1          := io.t1
-      eng.io.nCfg        := io.nCfg
-      eng.io.auxCfg      := io.auxCfg
-      eng.io.constCfg    := io.constCfg
-      eng.io.msbFirst    := io.msbFirst
-      eng.io.crcPoly     := io.crcPoly
-      eng.io.crcInitOnes := io.crcInitOnes
-      eng.io.crcXorout   := io.crcXorout
-      eng.io.wdogLimit   := io.wdogLimit
-      eng.io.clearSticky := io.clearSticky
-      eng.io.hostTxPush  := io.hostTxPush
-      eng.io.hostTxData  := io.hostTxData
-      eng.io.hostRxPop   := io.hostRxPop
+      eng.io.runEn         := io.runEn
+      eng.io.hit           := bank.io.hit
+      eng.io.action        := bank.io.action
+      eng.io.inA           := io.inA
+      eng.io.inARise       := io.inARise
+      eng.io.inAFall       := io.inAFall
+      eng.io.inB           := io.inB
+      eng.io.inBRise       := io.inBRise
+      eng.io.inBFall       := io.inBFall
+      eng.io.evIn          := io.evIn
+      eng.io.t0            := io.t0
+      eng.io.t1            := io.t1
+      eng.io.nCfg          := io.nCfg
+      eng.io.auxCfg        := io.auxCfg
+      eng.io.constCfg      := io.constCfg
+      eng.io.msbFirst      := io.msbFirst
+      eng.io.tsCaptureMode := io.tsCaptureMode
+      eng.io.timestamp     := io.timestamp
+      eng.io.crcPoly       := io.crcPoly
+      eng.io.crcInitOnes   := io.crcInitOnes
+      eng.io.crcXorout     := io.crcXorout
+      eng.io.wdogLimit     := io.wdogLimit
+      eng.io.clearSticky   := io.clearSticky
+      eng.io.hostTxPush    := io.hostTxPush
+      eng.io.hostTxData    := io.hostTxData
+      eng.io.hostRxPop     := io.hostRxPop
 
       io.outA       := eng.io.outA
       io.outB       := eng.io.outB
@@ -227,13 +231,17 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val rng = new Random(0x1337beefL)
       val rulesArr = Array.fill(16)((0, 0, false, 0))
       val gs = new GoldenModel.EngineState
-      val gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
+      val gCfg = GoldenModel.GlobalCfg(fifoDepth = 8, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
+      var simTimestamp = 0x00fa
 
       def loadRandomProgram(): Unit = {
         dut.io.runEn.poke(false.B)
         dut.io.hostTxPush.poke(false.B)
         dut.io.hostRxPop.poke(false.B)
         dut.io.clearSticky.poke(false.B)
+        val tsMode = rng.nextBoolean()
+        gs.tsCaptureMode = tsMode
+        dut.io.tsCaptureMode.poke(tsMode.B)
         for (i <- 0 until 16) {
           val stateV = rng.nextInt(4)
           val stateM = if (rng.nextBoolean()) 0x1f else 0x00
@@ -258,8 +266,10 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
           val packed = BigInt(kv) | (BigInt(km) << 20) | ((if (valid) BigInt(1) else BigInt(0)) << 40) | (BigInt(av) << 41)
           rulesArr(i) = (kv, km, valid, av)
           dut.io.wrEn.poke(true.B); dut.io.wrIdx.poke(i.U); dut.io.wrData.poke(packed.U)
+          dut.io.timestamp.poke(simTimestamp.U)
           dut.clock.step(1)
-          GoldenModel.stepEngine(gs, None, GoldenModel.StepInputs(runEn = false), gCfg)
+          GoldenModel.stepEngine(gs, None, GoldenModel.StepInputs(runEn = false, timestamp = simTimestamp), gCfg)
+          simTimestamp = (simTimestamp + 1) & 0xffff
         }
         dut.io.wrEn.poke(false.B)
       }
@@ -303,7 +313,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.ev0Out.expect(gs.ev0Out.B)
         dut.io.ev1Out.expect(gs.ev1Out.B)
         dut.io.irqOut.expect(gs.irqOut.B)
-        dut.io.txReady.expect((gs.txFifo.size < 4).B)
+        dut.io.txReady.expect((gs.txFifo.size < 8).B)
         dut.io.rxValid.expect(gs.rxFifo.nonEmpty.B)
         dut.io.fifoErr.expect(gs.fifoErr.B)
         dut.io.wdogFault.expect(gs.wdogFault.B)
@@ -315,10 +325,11 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val stepIn = GoldenModel.StepInputs(
           runEn = runEn, inA = inA, inARise = inARise, inAFall = inAFall,
           inB = inB, inBRise = inBRise, inBFall = inBFall, evIn = evIn,
-          hostTxPush = txPush, hostRxPop = rxPop, clearSticky = clr
+          hostTxPush = txPush, hostRxPop = rxPop, clearSticky = clr,
+          timestamp = simTimestamp
         )
         val liveKey = GoldenModel.computeLiveKey(gs, stepIn, gCfg)
-        val act     = if (runEn && !gs.wdogFault) GoldenModel.matchBank(rulesArr, liveKey) else None
+        val act     = if (runEn && !gs.wdogFault) GoldenModel.matchBank(rulesArr.toIndexedSeq, liveKey) else None
 
         dut.io.runEn.poke(runEn.B)
         dut.io.inA.poke(inA.B); dut.io.inARise.poke(inARise.B); dut.io.inAFall.poke(inAFall.B)
@@ -328,9 +339,189 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.hostTxData.poke(txPush.getOrElse(0).U)
         dut.io.hostRxPop.poke(rxPop.B)
         dut.io.clearSticky.poke(clr.B)
+        dut.io.timestamp.poke(simTimestamp.U)
 
         dut.clock.step(1)
         GoldenModel.stepEngine(gs, act, stepIn, gCfg)
+        simTimestamp = (simTimestamp + 1) & 0xffff
+      }
+    }
+  }
+
+  it should "match GoldenModel across 4x16, 2x32, and 1x64 ganged topologies over 5,000 cycles" in {
+    class GangCluster extends Module {
+      val io = IO(new Bundle {
+        val runEn    = Input(UInt(4.W))
+        val merge01  = Input(Bool())
+        val merge23  = Input(Bool())
+        val mergeAll = Input(Bool())
+        val wrEn     = Input(Bool())
+        val wrBank   = Input(UInt(2.W))
+        val wrIdx    = Input(UInt(4.W))
+        val wrData   = Input(UInt(RuleWidth.W))
+        val wrRej    = Output(UInt(4.W))
+        val inA      = Input(Vec(4, Bool()))
+        val stateOut = Output(Vec(4, UInt(5.W)))
+        val outA     = Output(Vec(4, new PinDrive))
+      })
+
+      val banks   = Seq.fill(4)(Module(new TcamBank(16)))
+      val engines = Seq.fill(4)(Module(new EngineDatapath(8)))
+
+      val gAll = io.mergeAll && io.merge01 && io.merge23
+      val key0 = engines(0).io.liveKey
+      banks(0).io.liveKey := key0
+      banks(1).io.liveKey := Mux(io.merge01, key0, engines(1).io.liveKey)
+      banks(2).io.liveKey := Mux(gAll, key0, engines(2).io.liveKey)
+      banks(3).io.liveKey := Mux(gAll, key0, Mux(io.merge23, engines(2).io.liveKey, engines(3).io.liveKey))
+
+      val hit01 = banks(0).io.hit || (io.merge01 && banks(1).io.hit)
+      val act01 = Mux(banks(0).io.hit, banks(0).io.action, banks(1).io.action)
+      val hit23 = banks(2).io.hit || (io.merge23 && banks(3).io.hit)
+      val act23 = Mux(banks(2).io.hit, banks(2).io.action, banks(3).io.action)
+
+      engines(0).io.hit    := hit01 || (gAll && hit23)
+      engines(0).io.action := Mux(hit01, act01, act23)
+      engines(1).io.hit    := !io.merge01 && banks(1).io.hit
+      engines(1).io.action := banks(1).io.action
+      engines(2).io.hit    := !gAll && hit23
+      engines(2).io.action := act23
+      engines(3).io.hit    := !gAll && !io.merge23 && banks(3).io.hit
+      engines(3).io.action := banks(3).io.action
+
+      val locked = VecInit(
+        io.runEn(0),
+        Mux(io.merge01, io.runEn(0), io.runEn(1)),
+        Mux(gAll, io.runEn(0), io.runEn(2)),
+        Mux(gAll, io.runEn(0), Mux(io.merge23, io.runEn(2), io.runEn(3)))
+      )
+
+      val rejVec = Wire(Vec(4, Bool()))
+      for (e <- 0 until 4) {
+        banks(e).io.locked := locked(e)
+        banks(e).io.wrEn   := io.wrEn && (io.wrBank === e.U)
+        banks(e).io.wrIdx  := io.wrIdx
+        banks(e).io.wrData := io.wrData
+        rejVec(e)          := banks(e).io.wrRejected
+
+        val eng = engines(e)
+        eng.io.runEn         := io.runEn(e)
+        eng.io.inA           := io.inA(e)
+        eng.io.inARise       := false.B
+        eng.io.inAFall       := false.B
+        eng.io.inB           := false.B
+        eng.io.inBRise       := false.B
+        eng.io.inBFall       := false.B
+        eng.io.evIn          := 0.U
+        eng.io.t0            := 2.U
+        eng.io.t1            := 1.U
+        eng.io.nCfg          := 7.U
+        eng.io.auxCfg        := 3.U
+        eng.io.constCfg      := 0.U
+        eng.io.msbFirst      := false.B
+        eng.io.tsCaptureMode := false.B
+        eng.io.timestamp     := 0.U
+        eng.io.crcPoly       := 0x1021.U
+        eng.io.crcInitOnes   := false.B
+        eng.io.crcXorout     := false.B
+        eng.io.wdogLimit     := 0.U
+        eng.io.clearSticky   := false.B
+        eng.io.hostTxPush    := false.B
+        eng.io.hostTxData    := 0.U
+        eng.io.hostRxPop     := false.B
+
+        io.stateOut(e) := eng.io.stateOut
+        io.outA(e)     := eng.io.outA
+      }
+      io.wrRej := rejVec.asUInt
+    }
+
+    simulate(new GangCluster) { dut =>
+      val rng    = new Random(0xdeadcafeL)
+      val banks  = Array.fill(4, 16)((0, 0, false, 0))
+      val states = Array.fill(4)(new GoldenModel.EngineState)
+      val gCfg   = GoldenModel.GlobalCfg(fifoDepth = 8)
+      states.foreach { e => e.t0 = 2; e.t1 = 1; e.nCfg = 7; e.auxCfg = 3 }
+
+      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+      dut.io.wrEn.poke(false.B)
+
+      val modes = Seq((false, false, false), (true, true, false), (true, true, true))
+      var modeIdx = 0
+      for (cyc <- 0 until 5000) {
+        if (cyc % 500 == 0) {
+          dut.io.runEn.poke(0.U)
+          dut.clock.step(1)
+          for (e <- 0 until 4) {
+            GoldenModel.stepEngine(states(e), None, GoldenModel.StepInputs(runEn = false), gCfg)
+          }
+          val (m01, m23, mAll) = modes(modeIdx % modes.length)
+          modeIdx += 1
+          dut.io.merge01.poke(m01.B); dut.io.merge23.poke(m23.B); dut.io.mergeAll.poke(mAll.B)
+
+          // Load 64 sparse wildcard rules across all 4 banks
+          for (b <- 0 until 4; r <- 0 until 16) {
+            val kv    = rng.nextInt(4) | (rng.nextInt(2) << 5)
+            val km    = 0x1f | (if (rng.nextBoolean()) 0x20 else 0)
+            val valid = rng.nextInt(3) == 0
+            val act   = Act(nextState = rng.nextInt(4), outA = rng.nextInt(4), timer = rng.nextInt(3)).encode
+            val pack  = BigInt(kv) | (BigInt(km) << 20) | ((if (valid) BigInt(1) else BigInt(0)) << 40) | (BigInt(act) << 41)
+            banks(b)(r) = (kv, km, valid, act)
+            dut.io.wrEn.poke(true.B); dut.io.wrBank.poke(b.U); dut.io.wrIdx.poke(r.U); dut.io.wrData.poke(pack.U)
+            dut.clock.step(1)
+            for (e <- 0 until 4) GoldenModel.stepEngine(states(e), None, GoldenModel.StepInputs(runEn = false), gCfg)
+          }
+          dut.io.wrEn.poke(false.B)
+        }
+
+        val m01  = dut.io.merge01.peek().litToBoolean
+        val m23  = dut.io.merge23.peek().litToBoolean
+        val mAll = dut.io.mergeAll.peek().litToBoolean
+        val gAll = mAll && m01 && m23
+        val runMask = rng.nextInt(16) | 0x1 // usually keep E0 running
+        val inAs = Seq.fill(4)(rng.nextBoolean())
+
+        // Also test write-lock propagation when locked
+        if (rng.nextInt(10) == 0) {
+          val wb = rng.nextInt(4)
+          val expLocked = wb match {
+            case 0 => (runMask & 1) != 0
+            case 1 => if (m01) (runMask & 1) != 0 else (runMask & 2) != 0
+            case 2 => if (gAll) (runMask & 1) != 0 else (runMask & 4) != 0
+            case 3 => if (gAll) (runMask & 1) != 0 else if (m23) (runMask & 4) != 0 else (runMask & 8) != 0
+          }
+          dut.io.runEn.poke(runMask.U)
+          dut.io.wrEn.poke(true.B); dut.io.wrBank.poke(wb.U); dut.io.wrIdx.poke(0.U); dut.io.wrData.poke(0.U)
+          dut.io.wrRej.expect((if (expLocked) (1 << wb) else 0).U)
+          dut.io.wrEn.poke(false.B)
+        }
+
+        for (e <- 0 until 4) {
+          dut.io.stateOut(e).expect(states(e).state.U)
+          dut.io.outA(e).v.expect(states(e).outA.v.B)
+          dut.io.outA(e).oe.expect(states(e).outA.oe.B)
+        }
+
+        val ins = (0 until 4).map(e => GoldenModel.StepInputs(runEn = ((runMask >> e) & 1) != 0, inA = inAs(e)))
+        val keys = (0 until 4).map(e => GoldenModel.computeLiveKey(states(e), ins(e), gCfg))
+
+        val b0 = GoldenModel.matchBank(banks(0).toIndexedSeq, keys(0))
+        val b1 = GoldenModel.matchBank(banks(1).toIndexedSeq, if (m01) keys(0) else keys(1))
+        val b2 = GoldenModel.matchBank(banks(2).toIndexedSeq, if (gAll) keys(0) else keys(2))
+        val b3 = GoldenModel.matchBank(banks(3).toIndexedSeq, if (gAll) keys(0) else if (m23) keys(2) else keys(3))
+
+        val a0 = b0.orElse(if (m01) b1 else None).orElse(if (gAll) b2.orElse(b3) else None)
+        val a1 = if (m01) None else b1
+        val a2 = if (gAll) None else b2.orElse(if (m23) b3 else None)
+        val a3 = if (gAll || m23) None else b3
+        val acts = Seq(a0, a1, a2, a3)
+
+        dut.io.runEn.poke(runMask.U)
+        for (e <- 0 until 4) dut.io.inA(e).poke(inAs(e).B)
+        dut.clock.step(1)
+        for (e <- 0 until 4) {
+          GoldenModel.stepEngine(states(e), if (ins(e).runEn) acts(e) else None, ins(e), gCfg)
+        }
       }
     }
   }

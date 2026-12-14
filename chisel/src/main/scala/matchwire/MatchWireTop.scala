@@ -6,7 +6,7 @@ import _root_.circt.stage.ChiselStage
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
-class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) extends Module {
+class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   import MatchWireSpec._
 
   private val n = p.numBanks
@@ -42,11 +42,16 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
   val inASel      = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // default CONST_0
   val inBSel      = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // default CONST_0
   val msbFirst    = RegInit(VecInit(Seq.fill(n)(false.B)))
-  val evIn0Sel    = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
-  val evIn1Sel    = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
-  val wdogLimit   = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
+  val evIn0Sel      = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
+  val evIn1Sel      = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
+  val tsCaptureMode = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val wdogLimit     = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
 
   val writeLockedErr = RegInit(false.B)
+
+  // Global free-running 16-bit cycle timestamp counter (20 ns resolution @ 50 MHz)
+  val timestamp = RegInit(0.U(16.W))
+  timestamp := timestamp + 1.U
 
   // Submodules
   val spi      = Module(new HostSpiSlave)
@@ -104,7 +109,12 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
       when(a === (base + CfgAddr.OffCntAuxCfg).U) { nCfg(e) := d(3, 0); auxCfg(e) := d(7, 4) }
       when(a === (base + CfgAddr.OffConstCfg).U)  { constCfg(e) := d }
       when(a === (base + CfgAddr.OffInMux).U)     { inASel(e) := d(3, 0); inBSel(e) := d(7, 4) }
-      when(a === (base + CfgAddr.OffCtrlEv).U)    { evIn0Sel(e) := d(2, 0); evIn1Sel(e) := d(5, 3); msbFirst(e) := d(7) }
+      when(a === (base + CfgAddr.OffCtrlEv).U)    {
+        evIn0Sel(e)      := d(2, 0)
+        evIn1Sel(e)      := d(5, 3)
+        tsCaptureMode(e) := d(6)
+        msbFirst(e)      := d(7)
+      }
       when(a === (base + CfgAddr.OffWdogLo).U)    { wdogLimit(e) := Cat(wdogLimit(e)(15, 8), d) }
       when(a === (base + CfgAddr.OffWdogHi).U)    { wdogLimit(e) := Cat(d, wdogLimit(e)(7, 0)) }
     }
@@ -132,8 +142,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
       writeLockedErr := true.B
     }
   }
-  when(spi.io.ruleWrEn && (wrBankIdx >= n.U)) {
-    writeLockedErr := true.B
+  if (n < 4) {
+    when(spi.io.ruleWrEn && (wrBankIdx >= n.U)) {
+      writeLockedErr := true.B
+    }
   }
 
   // Dynamic Match-Key input muxing and 2-level Action priority muxing
@@ -230,8 +242,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
     eng.io.crcPoly     := crcPoly
     eng.io.crcInitOnes := crcInitOnes
     eng.io.crcXorout   := crcXorout
-    eng.io.wdogLimit   := wdogLimit(e)
-    eng.io.clearSticky := clearStickyPulse
+    eng.io.wdogLimit     := wdogLimit(e)
+    eng.io.clearSticky   := clearStickyPulse
+    eng.io.tsCaptureMode := tsCaptureMode(e)
+    eng.io.timestamp     := timestamp
 
     eng.io.hostTxPush  := spi.io.txPushEn && (spi.io.txPushEng === e.U)
     eng.io.hostTxData  := spi.io.txPushData
@@ -253,11 +267,16 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
 
   // Status readback
   val statusVal = MuxLookup(spi.io.statusAddr, 0.U(8.W))(Seq(
-    StatusIdx.RunWdog.U   -> Cat(wdogVec.asUInt, runEn),
-    StatusIdx.FifoFlags.U -> Cat(rxValidVec.asUInt, txReadyVec.asUInt),
-    StatusIdx.StickyErr.U -> Cat(writeLockedErr, 0.U(3.W), fifoErrVec.asUInt),
-    StatusIdx.Eng0State.U -> Cat(0.U(3.W), engines(0).io.stateOut),
-    StatusIdx.WhoAmI.U    -> WhoAmIMagic.U(8.W)
+    StatusIdx.RunWdog.U     -> Cat(wdogVec.asUInt, runEn),
+    StatusIdx.FifoFlags.U   -> Cat(rxValidVec.asUInt, txReadyVec.asUInt),
+    StatusIdx.StickyErr.U   -> Cat(writeLockedErr, 0.U(3.W), fifoErrVec.asUInt),
+    StatusIdx.Eng0State.U   -> Cat(0.U(3.W), engines(0).io.stateOut),
+    StatusIdx.WhoAmI.U      -> WhoAmIMagic.U(8.W),
+    StatusIdx.Eng1State.U   -> Cat(0.U(3.W), if (n > 1) engines(1).io.stateOut else 0.U(5.W)),
+    StatusIdx.Eng2State.U   -> Cat(0.U(3.W), if (n > 2) engines(2).io.stateOut else 0.U(5.W)),
+    StatusIdx.Eng3State.U   -> Cat(0.U(3.W), if (n > 3) engines(3).io.stateOut else 0.U(5.W)),
+    StatusIdx.TimestampLo.U -> timestamp(7, 0),
+    StatusIdx.TimestampHi.U -> timestamp(15, 8)
   ))
   spi.io.statusData := statusVal
 
@@ -297,13 +316,13 @@ object VerilogEmitter {
 
 object EmitVerilog extends App {
   VerilogEmitter.emitTo(
-    new MatchWireTop(MatchWireParams(numBanks = 1)),
+    new MatchWireTop(MatchWireParams(numBanks = 4, rulesPerBank = 16, fifoDepth = 8)),
     "../src/MatchWireTop.v"
   )
 }
 
 object EmitFormal extends App {
-  VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
+  VerilogEmitter.emitTo(new SyncFifo(8, 8), "../formal/SyncFifo.v")
   VerilogEmitter.emitTo(new TcamBank(16), "../formal/TcamBank.v")
-  VerilogEmitter.emitTo(new PinCrossbarSafety(1), "../formal/PinCrossbarSafety.v")
+  VerilogEmitter.emitTo(new PinCrossbarSafety(4), "../formal/PinCrossbarSafety.v")
 }

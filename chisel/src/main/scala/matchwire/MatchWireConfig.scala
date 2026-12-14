@@ -1,9 +1,9 @@
 package matchwire
 
 case class MatchWireParams(
-  numBanks: Int = 1,
+  numBanks: Int = 4,
   rulesPerBank: Int = 16,
-  fifoDepth: Int = 4
+  fifoDepth: Int = 8
 ) {
   require(numBanks == 1 || numBanks == 2 || numBanks == 4, "numBanks must be 1, 2, or 4")
   require(rulesPerBank == 16, "rulesPerBank must be 16")
@@ -118,16 +118,21 @@ object MatchWireSpec {
     val OffCntAuxCfg = 0x04 // [3:0]=N_cfg, [7:4]=AUX_cfg
     val OffConstCfg  = 0x05 // [7:0]=CONST_cfg
     val OffInMux     = 0x06 // [3:0]=inA_sel, [7:4]=inB_sel
-    val OffCtrlEv    = 0x07 // [2:0]=ev_in0_sel, [5:3]=ev_in1_sel, [7]=msb_first
+    val OffCtrlEv    = 0x07 // [2:0]=ev_in0_sel, [5:3]=ev_in1_sel, [6]=ts_capture_mode, [7]=msb_first
     val OffWdogLo    = 0x08
     val OffWdogHi    = 0x09
   }
 
   object StatusIdx {
-    val RunWdog    = 0x00 // {wdog_fault[3:0], run_en[3:0]}
-    val FifoFlags  = 0x01 // {rx_valid[3:0], tx_ready[3:0]}
-    val StickyErr  = 0x02 // {write_locked_err, 3'b0, fifo_err[3:0]}
-    val Eng0State  = 0x03 // {3'b0, eng0_state[4:0]}
-    val WhoAmI     = 0x04 // 0xA5
+    val RunWdog     = 0x00 // {wdog_fault[3:0], run_en[3:0]}
+    val FifoFlags   = 0x01 // {rx_valid[3:0], tx_ready[3:0]}
+    val StickyErr   = 0x02 // {write_locked_err, 3'b0, fifo_err[3:0]}
+    val Eng0State   = 0x03 // {3'b0, eng0_state[4:0]}
+    val WhoAmI      = 0x04 // 0xA5
+    val Eng1State   = 0x05 // {3'b0, eng1_state[4:0]}
+    val Eng2State   = 0x06 // {3'b0, eng2_state[4:0]}
+    val Eng3State   = 0x07 // {3'b0, eng3_state[4:0]}
+    val TimestampLo = 0x08 // timestamp[7:0]
+    val TimestampHi = 0x09 // timestamp[15:8]
   }
 }

@@ -25,16 +25,33 @@ class TcamBank(val rules: Int = 16) extends Module {
   val valid   = RegInit(VecInit(Seq.fill(rules)(false.B)))
   val actReg  = RegInit(VecInit(Seq.fill(rules)(0.U(MatchWireSpec.ActionWidth.W))))
 
-  val hits = VecInit((0 until rules).map { i =>
-    valid(i) && (((io.liveKey ^ keyVal(i)) & keyMask(i)) === 0.U)
-  })
+  private case class MatchNode(hit: Bool, idx: UInt, act: UInt)
 
-  val hitAny = hits.asUInt.orR
-  val selIdx = PriorityEncoder(hits)
+  private def reduceTree(nodes: Seq[MatchNode]): MatchNode = {
+    if (nodes.length == 1) nodes.head
+    else {
+      val paired = nodes.grouped(2).map {
+        case Seq(left, right) =>
+          MatchNode(
+            hit = left.hit || right.hit,
+            idx = Mux(left.hit, left.idx, right.idx),
+            act = Mux(left.hit, left.act, right.act)
+          )
+        case Seq(only) => only
+      }.toSeq
+      reduceTree(paired)
+    }
+  }
 
-  io.hit        := hitAny
-  io.matchedIdx := selIdx
-  io.action     := Mux(hitAny, actReg(selIdx), 0.U(MatchWireSpec.ActionWidth.W))
+  val leaves = (0 until rules).map { i =>
+    val h = valid(i) && (((io.liveKey ^ keyVal(i)) & keyMask(i)) === 0.U)
+    MatchNode(h, i.U(idxWidth.W), actReg(i))
+  }
+  val winner = reduceTree(leaves)
+
+  io.hit        := winner.hit
+  io.matchedIdx := winner.idx
+  io.action     := Mux(winner.hit, winner.act, 0.U(MatchWireSpec.ActionWidth.W))
 
   io.wrRejected := io.wrEn && io.locked
 

@@ -1,0 +1,93 @@
+package matchwire
+
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+
+class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
+  import MatchWireDsl._
+  import MatchWireSpec._
+  import MatchWireVerifier._
+
+  behavior of "MatchWireVerifier"
+
+  it should "prove every built-in protocol cleanly passes without errors or warnings" in {
+    val checks = Seq(
+      ("UART TX", Protocols.uartTxRules(), VerifyConfig(16)),
+      ("UART RX", Protocols.uartRxRules(), VerifyConfig(16)),
+      ("SPI Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(16)),
+      ("SPI Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(16)),
+      ("I2C Master TX", Protocols.i2cMasterTxRules(), VerifyConfig(16)),
+      ("Photonic Coincidence", Protocols.photonicCoincidenceRules(), VerifyConfig(16)),
+      ("WS2812B TX", Protocols.ws2812bTxRules(), VerifyConfig(16)),
+      ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(16)),
+      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(16)),
+      ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(16)),
+      ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(16)),
+      ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32))
+    )
+
+    for ((label, rules, cfg) <- checks) {
+      val report = MatchWireVerifier.verify(rules, cfg)
+      withClue(s"$label errors=${report.errors} warnings=${report.warnings}: ") {
+        report.errors shouldBe empty
+        report.warnings shouldBe empty
+        report.reachableStates should contain (0)
+      }
+    }
+  }
+
+  it should "detect bank capacity overflow" in {
+    val rules = Seq.fill(17)(Rule(Key(state = Some(0)), Act(0)))
+    val report = MatchWireVerifier.verify(rules, VerifyConfig(bankCapacity = 16))
+    report.isClean should be (false)
+    report.errors.exists(_.contains("exceeding bankCapacity=16")) should be (true)
+  }
+
+  it should "detect physically unsatisfiable edge+level keys" in {
+    val badRise = Seq(Rule(Key(state = Some(0), inARise = Some(1), inA = Some(0)), Act(0), name = "bad_rise"))
+    val r1 = MatchWireVerifier.verify(badRise)
+    r1.isClean should be (false)
+    r1.errors.exists(_.contains("physically unsatisfiable")) should be (true)
+
+    val bothEdges = Seq(Rule(Key(state = Some(0), inBRise = Some(1), inBFall = Some(1)), Act(0), name = "both_edges"))
+    val r2 = MatchWireVerifier.verify(bothEdges)
+    r2.isClean should be (false)
+    r2.errors.exists(_.contains("physically unsatisfiable")) should be (true)
+  }
+
+  it should "detect single-rule shadowing and multi-rule union shadowing" in {
+    // Multi-rule union: txValid=1 and txValid=0 together cover all of IDLE (0) before fallback
+    val unionShadow = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1), name = "branch_tx1"),
+      Rule(Key(state = Some(0), txValid = Some(0)), Act(0), name = "branch_tx0"),
+      Rule(Key(state = Some(0)), Act(0), name = "dead_fallback"),
+      Rule(Key(state = Some(1), timerZero = Some(1)), Act(0), name = "ret_idle")
+    )
+    val report = MatchWireVerifier.verify(unionShadow)
+    report.isClean should be (false)
+    report.errors.exists(_.contains("dead_fallback")) should be (true)
+  }
+
+  it should "flag ambiguous cross-cutting overlaps while allowing intentional priority fallbacks" in {
+    val ambig = Seq(
+      Rule(Key(state = Some(0), inA = Some(1)), Act(1, outA = OutOp.Drive1), name = "check_a"),
+      Rule(Key(state = Some(0), timerZero = Some(1)), Act(0, outA = OutOp.Drive0), name = "check_timer"),
+      Rule(Key(state = Some(1), timerZero = Some(1)), Act(0), name = "done")
+    )
+    val report = MatchWireVerifier.verify(ambig)
+    report.isClean should be (true)
+    report.warnings.exists(_.contains("Cross-cutting overlap")) should be (true)
+  }
+
+  it should "detect unreachable rules and deadlock sink states" in {
+    val buggy = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1), name = "go_state1"),
+      Rule(Key(state = Some(1), inA = Some(1)), Act(1), name = "trap_loop"), // cannot return to IDLE!
+      Rule(Key(state = Some(9)), Act(0), name = "unreachable_rule")          // state 9 never reached
+    )
+    val report = MatchWireVerifier.verify(buggy)
+    report.isClean should be (false)
+    report.errors.exists(_.contains("deadlock/sink")) should be (true)
+    report.errors.exists(_.contains("unreachable_rule")) should be (true)
+  }
+}

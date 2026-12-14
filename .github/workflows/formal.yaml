@@ -4,6 +4,10 @@ on:
   push:
   workflow_dispatch:
 
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   sby:
     name: SymbiYosys Formal Verification

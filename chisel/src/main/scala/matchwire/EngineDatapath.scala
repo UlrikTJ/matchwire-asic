@@ -8,7 +8,7 @@ class PinDrive extends Bundle {
   val oe = Bool()
 }
 
-class EngineDatapath(val fifoDepth: Int = 4) extends Module {
+class EngineDatapath(val fifoDepth: Int = 8) extends Module {
   import MatchWireSpec._
 
   val io = IO(new Bundle {
@@ -44,8 +44,10 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
     val crcPoly     = Input(UInt(16.W))
     val crcInitOnes = Input(Bool())
     val crcXorout   = Input(Bool())
-    val wdogLimit   = Input(UInt(16.W))
-    val clearSticky = Input(Bool())
+    val wdogLimit     = Input(UInt(16.W))
+    val clearSticky   = Input(Bool())
+    val tsCaptureMode = Input(Bool())
+    val timestamp     = Input(UInt(16.W))
 
     // Host FIFO & status interface
     val hostTxPush  = Input(Bool())
@@ -81,6 +83,7 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
 
   val wdogCnt      = RegInit(0.U(16.W))
   val wdogFaultReg = RegInit(false.B)
+  val tsHiLatch    = RegInit(0.U(8.W))
 
   val txFifo = Module(new SyncFifo(8, fifoDepth))
   val rxFifo = Module(new SyncFifo(8, fifoDepth))
@@ -133,8 +136,8 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
     SrOp.Shift.U       -> srShifted,
     SrOp.LoadTx.U      -> txFifo.io.popData,
     SrOp.LoadConst.U   -> io.constCfg,
-    SrOp.LoadTimerLo.U -> timer(7, 0),
-    SrOp.LoadTimerHi.U -> timer(15, 8),
+    SrOp.LoadTimerLo.U -> Mux(io.tsCaptureMode, io.timestamp(7, 0), timer(7, 0)),
+    SrOp.LoadTimerHi.U -> Mux(io.tsCaptureMode, tsHiLatch, timer(15, 8)),
     SrOp.LoadCrcLo.U   -> crcEffective(7, 0),
     SrOp.LoadCrcHi.U   -> crcEffective(15, 8)
   ))
@@ -179,12 +182,14 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
     outBValReg := false.B; outBOeReg := false.B
     outCValReg := false.B; outCOeReg := false.B
     wdogCnt    := 0.U
+    tsHiLatch  := 0.U
   }.elsewhen(wdogFaultReg) {
     state      := 0.U
     outAValReg := false.B; outAOeReg := false.B
     outBValReg := false.B; outBOeReg := false.B
     outCValReg := false.B; outCOeReg := false.B
     wdogCnt    := 0.U
+    tsHiLatch  := 0.U
   }.elsewhen(wdogTrip) {
     wdogFaultReg := true.B
     state        := 0.U
@@ -243,6 +248,9 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
       }
 
       sr := srNext
+      when(io.tsCaptureMode && (srOp === SrOp.LoadTimerLo.U)) {
+        tsHiLatch := io.timestamp(15, 8)
+      }
       when(srOp === SrOp.Shift.U) {
         lastSampledBit := io.inA
       }
