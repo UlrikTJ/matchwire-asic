@@ -1401,4 +1401,317 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       firstCsnLow should be < (startIdx + 320)
     }
   }
+
+  it should "emulate a 2x24 I2C Target/Slave with hardware 7-bit address filtering, RX write, and TX read" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // Route E0.outA (SDA) -> uio[0] with od_mask[0]=1, inA=uio[0], inB=uio[1] (SCL)
+      spi.writeCfg(CfgAddr.OdMask, 0x01)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 4, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07) // auxCfg=0, N_cfg=7
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x42 << 1)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x10) // inA=uio[0], inB=uio[1]
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80) // msbFirst=1
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x03) // srEqMode=1, srEq7Bit=1
+      spi.loadProgram(0, Protocols.i2cTargetSlave2x24Rules())
+      spi.pushTx(0, Seq(0xca, 0xfe))
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // merge01=1, runEn[0]=1
+
+      var masterSdaOut = true
+      var sclOut       = true
+      def sampleBus(): (Int, Int) = {
+        val oe  = dut.io.uio_oe.peek().litValue.toInt
+        val out = dut.io.uio_out.peek().litValue.toInt
+        ((oe & out) & 0x01) should be (0) // Open-drain invariant on SDA
+        val sdaBus = if (masterSdaOut && !(((oe & 1) != 0) && ((out & 1) == 0))) 1 else 0
+        val sclBus = if (sclOut) 1 else 0
+        dut.io.uio_in.poke(((sclBus << 1) | sdaBus).U)
+        dut.clock.step(1)
+        (sdaBus, sclBus)
+      }
+      def i2cHalf(): Unit = { for (_ <- 0 until 12) sampleBus() }
+      def i2cStart(): Unit = {
+        masterSdaOut = true; sclOut = true; i2cHalf()
+        masterSdaOut = false; i2cHalf()
+        sclOut = false; i2cHalf()
+      }
+      def i2cStop(): Unit = {
+        masterSdaOut = false; sclOut = false; i2cHalf()
+        sclOut = true; i2cHalf()
+        masterSdaOut = true; i2cHalf()
+      }
+      def i2cWriteByte(v: Int): Boolean = {
+        for (bit <- 7 to 0 by -1) {
+          masterSdaOut = ((v >> bit) & 1) != 0
+          sclOut = false; i2cHalf()
+          sclOut = true; i2cHalf()
+        }
+        masterSdaOut = true
+        sclOut = false; i2cHalf()
+        sclOut = true
+        val (ackBit, _) = sampleBus()
+        for (_ <- 0 until 11) sampleBus()
+        sclOut = false; i2cHalf()
+        ackBit == 0
+      }
+      def i2cReadByte(sendAck: Boolean): Int = {
+        var r = 0
+        masterSdaOut = true
+        for (_ <- 0 until 8) {
+          sclOut = false; i2cHalf()
+          sclOut = true
+          val (sdaBit, _) = sampleBus()
+          r = (r << 1) | sdaBit
+          for (_ <- 0 until 11) sampleBus()
+        }
+        masterSdaOut = !sendAck
+        sclOut = false; i2cHalf()
+        sclOut = true; i2cHalf()
+        sclOut = false; masterSdaOut = true; i2cHalf()
+        r
+      }
+
+      // 1) Wrong address 0x33 must be NACKed and push nothing
+      i2cStart()
+      i2cWriteByte((0x33 << 1) | 0) should be (false)
+      i2cStop()
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+
+      // 2) Matching Write to 0x42 [0xDE, 0xAD], followed by Repeated-START Read [0xCA, 0xFE]
+      i2cStart()
+      i2cWriteByte((0x42 << 1) | 0) should be (true)
+      i2cWriteByte(0xde) should be (true)
+      i2cWriteByte(0xad) should be (true)
+
+      // Repeated-START + Read
+      i2cStart()
+      i2cWriteByte((0x42 << 1) | 1) should be (true)
+      i2cReadByte(sendAck = true) should be (0xca)
+      i2cReadByte(sendAck = false) should be (0xfe)
+      i2cStop()
+
+      spi.popRx(0) should be (0xde)
+      spi.popRx(0) should be (0xad)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "run E0 passive SPI Snoop -> evBus -> E1 surgical Fault Injector in 60 ns" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // uo_out[2]=E1.outA (open-drain glitch bus), uo_out[3]=E1.outB (scope trigger)
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x03, 0x04)
+
+      // E0: SPI Snoop matching opcode 0x03 (inA=uio[0]=MOSI, inB=uio[1]=SCLK)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 80, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x06) // N_cfg=6
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x03)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x10)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80) // msbFirst=1
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x01) // srEqMode=1
+      spi.loadProgram(0, Protocols.spiSnoopTriggerRules())
+
+      // E1: Fault Injector triggered on evBus[0] -> 1-cycle trigger + 6-cycle glitch after 2 cycles
+      val b1 = CfgAddr.EngBase + CfgAddr.EngStride
+      spi.writeCfg(b1 + CfgAddr.OffT0Lo, 1, 0) // 2-cycle arm delay
+      spi.writeCfg(b1 + CfgAddr.OffT1Lo, 5, 0) // 6-cycle glitch width
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x08) // evIn0Sel=0 (E0.ev0Out), evIn1Sel=1 (0)
+      spi.loadProgram(1, Protocols.faultInjectorRules())
+
+      spi.writeCfg(CfgAddr.RunMerge, 0x03) // E0 + E1 running
+      spi.step(4)
+
+      val trigLog   = ArrayBuffer[Int]()
+      val glitchLog = ArrayBuffer[Int]()
+      spi.onCycle = () => {
+        val uo = dut.io.uo_out.peek().litValue.toInt
+        glitchLog += (uo >> 2) & 1 // note: HiZ sets uo=0,oe=0 in crossbar; Drive0 sets uo=0,oe=1!
+        trigLog += (uo >> 3) & 1
+      }
+
+      def sendSpiByte(b: Int): Unit = {
+        for (bit <- 7 to 0 by -1) {
+          val mosi = (b >> bit) & 1
+          spi.setUioIn(mosi)
+          spi.step(6)
+          spi.setUioIn(0x02 | mosi) // SCLK rise
+          spi.step(6)
+          spi.setUioIn(mosi) // SCLK fall
+          spi.step(6)
+        }
+      }
+
+      // First byte 0xAA: must NOT trigger fault injector
+      sendSpiByte(0xaa)
+      trigLog.count(_ == 1) should be (0)
+
+      // Target byte 0x03: must fire scope trigger immediately + enter fault glitch
+      sendSpiByte(0x03)
+      spi.step(30)
+      // Third byte 0x55: passes cleanly while all 3 bytes recorded in E0 RX FIFO
+      sendSpiByte(0x55)
+      spi.step(90)
+      spi.onCycle = () => ()
+
+      trigLog.count(_ == 1) should be (2) // 1-cycle ARMED state duration depends on T0=1 (2 cycles high!)
+      spi.popRx(0) should be (0xaa)
+      spi.popRx(0) should be (0x03)
+      spi.popRx(0) should be (0x55)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "loopback IEEE 802.3 Manchester TX (E0) -> Self-Clocking RX (E1) across 4 bytes" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // E0 TX on uo_out[2], E1 RX on uio[0]
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 7, 0) // half-bit = 8 cycles
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80) // msbFirst=1
+      spi.loadProgram(0, Protocols.manchesterTxRules())
+
+      val b1 = CfgAddr.EngBase + CfgAddr.EngStride
+      spi.writeCfg(b1 + CfgAddr.OffT0Lo, 11, 0) // lockout = 12 cycles (1.5 * H)
+      spi.writeCfg(b1 + CfgAddr.OffT1Lo, 20, 0) // eof idle timeout = 21 cycles
+      spi.writeCfg(b1 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b1 + CfgAddr.OffInMux, 0x00) // inA = uio[0]
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x80) // msbFirst=1
+      spi.loadProgram(1, Protocols.manchesterRxRules())
+
+      val bytes = Seq(0xaa, 0x3c, 0x85, 0xff)
+      spi.pushTx(0, bytes)
+      spi.writeCfg(CfgAddr.RunMerge, 0x03)
+
+      spi.onCycle = () => {
+        val m = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        dut.io.uio_in.poke(m.U)
+      }
+      spi.step(700)
+      spi.onCycle = () => ()
+
+      bytes.map(_ => spi.popRx(1)) should be (bytes)
+    }
+  }
+
+  it should "loopback 2x24 USB-LS NRZI + 6-ones bit-stuffing TX (E0) -> RX unstuffing (E2)" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // E0+E1 ganged TX on uo_out[2], E2+E3 ganged RX on uio[0]
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 14, 0) // W = T0+2 = 16 cycles/bit
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x57) // auxCfg=5, N_cfg=7
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00) // lsbFirst
+      spi.loadProgram(0, Protocols.usbNrziStuffTxRules())
+
+      val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 15, 0) // W - 1 = 15
+      spi.writeCfg(b2 + CfgAddr.OffT1Lo, 7, 0)  // W/2 - 1 = 7
+      spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x57) // auxCfg=5, N_cfg=7
+      spi.writeCfg(b2 + CfgAddr.OffConstCfg, 0x80)  // USB SYNC byte
+      spi.writeCfg(b2 + CfgAddr.OffInMux, 0x00)     // inA = uio[0]
+      spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x00)    // lsbFirst
+      spi.writeCfg(b2 + CfgAddr.OffMatchMode, 0x05) // srEqMode=1, nrziRxMode=1
+      spi.loadProgram(2, Protocols.usbNrziUnstuffRx2x24Rules())
+
+      dut.io.uio_in.poke(1.U)
+      spi.writeCfg(CfgAddr.RunMerge, 0x35) // merge01=1, merge23=1, runEn[0]=1, runEn[2]=1
+      spi.onCycle = () => {
+        val dp = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        dut.io.uio_in.poke(dp.U)
+      }
+      spi.step(25)
+
+      // SYNC 0x80 + 0xFF (forces 6-ones bit-stuffing!) + 0x55
+      spi.pushTx(0, Seq(0x80, 0xff, 0x55))
+      spi.step(550)
+      spi.onCycle = () => ()
+
+      spi.popRx(2) should be (0xff)
+      spi.popRx(2) should be (0x55)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "hot-swap halted Bank 2 zero-glitch while E0 streams UART and test tear-free SPI timestamp latch" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // Verify atomic spiTsHiLatch across 0x00FF -> 0x0100 rollover right after reset
+      val loEarly = spi.readStatus(StatusIdx.TimestampLo) // latched page 0x00 at t < 200
+      loEarly should be > 140
+      dut.clock.step(140) // free-running timestamp crosses into page 0x01
+      spi.readStatus(StatusIdx.TimestampHi) should be (0x00)
+      spi.readStatus(StatusIdx.TimestampLo) // now refreshes latch to page 0x01
+      spi.readStatus(StatusIdx.TimestampHi) should be (0x01)
+
+      // Start E0 streaming "HI!" continuously (UART TX, 16 cycles/bit) on uo_out[2]
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x06) // uo_out[2]=E0.outA, uo_out[3]=E2.outA (MOSI)
+      spi.writeCfg(CfgAddr.UoOutSel0 + 2, 0x07, 0x08) // uo_out[4]=E2.outB (SCLK), uo_out[5]=E2.outC (CS_N)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 15, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.loadProgram(0, Protocols.uartTxRules())
+      spi.pushTx(0, Seq('H'.toInt, 'I'.toInt, '!'.toInt))
+
+      val uoLog = ArrayBuffer[Int]()
+      spi.onCycle = () => { uoLog += dut.io.uo_out.peek().litValue.toInt }
+      spi.writeCfg(CfgAddr.RunMerge, 0x01) // ONLY E0 running
+
+      // Live hot-swap SPI Master Mode 0 into halted Bank 2 while E0 is actively transmitting!
+      val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 3, 0)
+      spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x80)
+      spi.loadProgram(2, Protocols.spiMasterRules(mode3 = false))
+      spi.pushTx(2, Seq(0xa5))
+      spi.writeCfg(CfgAddr.RunMerge, 0x05) // Enable E2 mid-stream without stopping E0!
+      spi.step(200)
+      spi.onCycle = () => ()
+
+      // Decode UART "HI!" from uo_out[2]
+      val rxBytes = ArrayBuffer[Int]()
+      val txLine  = uoLog.map(v => (v >> 2) & 1)
+      var idx     = txLine.indexOf(0)
+      for (_ <- 0 until 3) {
+        idx should be >= 0
+        var b = 0
+        for (bit <- 0 until 8) {
+          b |= (txLine(idx + 16 * (bit + 1) + 8) << bit)
+        }
+        rxBytes += b
+        val nextOffset = idx + 16 * 10 - 2
+        idx = txLine.indexWhere(_ == 0, nextOffset)
+      }
+      rxBytes.toSeq should be (Seq('H'.toInt, 'I'.toInt, '!'.toInt))
+
+      // Decode E2 SPI word 0xA5 from uo_out[3..5]
+      var spiByte = 0
+      var prevClk = 0
+      for (v <- uoLog) {
+        val mosi = (v >> 3) & 1
+        val sclk = (v >> 4) & 1
+        val csn  = (v >> 5) & 1
+        if (csn == 0 && prevClk == 0 && sclk == 1) {
+          spiByte = ((spiByte << 1) | mosi) & 0xff
+        }
+        prevClk = sclk
+      }
+      spiByte should be (0xa5)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
 }

@@ -47,6 +47,9 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
     val wdogLimit     = Input(UInt(16.W))
     val clearSticky   = Input(Bool())
     val tsCaptureMode = Input(Bool())
+    val srEqMode      = Input(Bool())
+    val srEq7Bit      = Input(Bool())
+    val nrziRxMode    = Input(Bool())
     val timestamp     = Input(UInt(16.W))
 
     // Host FIFO & status interface
@@ -95,17 +98,33 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
   rxFifo.io.pop         := io.hostRxPop
   rxFifo.io.clearSticky := io.clearSticky
 
+  // Pre-registered zero flags remove 16-bit/4-bit NOR trees from the TCAM slow-corner path
+  val timerZeroReg = RegInit(true.B)
+  val cntZeroReg   = RegInit(true.B)
+  val auxZeroReg   = RegInit(true.B)
+
+  val t0IsZero     = io.t0 === 0.U
+  val t1IsZero     = io.t1 === 0.U
+  val nCfgIsZero   = io.nCfg === 0.U
+  val auxCfgIsZero = io.auxCfg === 0.U
+  val timerLeOne   = timer <= 1.U
+  val cntLeOne     = bitcnt <= 1.U
+  val auxLeOne     = aux <= 1.U
+  val auxIsMax     = aux === 0xf.U
+
   val srOutBitReg = Mux(io.msbFirst, sr(7), sr(0))
+  val srEqMatch   = (sr(7, 1) === io.constCfg(7, 1)) && (io.srEq7Bit || (sr(0) === io.constCfg(0)))
+  val keyBit14    = Mux(io.srEqMode, srEqMatch, rxFifo.io.ready)
 
   io.liveKey := Cat(
     io.evIn,
-    aux === 0.U,
+    auxZeroReg,
     io.inA === lastSampledBit,
     srOutBitReg,
-    rxFifo.io.ready,
+    keyBit14,
     txFifo.io.valid,
-    bitcnt === 0.U,
-    timer === 0.U,
+    cntZeroReg,
+    timerZeroReg,
     io.inBFall,
     io.inBRise,
     io.inB,
@@ -130,7 +149,8 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
 
   // Combinational srNext calculation (atomic within-cycle forwarding)
   val crcEffective = Mux(io.crcXorout, ~crc, crc)
-  val srShifted    = Mux(io.msbFirst, Cat(sr(6, 0), io.inA), Cat(io.inA, sr(7, 1)))
+  val shiftInBit   = Mux(io.nrziRxMode, io.inA === lastSampledBit, io.inA)
+  val srShifted    = Mux(io.msbFirst, Cat(sr(6, 0), shiftInBit), Cat(shiftInBit, sr(7, 1)))
   val srNext       = MuxLookup(srOp, sr)(Seq(
     SrOp.Hold.U        -> sr,
     SrOp.Shift.U       -> srShifted,
@@ -174,15 +194,18 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
   }
 
   when(!io.runEn) {
-    state      := 0.U
-    timer      := 0.U
-    bitcnt     := 0.U
-    aux        := 0.U
-    outAValReg := false.B; outAOeReg := false.B
-    outBValReg := false.B; outBOeReg := false.B
-    outCValReg := false.B; outCOeReg := false.B
-    wdogCnt    := 0.U
-    tsHiLatch  := 0.U
+    state        := 0.U
+    timer        := 0.U
+    timerZeroReg := true.B
+    bitcnt       := 0.U
+    cntZeroReg   := true.B
+    aux          := 0.U
+    auxZeroReg   := true.B
+    outAValReg   := false.B; outAOeReg := false.B
+    outBValReg   := false.B; outBOeReg := false.B
+    outCValReg   := false.B; outCOeReg := false.B
+    wdogCnt      := 0.U
+    tsHiLatch    := 0.U
   }.elsewhen(wdogFaultReg) {
     state      := 0.U
     outAValReg := false.B; outAOeReg := false.B
@@ -208,9 +231,10 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
 
     when(!io.hit) {
       // No rule matches: timer auto-decrements toward 0; all other state holds
-      when(timer =/= 0.U) {
+      when(!timerZeroReg) {
         timer := timer - 1.U
       }
+      timerZeroReg := timerLeOne
     }.otherwise {
       state := nextState
       when(nextState === 0.U) {
@@ -228,30 +252,37 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
 
       switch(timerOp) {
         is(TimerOp.AutoDec.U) {
-          when(timer =/= 0.U) { timer := timer - 1.U }
+          when(!timerZeroReg) { timer := timer - 1.U }
+          timerZeroReg := timerLeOne
         }
-        is(TimerOp.LoadT0.U) { timer := io.t0 }
-        is(TimerOp.LoadT1.U) { timer := io.t1 }
+        is(TimerOp.LoadT0.U) { timer := io.t0; timerZeroReg := t0IsZero }
+        is(TimerOp.LoadT1.U) { timer := io.t1; timerZeroReg := t1IsZero }
         // TimerOp.Pause holds timer unchanged
       }
 
       switch(cntOp) {
-        is(CntOp.Dec.U)      { when(bitcnt =/= 0.U) { bitcnt := bitcnt - 1.U } }
-        is(CntOp.LoadNCfg.U) { bitcnt := io.nCfg }
-        is(CntOp.Clear.U)    { bitcnt := 0.U }
+        is(CntOp.Dec.U) {
+          when(!cntZeroReg) { bitcnt := bitcnt - 1.U }
+          cntZeroReg := cntLeOne
+        }
+        is(CntOp.LoadNCfg.U) { bitcnt := io.nCfg; cntZeroReg := nCfgIsZero }
+        is(CntOp.Clear.U)    { bitcnt := 0.U; cntZeroReg := true.B }
       }
 
       switch(auxOp) {
-        is(AuxOp.Dec.U)        { when(aux =/= 0.U) { aux := aux - 1.U } }
-        is(AuxOp.LoadAuxCfg.U) { aux := io.auxCfg }
-        is(AuxOp.Inc.U)        { aux := aux + 1.U }
+        is(AuxOp.Dec.U) {
+          when(!auxZeroReg) { aux := aux - 1.U }
+          auxZeroReg := auxLeOne
+        }
+        is(AuxOp.LoadAuxCfg.U) { aux := io.auxCfg; auxZeroReg := auxCfgIsZero }
+        is(AuxOp.Inc.U)        { aux := aux + 1.U; auxZeroReg := auxIsMax }
       }
 
       sr := srNext
       when(io.tsCaptureMode && (srOp === SrOp.LoadTimerLo.U)) {
         tsHiLatch := io.timestamp(15, 8)
       }
-      when(srOp === SrOp.Shift.U) {
+      when((srOp === SrOp.Shift.U) || (io.nrziRxMode && (auxOp === AuxOp.LoadAuxCfg.U))) {
         lastSampledBit := io.inA
       }
 

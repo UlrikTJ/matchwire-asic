@@ -1007,4 +1007,269 @@ object Protocols {
            name = "evspi_cs_release")
     )
   }
+
+  /**
+   * 24-Rule Bidirectional I2C Target/Slave with Hardware 7-bit Address Match (fits in 2x24 ganged banks).
+   * Requires srEqMode=1, srEq7Bit=1, msbFirst=1, constCfg=(addr7 << 1), nCfg=7, auxCfg=0, t0=4, odMask=0x01.
+   * Responds to matching 7-bit Write/Read transactions (NACKing wrong addresses without CPU intervention),
+   * pushes Write bytes into RX FIFO, serves Read bytes from TX FIFO until Master NACK, and supports Repeated-START.
+   */
+  def i2cTargetSlave2x24Rules(): Seq[Rule] = {
+    val IDLE          = 0
+    val ADDR_BIT      = 1
+    val ADDR_CHK_WR   = 2
+    val ADDR_CHK_RD   = 3
+    val ACK_WAIT_RISE = 4
+    val ACK_WAIT_FALL = 5
+    val REL_TO_RX     = 6
+    val RX_BIT        = 7
+    val TX_BIT_RISE   = 8
+    val ACK_DAT_PREP  = 9
+    val TX_BIT_FALL   = 10
+    val TX_DONE_FALL  = 11
+    val TX_MACK_REL   = 12
+    Seq(
+      Rule(Key(state = Some(IDLE), inB = Some(1), inBRise = Some(0), inAFall = Some(1)),
+           Act(ADDR_BIT, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "i2ct_start"),
+
+      Rule(Key(state = Some(ADDR_BIT), inB = Some(1), inBRise = Some(0), inAFall = Some(1)),
+           Act(ADDR_BIT, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           name = "i2ct_addr_rstart"),
+      Rule(Key(state = Some(ADDR_BIT), inBRise = Some(1), cntZero = Some(0)),
+           Act(ADDR_BIT, timer = TimerOp.Pause, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "i2ct_addr_bit"),
+      Rule(Key(state = Some(ADDR_BIT), inBRise = Some(1), cntZero = Some(1), inA = Some(0)),
+           Act(ADDR_CHK_WR, timer = TimerOp.Pause, sr = SrOp.Shift),
+           name = "i2ct_addr_last_wr"),
+      Rule(Key(state = Some(ADDR_BIT), inBRise = Some(1), cntZero = Some(1), inA = Some(1)),
+           Act(ADDR_CHK_RD, timer = TimerOp.Pause, sr = SrOp.Shift),
+           name = "i2ct_addr_last_rd"),
+
+      Rule(Key(state = Some(ADDR_CHK_WR), inBFall = Some(1), rxReady = Some(1)),
+           Act(ACK_WAIT_RISE, outA = OutOp.Drive0, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           name = "i2ct_wr_addr_match"),
+      Rule(Key(state = Some(ADDR_CHK_WR), inBFall = Some(1)),
+           Act(IDLE),
+           name = "i2ct_wr_addr_nack"),
+
+      Rule(Key(state = Some(ADDR_CHK_RD), inBFall = Some(1), rxReady = Some(1), txValid = Some(1)),
+           Act(ACK_WAIT_RISE, outA = OutOp.Drive0, timer = TimerOp.Pause,
+               cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.Inc),
+           name = "i2ct_rd_addr_match"),
+      Rule(Key(state = Some(ADDR_CHK_RD), inBFall = Some(1)),
+           Act(IDLE),
+           name = "i2ct_rd_addr_nack"),
+
+      Rule(Key(state = Some(ACK_WAIT_RISE), inBRise = Some(1)),
+           Act(ACK_WAIT_FALL, timer = TimerOp.Pause),
+           name = "i2ct_ack_rise"),
+      Rule(Key(state = Some(ACK_WAIT_FALL), inBFall = Some(1), auxZero = Some(1)),
+           Act(REL_TO_RX, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "i2ct_ack_fall_to_rx"),
+      Rule(Key(state = Some(ACK_WAIT_FALL), inBFall = Some(1), auxZero = Some(0)),
+           Act(TX_BIT_RISE, outA = OutOp.DriveSrBit, timer = TimerOp.Pause),
+           name = "i2ct_ack_fall_to_tx"),
+      Rule(Key(state = Some(REL_TO_RX), timerZero = Some(1)),
+           Act(RX_BIT, timer = TimerOp.Pause),
+           name = "i2ct_rel_rx_ready"),
+
+      Rule(Key(state = Some(RX_BIT), inB = Some(1), inBRise = Some(0), inAFall = Some(1)),
+           Act(ADDR_BIT, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           name = "i2ct_rx_rstart"),
+      Rule(Key(state = Some(RX_BIT), inB = Some(1), inBRise = Some(0), inARise = Some(1)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "i2ct_rx_stop"),
+      Rule(Key(state = Some(RX_BIT), inBRise = Some(1), cntZero = Some(0)),
+           Act(RX_BIT, timer = TimerOp.Pause, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "i2ct_rx_bit"),
+      Rule(Key(state = Some(RX_BIT), inBRise = Some(1), cntZero = Some(1)),
+           Act(ACK_DAT_PREP, timer = TimerOp.Pause, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "i2ct_rx_byte_push"),
+      Rule(Key(state = Some(ACK_DAT_PREP), inBFall = Some(1)),
+           Act(ACK_WAIT_RISE, outA = OutOp.Drive0, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           name = "i2ct_rx_ack_pull"),
+
+      Rule(Key(state = Some(TX_BIT_RISE), inBRise = Some(1), cntZero = Some(0)),
+           Act(TX_BIT_FALL, timer = TimerOp.Pause, cnt = CntOp.Dec),
+           name = "i2ct_tx_rise_mid"),
+      Rule(Key(state = Some(TX_BIT_RISE), inBRise = Some(1), cntZero = Some(1)),
+           Act(TX_DONE_FALL, timer = TimerOp.Pause),
+           name = "i2ct_tx_rise_last"),
+      Rule(Key(state = Some(TX_BIT_FALL), inBFall = Some(1)),
+           Act(TX_BIT_RISE, outA = OutOp.DriveSrBit, timer = TimerOp.Pause, sr = SrOp.Shift),
+           name = "i2ct_tx_fall_next"),
+      Rule(Key(state = Some(TX_DONE_FALL), inBFall = Some(1)),
+           Act(TX_MACK_REL, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "i2ct_tx_release_sda"),
+      Rule(Key(state = Some(TX_MACK_REL), timerZero = Some(1), inBRise = Some(1), inA = Some(0), txValid = Some(1)),
+           Act(ACK_WAIT_FALL, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "i2ct_tx_mack_next"),
+      Rule(Key(state = Some(TX_MACK_REL), timerZero = Some(1), inBRise = Some(1)),
+           Act(IDLE, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireHostIrq),
+           name = "i2ct_tx_mnack_done")
+    )
+  }
+
+  /**
+   * 8-Rule Passive SPI Bus Snooper + 1-Cycle Byte Match Trigger (fits in 1x12 bank).
+   * inA = MOSI, inB = SCLK. Requires srEqMode=1, msbFirst=1, nCfg=6, t0=idle_timeout.
+   * Logs every byte to RX FIFO and pulses EvOutOp.FireEv0 in 1 internal cycle whenever sr == constCfg.
+   */
+  def spiSnoopTriggerRules(): Seq[Rule] = {
+    val IDLE        = 0
+    val WAIT_FALL   = 1
+    val WAIT_RISE   = 2
+    val CHECK_MATCH = 3
+    Seq(
+      Rule(Key(state = Some(IDLE), inBRise = Some(1)),
+           Act(WAIT_FALL, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift),
+           name = "snoop_first_bit"),
+      Rule(Key(state = Some(WAIT_FALL), inBFall = Some(1)),
+           Act(WAIT_RISE, timer = TimerOp.LoadT0),
+           name = "snoop_sclk_fall"),
+      Rule(Key(state = Some(WAIT_FALL), timerZero = Some(1)),
+           Act(IDLE),
+           name = "snoop_hi_timeout"),
+      Rule(Key(state = Some(WAIT_RISE), inBRise = Some(1), cntZero = Some(0)),
+           Act(WAIT_FALL, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "snoop_bit"),
+      Rule(Key(state = Some(WAIT_RISE), inBRise = Some(1), cntZero = Some(1)),
+           Act(CHECK_MATCH, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "snoop_byte_done"),
+      Rule(Key(state = Some(WAIT_RISE), timerZero = Some(1)),
+           Act(IDLE),
+           name = "snoop_lo_timeout"),
+      Rule(Key(state = Some(CHECK_MATCH), rxReady = Some(1)),
+           Act(WAIT_FALL, timer = TimerOp.LoadT0, evOut = EvOutOp.FireEv0),
+           name = "snoop_pattern_hit"),
+      Rule(Key(state = Some(CHECK_MATCH)),
+           Act(WAIT_FALL, timer = TimerOp.LoadT0),
+           name = "snoop_pattern_miss")
+    )
+  }
+
+  /**
+   * 4-Rule Deterministic Fault Injector & Scope Trigger (fits in 1x12 bank).
+   * Fires on evIn == 1 (e.g. evBus[0] from spi_snoop_trigger): asserts outB=1 scope trigger immediately,
+   * waits T0+1 cycles, pulls open-drain outA LOW for T1+1 cycles, then releases Hi-Z + FireHostIrq.
+   */
+  def faultInjectorRules(): Seq[Rule] = {
+    val IDLE   = 0
+    val ARMED  = 1
+    val GLITCH = 2
+    Seq(
+      Rule(Key(state = Some(IDLE), evIn = Some(1)),
+           Act(ARMED, outA = OutOp.HiZ, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "inj_arm_trigger"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.Drive0),
+           name = "inj_idle"),
+      Rule(Key(state = Some(ARMED), timerZero = Some(1)),
+           Act(GLITCH, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "inj_inject_glitch"),
+      Rule(Key(state = Some(GLITCH), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "inj_release")
+    )
+  }
+
+  /**
+   * 8-Rule Self-Clocking IEEE 802.3 Manchester RX (fits in 1x12 bank, msbFirst=1, nCfg=7).
+   * Expects preamble MSB=1 (first Rise = bit 7 mid-bit). T0 = 1.5*half_bit - 1 locks out half-bit edges;
+   * T1 = 2.5*half_bit detects end-of-frame idle and fires Host IRQ.
+   */
+  def manchesterRxRules(): Seq[Rule] = {
+    val IDLE         = 0
+    val LOCKOUT_INIT = 1
+    val LOCKOUT      = 2
+    val WAIT_EDGE    = 3
+    Seq(
+      Rule(Key(state = Some(IDLE), inARise = Some(1)),
+           Act(LOCKOUT_INIT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift),
+           name = "mrx_first_rise"),
+      Rule(Key(state = Some(LOCKOUT_INIT), timerZero = Some(1)),
+           Act(WAIT_EDGE, timer = TimerOp.LoadT1, cnt = CntOp.Dec),
+           name = "mrx_init_ready"),
+      Rule(Key(state = Some(LOCKOUT), timerZero = Some(1)),
+           Act(WAIT_EDGE, timer = TimerOp.LoadT1),
+           name = "mrx_lockout_done"),
+      Rule(Key(state = Some(WAIT_EDGE), inARise = Some(1), cntZero = Some(0)),
+           Act(LOCKOUT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "mrx_one_mid"),
+      Rule(Key(state = Some(WAIT_EDGE), inAFall = Some(1), cntZero = Some(0)),
+           Act(LOCKOUT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "mrx_zero_mid"),
+      Rule(Key(state = Some(WAIT_EDGE), inARise = Some(1), cntZero = Some(1)),
+           Act(LOCKOUT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "mrx_one_push"),
+      Rule(Key(state = Some(WAIT_EDGE), inAFall = Some(1), cntZero = Some(1)),
+           Act(LOCKOUT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "mrx_zero_push"),
+      Rule(Key(state = Some(WAIT_EDGE), timerZero = Some(1), inARise = Some(0), inAFall = Some(0)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "mrx_eof")
+    )
+  }
+
+  /**
+   * 14-Rule USB-LS NRZI Decode + 6-Ones Bit-Unstuffing RX (fits in 2x24 ganged banks).
+   * Requires msbFirst=0, srEqMode=1, nrziRxMode=1 (OffMatchMode=0x05), constCfg=0x80 (SYNC), nCfg=7, auxCfg=5,
+   * T0 = cell_cycles - 1 (bit spacing), T1 = (cell_cycles / 2) - 1 (half-cell initial lock).
+   */
+  def usbNrziUnstuffRx2x24Rules(): Seq[Rule] = {
+    val IDLE         = 0
+    val SYNC_SAMPLE  = 1
+    val SYNC_CHK     = 2
+    val SYNC_WAIT    = 3
+    val DATA_BIT     = 4
+    val UNSTUFF_WAIT = 5
+    Seq(
+      Rule(Key(state = Some(IDLE), inAFall = Some(1)),
+           Act(SYNC_SAMPLE, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "urx_sync_edge"),
+      Rule(Key(state = Some(IDLE), inA = Some(1)),
+           Act(IDLE, timer = TimerOp.Pause, aux = AuxOp.LoadAuxCfg),
+           name = "urx_idle_track_j"),
+
+      Rule(Key(state = Some(SYNC_SAMPLE), timerZero = Some(1)),
+           Act(SYNC_CHK, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "urx_sync_first_bit"),
+      Rule(Key(state = Some(SYNC_CHK), cntZero = Some(1), rxReady = Some(1)),
+           Act(DATA_BIT, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "urx_sync_matched"),
+      Rule(Key(state = Some(SYNC_CHK)),
+           Act(SYNC_WAIT),
+           name = "urx_sync_continue"),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(1)),
+           Act(SYNC_CHK, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "urx_sync_sample_next"),
+
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(0), cntZero = Some(0)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.LoadAuxCfg),
+           name = "urx_zero_mid"),
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(0), cntZero = Some(1)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.LoadAuxCfg),
+           name = "urx_zero_push"),
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(1), auxZero = Some(0), cntZero = Some(0)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.Dec),
+           name = "urx_one_mid"),
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
+           name = "urx_one_push"),
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(1), auxZero = Some(1), cntZero = Some(0)),
+           Act(UNSTUFF_WAIT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "urx_sixth_one_mid"),
+      Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1)),
+           Act(UNSTUFF_WAIT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "urx_sixth_one_push"),
+
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), sameBit = Some(0)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "urx_drop_stuffed_zero"),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), sameBit = Some(1)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "urx_eop_done")
+    )
+  }
 }

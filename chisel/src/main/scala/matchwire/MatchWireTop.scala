@@ -45,12 +45,16 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val evIn0Sel      = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
   val evIn1Sel      = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
   val tsCaptureMode = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val srEqMode      = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val srEq7Bit      = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val nrziRxMode    = RegInit(VecInit(Seq.fill(n)(false.B)))
   val wdogLimit     = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
 
   val writeLockedErr = RegInit(false.B)
 
-  // Global free-running 16-bit cycle timestamp counter (20 ns resolution @ 50 MHz)
-  val timestamp = RegInit(0.U(16.W))
+  // Global free-running 16-bit cycle timestamp counter (20 ns resolution @ 50 MHz) + tear-free SPI latch
+  val timestamp    = RegInit(0.U(16.W))
+  val spiTsHiLatch = RegInit(0.U(8.W))
   timestamp := timestamp + 1.U
 
   // Submodules
@@ -117,6 +121,11 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
       }
       when(a === (base + CfgAddr.OffWdogLo).U)    { wdogLimit(e) := Cat(wdogLimit(e)(15, 8), d) }
       when(a === (base + CfgAddr.OffWdogHi).U)    { wdogLimit(e) := Cat(d, wdogLimit(e)(7, 0)) }
+      when(a === (base + CfgAddr.OffMatchMode).U) {
+        srEqMode(e)   := d(0)
+        srEq7Bit(e)   := d(1)
+        nrziRxMode(e) := d(2)
+      }
     }
   }
 
@@ -209,6 +218,9 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     eng.io.wdogLimit     := wdogLimit(e)
     eng.io.clearSticky   := clearStickyPulse
     eng.io.tsCaptureMode := tsCaptureMode(e)
+    eng.io.srEqMode      := srEqMode(e)
+    eng.io.srEq7Bit      := srEq7Bit(e)
+    eng.io.nrziRxMode    := nrziRxMode(e)
     eng.io.timestamp     := timestamp
 
     eng.io.hostTxPush  := spi.io.txPushEn && (spi.io.txPushEng === e.U)
@@ -229,7 +241,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
 
   spi.io.rxPopData := rxPopDatas(spi.io.rxPopEng)
 
-  // Status readback
+  // Status readback (atomic timestamp upper byte latched on TimestampLo read)
+  when(spi.io.statusRdEn && (spi.io.statusAddr === StatusIdx.TimestampLo.U)) {
+    spiTsHiLatch := timestamp(15, 8)
+  }
   val statusVal = MuxLookup(spi.io.statusAddr, 0.U(8.W))(Seq(
     StatusIdx.RunWdog.U     -> Cat(wdogVec.asUInt, runEn),
     StatusIdx.FifoFlags.U   -> Cat(rxValidVec.asUInt, txReadyVec.asUInt),
@@ -240,7 +255,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     StatusIdx.Eng2State.U   -> Cat(0.U(3.W), if (n > 2) engines(2).io.stateOut else 0.U(5.W)),
     StatusIdx.Eng3State.U   -> Cat(0.U(3.W), if (n > 3) engines(3).io.stateOut else 0.U(5.W)),
     StatusIdx.TimestampLo.U -> timestamp(7, 0),
-    StatusIdx.TimestampHi.U -> timestamp(15, 8)
+    StatusIdx.TimestampHi.U -> spiTsHiLatch
   ))
   spi.io.statusData := statusVal
 

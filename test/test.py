@@ -7,9 +7,9 @@ import sys
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer, with_timeout
-from cocotbext.i2c import I2cMemory
+from cocotbext.i2c import I2cMaster, I2cMemory
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
-from cocotbext.uart import UartSource, UartSink
+from cocotbext.uart import UartSink, UartSource
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from host.matchwire_sdk import (
@@ -45,8 +45,9 @@ CFG_ENG0_T1_LO    = 0x42
 CFG_ENG0_CNT_AUX  = 0x44
 CFG_ENG0_CONST_CFG= 0x45
 CFG_ENG0_IN_MUX   = 0x46
-CFG_ENG0_CTRL_EV  = 0x47
-CFG_ENG0_WDOG_LO  = 0x48
+CFG_ENG0_CTRL_EV   = 0x47
+CFG_ENG0_WDOG_LO   = 0x48
+CFG_ENG0_MATCH_MODE = 0x4A
 
 # Status indices
 STAT_RUN_WDOG   = 0x00
@@ -688,4 +689,183 @@ async def test_photonic_router_and_spi_slave(dut):
     assert rx_miso == 0x5A, f"Expected SPI Slave MISO 0x5A, got {hex(rx_miso)}"
     slave_rx = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
     assert slave_rx == 0xA5, f"Expected SPI Slave RX 0xA5, got {hex(slave_rx)}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_i2c_target_with_cocotbext_master(dut):
+    """Exercise 2x24 I2C Target/Slave against cocotbext-i2c I2cMaster with wrong-addr NACK, Write, and Read."""
+    spi = await setup_dut(dut)
+
+    await write_cfg(spi, CFG_OD_MASK, 0x01)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 4, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x42 << 1)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x03)
+
+    await load_program(spi, load_verified_rules("i2c_target_slave"), bank=0)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xCA, 0xFE])
+    await write_cfg(spi, CFG_RUN_MERGE, 0x11)  # merge01=1, run_en[0]=1
+    await ClockCycles(dut.clk, 5)
+
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    await ClockCycles(dut.clk, 2)
+
+    i2c_master = I2cMaster(
+        sda=dut.i2c_sda_bus,
+        sda_o=dut.i2c_sda_slave_o,
+        scl=dut.i2c_scl_bus,
+        scl_o=dut.i2c_scl_slave_o,
+        speed=400e3,
+    )
+
+    async def monitor_open_drain():
+        while True:
+            await ClockCycles(dut.clk, 1)
+            assert (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x01) == 0
+
+    od_guard = cocotb.start_soon(monitor_open_drain())
+
+    try:
+        # 1. Wrong 7-bit address 0x33 must NACK
+        await i2c_master.send_start()
+        ack_wrong = await i2c_master.send_byte((0x33 << 1) | 0)
+        await i2c_master.send_stop()
+        assert not ack_wrong, "Expected NACK for non-matching I2C address 0x33"
+        assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0
+
+        # 2. Matching Write [0xDE, 0xAD], STOP, then Read [0xCA, 0xFE]
+        await i2c_master.write(0x42, b"\xde\xad")
+        await i2c_master.send_stop()
+        await ClockCycles(dut.clk, 20)
+
+        got = await i2c_master.read(0x42, 2)
+        await i2c_master.send_stop()
+        assert got == b"\xca\xfe", f"Expected I2C Target TX [0xCA, 0xFE], got {got!r}"
+
+        b0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+        b1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+        assert [b0, b1] == [0xDE, 0xAD]
+        assert await read_status(spi, STAT_STICKY_ERR) == 0
+    finally:
+        od_guard.cancel()
+        dut.i2c_bus_en.value = 0
+
+
+@cocotb.test()
+async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
+    """Exercise SPI Snoop -> Fault Injector via evBus + zero-glitch Bank 2 live hot-swap."""
+    spi = await setup_dut(dut)
+
+    # E0: SPI Snoop matching 0x03 (inA=uio[0]=MOSI, inB=uio[1]=SCLK)
+    # E1: Fault Injector (outB=uo_out[3] scope trigger, outA=uo_out[2] glitch)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x03, 0x04)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 80, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x06)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x03)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x01)
+    await load_program(spi, load_verified_rules("spi_snoop_trigger"), bank=0)
+
+    b1 = 0x50
+    await write_cfg(spi, b1 + 0x00, 1, 0)
+    await write_cfg(spi, b1 + 0x02, 5, 0)
+    await write_cfg(spi, b1 + 0x07, 0x08)
+    await load_program(spi, load_verified_rules("fault_injector"), bank=1)
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x03)
+    await ClockCycles(dut.clk, 4)
+
+    trig_pulses = 0
+
+    async def monitor_trigger():
+        nonlocal trig_pulses
+        while True:
+            await ClockCycles(dut.clk, 1)
+            if ((int(dut.uo_out.value) >> 3) & 1) == 1:
+                trig_pulses += 1
+
+    trig_task = cocotb.start_soon(monitor_trigger())
+    try:
+        async def drive_spi_byte(byte_val):
+            for bit in range(7, -1, -1):
+                m = (byte_val >> bit) & 1
+                dut.uio_in.value = m
+                await ClockCycles(dut.clk, 6)
+                dut.uio_in.value = 0x02 | m
+                await ClockCycles(dut.clk, 6)
+                dut.uio_in.value = m
+                await ClockCycles(dut.clk, 6)
+
+        await drive_spi_byte(0xAA)
+        assert trig_pulses == 0
+        await drive_spi_byte(0x03)
+        await ClockCycles(dut.clk, 30)
+        assert trig_pulses == 2
+        await drive_spi_byte(0x55)
+        await ClockCycles(dut.clk, 10)
+    finally:
+        trig_task.cancel()
+
+    assert [(await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] for _ in range(3)] == [0xAA, 0x03, 0x55]
+
+    # Part B: Reconfigure E0 as running UART TX while live-loading Bank 2 SPI Master mid-stream
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x00)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x06, 0x07, 0x08)  # uo_out[2]=UART, [3..5]=E2 SPI
+    await write_cfg(spi, CFG_ENG0_T0_LO, 31, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("uart_tx"), bank=0)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+
+    uo_trace = []
+    rec = True
+
+    async def sample_uo():
+        while rec:
+            await ClockCycles(dut.clk, 1)
+            uo_trace.append(int(dut.uo_out.value))
+
+    rec_task = cocotb.start_soon(sample_uo())
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, ord("O"), ord("K")])
+
+    # Hot-swap halted Bank 2 mid-UART-transmission
+    b2 = 0x60
+    await write_cfg(spi, b2 + 0x00, 3, 0)
+    await write_cfg(spi, b2 + 0x04, 0x07)
+    await write_cfg(spi, b2 + 0x07, 0x80)
+    await load_program(spi, load_verified_rules("spi_master_mode0"), bank=2)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x02, 0xA5])
+    await write_cfg(spi, CFG_RUN_MERGE, 0x05)
+    await ClockCycles(dut.clk, 750)
+    rec = False
+    await rec_task
+
+    uart_bits = [(v >> 2) & 1 for v in uo_trace]
+    idx = uart_bits.index(0)
+    chars = []
+    for _ in range(2):
+        ch = 0
+        for bit in range(8):
+            ch |= uart_bits[idx + 32 * (bit + 1) + 16] << bit
+        chars.append(ch)
+        idx = next((i for i in range(idx + 320 - 2, len(uart_bits)) if uart_bits[i] == 0), -1)
+    assert chars == [ord("O"), ord("K")]
+
+    spi_rx = 0
+    prev_sclk = 0
+    for v in uo_trace:
+        mosi, sclk, csn = (v >> 3) & 1, (v >> 4) & 1, (v >> 5) & 1
+        if csn == 0 and prev_sclk == 0 and sclk == 1:
+            spi_rx = ((spi_rx << 1) | mosi) & 0xFF
+        prev_sclk = sclk
+    assert spi_rx == 0xA5
     assert await read_status(spi, STAT_STICKY_ERR) == 0

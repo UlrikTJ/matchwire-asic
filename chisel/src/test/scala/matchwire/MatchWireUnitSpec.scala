@@ -109,6 +109,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.crcInitOnes.poke(true.B)
       dut.io.crcXorout.poke(false.B)
       dut.io.msbFirst.poke(true.B)
+      dut.io.srEqMode.poke(false.B)
+      dut.io.srEq7Bit.poke(false.B)
+      dut.io.nrziRxMode.poke(false.B)
 
       // Reset CRC to 0xFFFF
       dut.io.hit.poke(true.B)
@@ -165,6 +168,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val constCfg      = Input(UInt(8.W))
         val msbFirst      = Input(Bool())
         val tsCaptureMode = Input(Bool())
+        val srEqMode      = Input(Bool())
+        val srEq7Bit      = Input(Bool())
+        val nrziRxMode    = Input(Bool())
         val timestamp     = Input(UInt(16.W))
         val crcPoly       = Input(UInt(16.W))
         val crcInitOnes   = Input(Bool())
@@ -211,6 +217,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       eng.io.constCfg      := io.constCfg
       eng.io.msbFirst      := io.msbFirst
       eng.io.tsCaptureMode := io.tsCaptureMode
+      eng.io.srEqMode      := io.srEqMode
+      eng.io.srEq7Bit      := io.srEq7Bit
+      eng.io.nrziRxMode    := io.nrziRxMode
       eng.io.timestamp     := io.timestamp
       eng.io.crcPoly       := io.crcPoly
       eng.io.crcInitOnes   := io.crcInitOnes
@@ -253,15 +262,24 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val tsMode   = rng.nextBoolean()
         val msb      = rng.nextBoolean()
         val poly     = crcPolys(rng.nextInt(crcPolys.length))
-        val initOnes = rng.nextBoolean()
-        val xorOut   = rng.nextBoolean()
-        val wdog     = wdogLimits(rng.nextInt(wdogLimits.length))
+        val initOnes   = rng.nextBoolean()
+        val xorOut     = rng.nextBoolean()
+        val wdog       = wdogLimits(rng.nextInt(wdogLimits.length))
+        val eqMode     = rng.nextBoolean()
+        val eq7Bit     = rng.nextBoolean()
+        val nrziRx     = rng.nextBoolean()
         gs.tsCaptureMode = tsMode
         gs.msbFirst      = msb
+        gs.srEqMode      = eqMode
+        gs.srEq7Bit      = eq7Bit
+        gs.nrziRxMode    = nrziRx
         gs.wdogLimit     = wdog
         gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = poly, crcInitOnes = initOnes, crcXorout = xorOut)
         dut.io.tsCaptureMode.poke(tsMode.B)
         dut.io.msbFirst.poke(msb.B)
+        dut.io.srEqMode.poke(eqMode.B)
+        dut.io.srEq7Bit.poke(eq7Bit.B)
+        dut.io.nrziRxMode.poke(nrziRx.B)
         dut.io.crcPoly.poke(poly.U)
         dut.io.crcInitOnes.poke(initOnes.B)
         dut.io.crcXorout.poke(xorOut.B)
@@ -384,6 +402,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val wrIdx         = Input(UInt(4.W))
         val wrData        = Input(UInt(RuleWidth.W))
         val tsCaptureMode = Input(Bool())
+        val srEqMode      = Input(Bool())
+        val srEq7Bit      = Input(Bool())
+        val nrziRxMode    = Input(Bool())
         val timestamp     = Input(UInt(16.W))
         val inA           = Input(Vec(4, Bool()))
         val hostTxPush    = Input(UInt(4.W))
@@ -438,6 +459,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         eng.io.constCfg      := 0x5a.U
         eng.io.msbFirst      := false.B
         eng.io.tsCaptureMode := io.tsCaptureMode
+        eng.io.srEqMode      := io.srEqMode
+        eng.io.srEq7Bit      := io.srEq7Bit
+        eng.io.nrziRxMode    := io.nrziRxMode
         eng.io.timestamp     := io.timestamp
         eng.io.crcPoly       := 0x1021.U
         eng.io.crcInitOnes   := false.B
@@ -524,9 +548,20 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
           val (m01, m23, mAll) = modes(modeIdx % modes.length)
           modeIdx += 1
-          val tsMode = rng.nextBoolean()
-          states.foreach(_.tsCaptureMode = tsMode)
+          val tsMode   = rng.nextBoolean()
+          val eqMode   = rng.nextBoolean()
+          val eq7Bit   = rng.nextBoolean()
+          val nrziRx   = rng.nextBoolean()
+          states.foreach { e =>
+            e.tsCaptureMode = tsMode
+            e.srEqMode      = eqMode
+            e.srEq7Bit      = eq7Bit
+            e.nrziRxMode    = nrziRx
+          }
           dut.io.tsCaptureMode.poke(tsMode.B)
+          dut.io.srEqMode.poke(eqMode.B)
+          dut.io.srEq7Bit.poke(eq7Bit.B)
+          dut.io.nrziRxMode.poke(nrziRx.B)
           dut.io.merge01.poke(m01.B); dut.io.merge23.poke(m23.B); dut.io.mergeAll.poke(mAll.B)
 
           // Load 48 sparse wildcard rules across all 4 banks

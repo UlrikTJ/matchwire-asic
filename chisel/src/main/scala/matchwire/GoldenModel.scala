@@ -41,6 +41,9 @@ object GoldenModel {
     var msbFirst: Boolean      = false
     var tsCaptureMode: Boolean = false
     var tsHiLatch: Int         = 0
+    var srEqMode: Boolean      = false
+    var srEq7Bit: Boolean      = false
+    var nrziRxMode: Boolean    = false
     var wdogLimit: Int         = 0
   }
 
@@ -69,6 +72,10 @@ object GoldenModel {
   def computeLiveKey(e: EngineState, in: StepInputs, cfg: GlobalCfg): Int = {
     val srBit   = if (e.msbFirst) ((e.sr >> 7) & 1) else (e.sr & 1)
     val sameBit = if (in.inA == e.lastSampled) 1 else 0
+    val srEqMatch =
+      (((e.sr >> 1) & 0x7f) == ((e.constCfg >> 1) & 0x7f)) &&
+      (e.srEq7Bit || ((e.sr & 1) == (e.constCfg & 1)))
+    val keyBit14 = if (e.srEqMode) (if (srEqMatch) 1 else 0) else (if (e.rxFifo.size < cfg.fifoDepth) 1 else 0)
     (e.state & 0x1f) |
     ((if (in.inA) 1 else 0) << 5) |
     ((if (in.inARise) 1 else 0) << 6) |
@@ -79,7 +86,7 @@ object GoldenModel {
     ((if (e.timer == 0) 1 else 0) << 11) |
     ((if (e.bitcnt == 0) 1 else 0) << 12) |
     ((if (e.txFifo.nonEmpty) 1 else 0) << 13) |
-    ((if (e.rxFifo.size < cfg.fifoDepth) 1 else 0) << 14) |
+    (keyBit14 << 14) |
     (srBit << 15) |
     (sameBit << 16) |
     ((if (e.aux == 0) 1 else 0) << 17) |
@@ -161,9 +168,9 @@ object GoldenModel {
           val crcOp     = (act >> 24) & 0x3
           val evOutOp   = (act >> 26) & 0x3
 
-          val crcEff = if (cfg.crcXorout) (~e.crc) & 0xffff else e.crc
-          val inABit = if (in.inA) 1 else 0
-          val srShifted = if (e.msbFirst) ((e.sr << 1) & 0xfe) | inABit else ((e.sr >> 1) & 0x7f) | (inABit << 7)
+          val crcEff     = if (cfg.crcXorout) (~e.crc) & 0xffff else e.crc
+          val shiftInBit = if (e.nrziRxMode) (if (in.inA == e.lastSampled) 1 else 0) else (if (in.inA) 1 else 0)
+          val srShifted  = if (e.msbFirst) ((e.sr << 1) & 0xfe) | shiftInBit else ((e.sr >> 1) & 0x7f) | (shiftInBit << 7)
           val srNext = srOp match {
             case SrOp.Hold        => e.sr
             case SrOp.Shift       => srShifted
@@ -229,7 +236,7 @@ object GoldenModel {
           if (e.tsCaptureMode && srOp == SrOp.LoadTimerLo) {
             e.tsHiLatch = (in.timestamp >> 8) & 0xff
           }
-          if (srOp == SrOp.Shift) {
+          if (srOp == SrOp.Shift || (e.nrziRxMode && auxOp == AuxOp.LoadAuxCfg)) {
             e.lastSampled = in.inA
           }
 

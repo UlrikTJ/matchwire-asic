@@ -243,6 +243,7 @@ def test_bitstream_loader_and_alignment_checks(tmp_path):
         msb_first=True,
         wdog_limit=0x0400,
     )
+    host.set_match_mode(2, sr_eq_mode=True, sr_eq_7bit=True, nrzi_rx_mode=False)
     host.route_uio_out(0, 1)
     host.route_uo_out(0, 2)
     host.set_open_drain_mask(0x03)
@@ -254,10 +255,11 @@ def test_bitstream_loader_and_alignment_checks(tmp_path):
         0x34, 0x12, 0x78, 0x56,
         0x37, 0xA1, 0x90, 0xEA, 0x00, 0x04,
     ]
-    assert frames[1] == [SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 1]
-    assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 2]
-    assert frames[3] == [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03]
-    assert frames[4] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_STICKY, 1]
+    assert frames[1] == [SpiCmd.WRITE_CFG, CfgAddr.eng(2, CfgAddr.OFF_MATCH_MODE), 0x03]
+    assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 1]
+    assert frames[3] == [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 2]
+    assert frames[4] == [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03]
+    assert frames[5] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_STICKY, 1]
 
 
 def test_ci_emitted_verified_bitstreams_bit_exact():
@@ -290,6 +292,11 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "dmx512_tx": 10,
         "nec_ir_rx": 12,
         "event_spi_dac_tx": 7,
+        "i2c_target_slave": 24,
+        "spi_snoop_trigger": 8,
+        "fault_injector": 4,
+        "manchester_rx": 8,
+        "usb_nrzi_unstuff_rx": 14,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 

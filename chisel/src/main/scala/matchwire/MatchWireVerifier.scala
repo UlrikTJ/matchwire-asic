@@ -383,7 +383,18 @@ object ProtocolCatalog {
     ProtocolEntry("spi_slave_mode0", "SPI Slave Mode 0", 1, Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
     ProtocolEntry("dmx512_tx", "DMX512 Stage-Lighting TX", 1, Protocols.dmx512TxRules(), VerifyConfig(12)),
     ProtocolEntry("nec_ir_rx", "NEC Infrared Pulse-Distance RX", 1, Protocols.necIrRxRules(), VerifyConfig(12)),
-    ProtocolEntry("event_spi_dac_tx", "Event-Triggered SPI DAC TX", 1, Protocols.eventSpiDacTxRules(), VerifyConfig(12))
+    ProtocolEntry("event_spi_dac_tx", "Event-Triggered SPI DAC TX", 1, Protocols.eventSpiDacTxRules(), VerifyConfig(12)),
+    ProtocolEntry(
+      "i2c_target_slave",
+      "I2C Bidir Target/Slave (2x24 Open-Drain)",
+      2,
+      Protocols.i2cTargetSlave2x24Rules(),
+      VerifyConfig(24, t0 = Some(4), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+    ),
+    ProtocolEntry("spi_snoop_trigger", "SPI Bus Snooper + Match Trigger", 1, Protocols.spiSnoopTriggerRules(), VerifyConfig(12)),
+    ProtocolEntry("fault_injector", "Event-Triggered Fault Injector", 1, Protocols.faultInjectorRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
+    ProtocolEntry("manchester_rx", "IEEE 802.3 Manchester RX", 1, Protocols.manchesterRxRules(), VerifyConfig(12)),
+    ProtocolEntry("usb_nrzi_unstuff_rx", "USB-LS NRZI + Bit-Unstuff RX (2x24)", 2, Protocols.usbNrziUnstuffRx2x24Rules(), VerifyConfig(24))
   )
 }
 

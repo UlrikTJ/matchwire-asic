@@ -43,6 +43,7 @@ class CfgAddr:
     OFF_CTRL_EV     = 0x07  # [2:0]=ev_in0, [5:3]=ev_in1, [6]=ts_capture_mode, [7]=msb_first
     OFF_WDOG_LO     = 0x08
     OFF_WDOG_HI     = 0x09
+    OFF_MATCH_MODE  = 0x0A  # [0]=sr_eq_mode, [1]=sr_eq_7bit, [2]=nrzi_rx_mode
 
     @staticmethod
     def eng(engine_idx, offset):
@@ -459,6 +460,15 @@ class MatchWireHost:
             (wdog_limit >> 8) & 0xFF,
         ]
         self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_T0_LO), *payload)
+
+    def set_match_mode(self, engine_idx, sr_eq_mode=False, sr_eq_7bit=False, nrzi_rx_mode=False):
+        """Configure per-engine OFF_MATCH_MODE ([0]=sr_eq, [1]=7bit_addr, [2]=nrzi_rx)."""
+        val = (
+            (1 if sr_eq_mode else 0)
+            | ((1 if sr_eq_7bit else 0) << 1)
+            | ((1 if nrzi_rx_mode else 0) << 2)
+        )
+        self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_MATCH_MODE), val)
 
     def route_uio_out(self, pin_idx, src_sel):
         if not (0 <= pin_idx < 8):

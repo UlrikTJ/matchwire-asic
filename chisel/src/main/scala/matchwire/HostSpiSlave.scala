@@ -30,6 +30,7 @@ class HostSpiSlave extends Module {
 
     val statusAddr = Output(UInt(8.W))
     val statusData = Input(UInt(8.W))
+    val statusRdEn = Output(Bool())
   })
 
   // Unconditional 2-FF input synchronizers (zero CDC)
@@ -68,6 +69,7 @@ class HostSpiSlave extends Module {
   val txPushEngReg  = RegInit(0.U(2.W))
   val txPushDataReg = RegInit(0.U(8.W))
   val rxPopEnWire   = WireDefault(false.B)
+  val statusRdEnWire = WireDefault(false.B)
 
   ruleWrEnReg := false.B
   cfgWrEnReg  := false.B
@@ -113,8 +115,9 @@ class HostSpiSlave extends Module {
             }
             is(SpiCmd.ReadStatus.U) {
               when(byteIdx === 1.U) {
-                misoReg  := io.statusData
-                misoHold := true.B
+                statusRdEnWire := true.B
+                misoReg        := io.statusData
+                misoHold       := true.B
               }
             }
             is(SpiCmd.PushTx.U) {
@@ -161,4 +164,5 @@ class HostSpiSlave extends Module {
   io.txPushData := txPushDataReg
 
   io.rxPopEn    := rxPopEnWire
+  io.statusRdEn := statusRdEnWire
 }

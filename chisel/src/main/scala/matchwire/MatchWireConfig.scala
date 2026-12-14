@@ -121,6 +121,7 @@ object MatchWireSpec {
     val OffCtrlEv    = 0x07 // [2:0]=ev_in0_sel, [5:3]=ev_in1_sel, [6]=ts_capture_mode, [7]=msb_first
     val OffWdogLo    = 0x08
     val OffWdogHi    = 0x09
+    val OffMatchMode = 0x0a // [0]=sr_eq_mode (Key[14]=sr==constCfg), [1]=sr_eq_7bit (ignore bit 0), [2]=nrzi_rx_mode
   }
 
   object StatusIdx {
