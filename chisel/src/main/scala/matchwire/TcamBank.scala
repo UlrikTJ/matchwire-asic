@@ -43,11 +43,11 @@ class TcamBank(val rules: Int = 16) extends Module {
     }
   }
 
-  val leaves = (0 until rules).map { i =>
+  private val leaves = (0 until rules).map { i =>
     val h = valid(i) && (((io.liveKey ^ keyVal(i)) & keyMask(i)) === 0.U)
     MatchNode(h, i.U(idxWidth.W), actReg(i))
   }
-  val winner = reduceTree(leaves)
+  private val winner = reduceTree(leaves)
 
   io.hit        := winner.hit
   io.matchedIdx := winner.idx
