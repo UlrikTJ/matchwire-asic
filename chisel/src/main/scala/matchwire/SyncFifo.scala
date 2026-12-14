@@ -61,7 +61,7 @@ class SyncFifo(val width: Int = 8, val depth: Int = 4) extends Module {
     }
   }
 
-  io.popData   := mem(rdPtr)
+  io.popData   := Mux(validWire, mem(rdPtr), 0.U(width.W))
   io.valid     := validWire
   io.ready     := readyWire
   io.count     := countReg

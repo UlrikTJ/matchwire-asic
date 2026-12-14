@@ -13,6 +13,14 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
   class HostSpiDriver(dut: MatchWireTop, halfPeriod: Int = 5) {
     private var curUiIn  = 0x02 // cs_n = 1, sclk = 0, mosi = 0
     private var curUioIn = 0x00
+    var onCycle: () => Unit = () => ()
+
+    def step(cycles: Int): Unit = {
+      for (_ <- 0 until cycles) {
+        dut.clock.step(1)
+        onCycle()
+      }
+    }
 
     def setProtoUiIn(bits7to3: Int): Unit = {
       curUiIn = (curUiIn & 0x07) | ((bits7to3 & 0x1f) << 3)
@@ -32,26 +40,26 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     def xfer(bytes: Seq[Int]): Seq[Int] = {
       val rx = ArrayBuffer[Int]()
       driveSpi(0, 0, 0)
-      dut.clock.step(4)
+      step(4)
 
       for (b <- bytes) {
         var r = 0
         for (bit <- 7 to 0 by -1) {
           val mosiBit = (b >> bit) & 1
           driveSpi(0, 0, mosiBit)
-          dut.clock.step(halfPeriod)
+          step(halfPeriod)
           val misoBit = (dut.io.uo_out.peek().litValue.toInt) & 1
           r = (r << 1) | misoBit
           driveSpi(1, 0, mosiBit)
-          dut.clock.step(halfPeriod)
+          step(halfPeriod)
         }
         rx += r
       }
 
       driveSpi(0, 0, 0)
-      dut.clock.step(2)
+      step(2)
       driveSpi(0, 1, 0)
-      dut.clock.step(4)
+      step(4)
       rx.toSeq
     }
 
@@ -221,25 +229,25 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // msb_first = 1
         spi.loadProgram(0, Protocols.spiMasterRules(mode3 = mode3))
         spi.pushTx(0, Seq(0x9d))
-        spi.writeCfg(CfgAddr.RunMerge, 0x01)
 
-        // Simulate external SPI slave responding with 0x6b
+        // Simulate external SPI slave responding with 0x6b (hooked on every cycle so bit 7 is never missed)
         val slaveTx  = 0x6b
         var slaveRx  = 0
         var txBitIdx = 7
         var prevSclk = if (mode3) 1 else 0
+        var sawCsLow = false
         var done     = false
         var cyc      = 0
 
         spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
-        while (!done && cyc < 300) {
-          dut.clock.step(1); cyc += 1
+        spi.onCycle = () => {
           val uo   = dut.io.uo_out.peek().litValue.toInt
           val mosi = (uo >> 2) & 1
           val sclk = (uo >> 3) & 1
           val csn  = (uo >> 4) & 1
 
           if (csn == 0) {
+            sawCsLow = true
             if (!mode3) {
               if (prevSclk == 0 && sclk == 1) { slaveRx = ((slaveRx << 1) | mosi) & 0xff }
               if (prevSclk == 1 && sclk == 0 && txBitIdx > 0) {
@@ -254,11 +262,19 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
                 if (txBitIdx > 0) txBitIdx -= 1
               }
             }
-          } else if (cyc > 30 && ((spi.readStatus(StatusIdx.FifoFlags) & 0x10) != 0)) {
-            done = true
           }
           prevSclk = sclk
         }
+
+        spi.writeCfg(CfgAddr.RunMerge, 0x01)
+        while (!done && cyc < 400) {
+          spi.step(1); cyc += 1
+          val csn = (dut.io.uo_out.peek().litValue.toInt >> 4) & 1
+          if (sawCsLow && csn == 1) {
+            done = true
+          }
+        }
+        spi.onCycle = () => ()
 
         slaveRx should be (0x9d)
         spi.popRx(0) should be (0x6b)
@@ -281,20 +297,20 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // msb_first=1
       spi.loadProgram(0, Protocols.i2cMasterTxRules())
       spi.pushTx(0, Seq(0xa4))
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
 
-      // External open-drain bus model + slave clock stretching + ACK
+      // External open-drain bus model + slave clock stretching + ACK (active during RunMerge trailing clocks)
       var prevSda = 1
       var prevScl = 1
       var bitCount = 0
       var rxByte = 0
+      var stretchArmed = false
       var stretchCycles = 0
       var sawStretch = false
       var sawStop = false
       var cyc = 0
 
       spi.setUioIn(0x03)
-      while (!sawStop && cyc < 600) {
+      spi.onCycle = () => {
         val uioOut = dut.io.uio_out.peek().litValue.toInt
         val uioOe  = dut.io.uio_oe.peek().litValue.toInt
 
@@ -304,9 +320,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val masterSdaLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
         val masterSclLow = (uioOe & 2) != 0 && (uioOut & 2) == 0
 
+        if (bitCount == 4 && masterSclLow) {
+          stretchArmed = true
+        }
+
         // Slave stretches SCL low for 18 cycles on bit 4 release, and pulls SDA low on ACK bit (bitCount == 8)
         val slaveAckLow = (bitCount == 8) && !masterSdaLow
-        val slaveSclLow = if (bitCount == 4 && !masterSclLow && stretchCycles < 18) {
+        val slaveSclLow = if (stretchArmed && !masterSclLow && stretchCycles < 18) {
           stretchCycles += 1; sawStretch = true; true
         } else false
 
@@ -326,8 +346,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
         prevSda = sdaWire
         prevScl = sclWire
-        dut.clock.step(1); cyc += 1
       }
+
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      while (!sawStop && cyc < 700) {
+        spi.step(1); cyc += 1
+      }
+      spi.onCycle = () => ()
 
       sawStretch should be (true)
       sawStop should be (true)

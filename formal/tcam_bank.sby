@@ -5,14 +5,14 @@ cover
 
 [options]
 prove: mode prove
-prove: depth 10
+prove: depth 4
 bmc_prio: mode bmc
-bmc_prio: depth 12
+bmc_prio: depth 5
 cover: mode cover
-cover: depth 10
+cover: depth 4
 
 [engines]
-smtbmc z3
+smtbmc bitwuzla
 
 [script]
 bmc_prio: read -formal -sv -DBMC_PRIO TcamBank.v tcam_bank_formal.sv

@@ -106,6 +106,8 @@ object GoldenModel {
     e.ev1Out = false
     e.irqOut = false
 
+    val wasWdogFault = e.wdogFault
+
     if (in.clearSticky) {
       e.wdogFault = false
       e.fifoErr   = false
@@ -120,7 +122,7 @@ object GoldenModel {
       e.outB    = PinOut()
       e.outC    = PinOut()
       e.wdogCnt = 0
-    } else if (e.wdogFault) {
+    } else if (wasWdogFault) {
       e.state   = 0
       e.outA    = PinOut()
       e.outB    = PinOut()

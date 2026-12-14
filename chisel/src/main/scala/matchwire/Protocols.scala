@@ -69,32 +69,57 @@ object Protocols {
     val SCLK_LO  = 1
     val SCLK_HI  = 2
     val CS_HOLD  = 3
-    val sclkIdle = if (mode3) OutOp.Drive1 else OutOp.Drive0
-    val sclkLead = if (mode3) OutOp.Drive0 else OutOp.Drive1
-    val sclkTrail= if (mode3) OutOp.Drive1 else OutOp.Drive0
 
-    Seq(
-      Rule(Key(state = Some(IDLE), txValid = Some(1)),
-           Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = sclkIdle, outC = OutCOp.Drive0,
-               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
-           name = "spi_start"),
-      Rule(Key(state = Some(IDLE)),
-           Act(IDLE, outB = sclkIdle, outC = OutCOp.Drive1),
-           name = "spi_idle"),
-      Rule(Key(state = Some(SCLK_LO), timerZero = Some(1)),
-           Act(SCLK_HI, outB = sclkLead, timer = TimerOp.LoadT0),
-           name = "spi_lead_edge"),
-      Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(0)),
-           Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = sclkTrail,
-               timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
-           name = "spi_trail_shift"),
-      Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(1)),
-           Act(CS_HOLD, outB = sclkIdle, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
-           name = "spi_last_bit_push"),
-      Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
-           Act(IDLE, outC = OutCOp.Drive1),
-           name = "spi_cs_release")
-    )
+    if (!mode3) {
+      // Mode 0 (CPOL=0, CPHA=0): drive bit 7 on CS fall, sample MISO & update MOSI on falling edge
+      Seq(
+        Rule(Key(state = Some(IDLE), txValid = Some(1)),
+             Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+                 timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+             name = "spi0_start"),
+        Rule(Key(state = Some(IDLE)),
+             Act(IDLE, outB = OutOp.Drive0, outC = OutCOp.Drive1),
+             name = "spi0_idle"),
+        Rule(Key(state = Some(SCLK_LO), timerZero = Some(1)),
+             Act(SCLK_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+             name = "spi0_rise"),
+        Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(0)),
+             Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0,
+                 timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+             name = "spi0_fall_shift"),
+        Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(1)),
+             Act(CS_HOLD, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+             name = "spi0_last_push"),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
+             Act(IDLE, outC = OutCOp.Drive1),
+             name = "spi0_cs_release")
+      )
+    } else {
+      // Mode 3 (CPOL=1, CPHA=1): drive MOSI on leading falling edge, sample MISO on trailing rising edge
+      Seq(
+        Rule(Key(state = Some(IDLE), txValid = Some(1)),
+             Act(SCLK_LO, outB = OutOp.Drive1, outC = OutCOp.Drive0,
+                 timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+             name = "spi3_start"),
+        Rule(Key(state = Some(IDLE)),
+             Act(IDLE, outB = OutOp.Drive1, outC = OutCOp.Drive1),
+             name = "spi3_idle"),
+        Rule(Key(state = Some(SCLK_LO), timerZero = Some(1)),
+             Act(SCLK_HI, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+             name = "spi3_fall_drive"),
+        Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(0)),
+             Act(SCLK_LO, outA = OutOp.Hold, outB = OutOp.Drive1,
+                 timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+             name = "spi3_rise_shift"),
+        Rule(Key(state = Some(SCLK_HI), timerZero = Some(1), cntZero = Some(1)),
+             Act(CS_HOLD, outA = OutOp.Hold, outB = OutOp.Drive1,
+                 timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+             name = "spi3_last_push"),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
+             Act(IDLE, outC = OutCOp.Drive1),
+             name = "spi3_cs_release")
+      )
+    }
   }
 
   /**

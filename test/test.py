@@ -3,7 +3,7 @@
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, Timer
+from cocotb.triggers import ClockCycles, Timer, with_timeout
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 from cocotbext.uart import UartSource, UartSink
 
@@ -144,16 +144,18 @@ async def test_host_spi_and_safety(dut):
     whoami = await read_status(spi, STAT_WHOAMI)
     assert whoami == 0xA5, f"Expected 0xA5, got {hex(whoami)}"
 
-    # Enable open-drain on uio[0], route E0.outA -> uio[0], program rule driving 1, arm watchdog=15
+    # Enable open-drain on uio[0], route E0.outA -> uio[0], arm watchdog=20
+    # Rule 0: state=0 -> state=1 driving 0 (uio_oe[0]=1, uio_out[0]=0)
+    # Rule 1: state=1 -> state=2 driving 1 (masked to Hi-Z: uio_oe[0]=0, uio_out[0]=0)
     await write_cfg(spi, CFG_OD_MASK, 0x01)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
-    kv, km = make_key(state=0)
-    await commit_rule(spi, 0, pack_rule(kv, km, True, next_state=1, out_a=2))  # Drive1
-    await write_cfg(spi, CFG_ENG0_WDOG_LO, 15, 0)
+    await commit_rule(spi, 0, pack_rule(*make_key(state=0), True, next_state=1, out_a=1))  # Drive0
+    await commit_rule(spi, 1, pack_rule(*make_key(state=1), True, next_state=2, out_a=2))  # Drive1 (masked!)
+    await write_cfg(spi, CFG_ENG0_WDOG_LO, 20, 0)
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
 
     # Verify write lock rejects rule commit while running
-    await commit_rule(spi, 1, pack_rule(0, 0, True, next_state=0))
+    await commit_rule(spi, 2, pack_rule(0, 0, True, next_state=0))
     sticky = await read_status(spi, STAT_STICKY_ERR)
     assert (sticky & 0x80) == 0x80, f"Expected write_locked_err bit, got {hex(sticky)}"
 
@@ -193,13 +195,18 @@ async def test_uart_tx_with_cocotbext(dut):
     ]
     await load_program(spi, uart_tx_rules)
 
+    # Enable engine FIRST so uart_tx_idle_high drives uo_out[2] high before pushing TX bytes,
+    # ensuring UartSink observes a clean 1 -> 0 falling edge on byte 0's start bit.
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uart_tx_pin.value) == 1
+
     payload = b"MW7!"
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + list(payload))
-    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
 
     rx = bytearray()
     while len(rx) < len(payload):
-        rx.extend(await uart_sink.read())
+        rx.extend(await with_timeout(uart_sink.read(), 200, "us"))
     assert bytes(rx) == payload, f"Expected {payload!r}, got {bytes(rx)!r}"
 
 
