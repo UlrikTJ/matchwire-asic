@@ -45,16 +45,16 @@ class HostSpiSlave extends Module {
 
   val bitIdx   = RegInit(0.U(3.W))
   val byteIdx  = RegInit(0.U(4.W))
-  val rxShift  = RegInit(0.U(8.W))
+  val rxShift  = RegInit(0.U(7.W))
   val cmdReg   = RegInit(0.U(8.W))
   val cfgAddr  = RegInit(0.U(8.W))
   val engSel   = RegInit(0.U(2.W))
-  val staging  = RegInit(0.U(72.W))
+  val staging  = RegInit(0.U(RuleWidth.W))
   val misoReg  = RegInit(0.U(8.W))
   val misoHold = RegInit(false.B)
 
   // Combinational status/pop readback lookup from current received byte (when byteIdx == 1)
-  val rxNextByte = Cat(rxShift(6, 0), mosiSync)
+  val rxNextByte = Cat(rxShift, mosiSync)
   io.statusAddr := rxNextByte
   io.rxPopEng   := rxNextByte(1, 0)
 
@@ -81,7 +81,7 @@ class HostSpiSlave extends Module {
     misoHold := false.B
   }.otherwise {
     when(sclkRise) {
-      rxShift := rxNextByte
+      rxShift := rxNextByte(6, 0)
       when(bitIdx === 7.U) {
         bitIdx := 0.U
         when(byteIdx =/= 15.U) {
@@ -93,7 +93,7 @@ class HostSpiSlave extends Module {
         }.otherwise {
           switch(cmdReg) {
             is(SpiCmd.WriteStaging.U) {
-              staging := Cat(staging(63, 0), rxNextByte)
+              staging := Cat(staging(RuleWidth - 9, 0), rxNextByte)
             }
             is(SpiCmd.CommitRule.U) {
               when(byteIdx === 1.U) {
@@ -150,7 +150,7 @@ class HostSpiSlave extends Module {
   io.miso       := Mux(csSync, false.B, misoReg(7))
   io.ruleWrEn   := ruleWrEnReg
   io.ruleWrIdx  := ruleWrIdxReg
-  io.ruleWrData := staging(RuleWidth - 1, 0)
+  io.ruleWrData := staging
 
   io.cfgWrEn    := cfgWrEnReg
   io.cfgWrAddr  := cfgWrAddrReg

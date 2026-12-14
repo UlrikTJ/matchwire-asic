@@ -55,7 +55,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
   val engines  = Seq.fill(n)(Module(new EngineDatapath(p.fifoDepth)))
 
   // Registered 8-bit cross-engine event bus (2 bits per engine)
-  val evBus = RegInit(0.U(8.W))
+  val evBus = RegInit(VecInit(Seq.fill(8)(false.B)))
 
   // Host SPI port wiring: ui_in[0]=sclk, ui_in[1]=cs_n, ui_in[2]=mosi; uo_out[0]=miso, uo_out[1]=irq
   spi.io.sclk := io.ui_in(0)
@@ -247,7 +247,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) exten
     rxPopDatas(e)        := eng.io.hostRxData
   }
 
-  evBus := evBusNext.asUInt
+  evBus := evBusNext
 
   spi.io.rxPopData := rxPopDatas(spi.io.rxPopEng)
 
