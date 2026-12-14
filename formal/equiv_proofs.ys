@@ -1,0 +1,43 @@
+# Unbounded Combinational & Temporal Equivalence Proofs via Yosys equiv_*
+# Proves balanced binary reduction trees and 4x12/2x24/1x48 ganging muxes
+# match monolithic linear-scan specification models across ALL possible
+# 12-rule (2^828) and 48-rule (2^3312) TCAM tables.
+
+# 1. TcamBank (12-rule balanced reduceTree vs monolithic linear priority scan)
+read_verilog -sv TcamBank.v
+read_verilog -sv -DTCAM_GATE tcam_bank_equiv.v
+prep -flatten -top TcamBankGateWrap
+design -stash tcam_gate
+
+design -reset
+read_verilog -sv -DTCAM_GOLD tcam_bank_equiv.v
+prep -flatten -top TcamBankGoldWrap
+design -stash tcam_gold
+
+design -copy-from tcam_gold -as gold TcamBankGoldWrap
+design -copy-from tcam_gate -as gate TcamBankGateWrap
+equiv_make gold gate equiv
+prep -top equiv
+equiv_simple -undef
+equiv_induct
+equiv_status -assert
+
+# 2. BankGangingCluster (4x12 <-> 2x24 <-> 1x48 vs flat 48-rule monolithic spec)
+design -reset
+read_verilog -sv BankGangingCluster.v
+read_verilog -sv -DGANG_GATE bank_ganging_equiv.v
+prep -flatten -top BankGangingGateWrap
+design -stash gang_gate
+
+design -reset
+read_verilog -sv -DGANG_GOLD bank_ganging_equiv.v
+prep -flatten -top BankGangingGoldWrap
+design -stash gang_gold
+
+design -copy-from gang_gold -as gold BankGangingGoldWrap
+design -copy-from gang_gate -as gate BankGangingGateWrap
+equiv_make gold gate equiv
+prep -top equiv
+equiv_simple -undef
+equiv_induct
+equiv_status -assert

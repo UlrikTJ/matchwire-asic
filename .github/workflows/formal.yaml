@@ -38,13 +38,14 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Run SymbiYosys formal proofs
+      - name: Run SymbiYosys & Yosys unbounded equivalence proofs
         working-directory: formal
         run: |
           sby -f sync_fifo.sby
           sby -f tcam_bank.sby
           sby -f safety_interlock.sby
           sby -f bank_ganging.sby
+          yosys -q -s equiv_proofs.ys
 
       - name: Upload SBY counterexamples and logs on failure
         if: failure()

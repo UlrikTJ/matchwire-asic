@@ -1174,4 +1174,212 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       rightSamples.toSeq should be (Seq(0xab, 0xcd))
     }
   }
+
+  it should "emulate full-duplex back-to-back SPI Mode 0 Slave driven by external SCLK" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // inA=ui_in[3](8=MOSI), inB=ui_in[4](9=SCLK), outA=uo_out[2](MISO)
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] = E0.outA
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x98)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // MSB-first
+      spi.loadProgram(0, Protocols.spiSlaveMode0Rules())
+
+      spi.pushTx(0, Seq(0x5a, 0xc3))
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
+
+      val txFromMaster = Seq(0xa5, 0x3c)
+      val masterGot = ArrayBuffer[Int]()
+      for (b <- txFromMaster) {
+        var rxByte = 0
+        for (bit <- 7 to 0 by -1) {
+          val mosiBit = (b >> bit) & 1
+          spi.setProtoUiIn(mosiBit) // SCLK=0, MOSI=mosiBit
+          spi.step(8)
+          val misoBit = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+          rxByte = (rxByte << 1) | misoBit
+          spi.setProtoUiIn(0x02 | mosiBit) // SCLK=1, MOSI=mosiBit
+          spi.step(10)
+          spi.setProtoUiIn(mosiBit) // SCLK=0
+          spi.step(8)
+        }
+        masterGot += rxByte
+      }
+
+      masterGot.toSeq should be (Seq(0x5a, 0xc3))
+      spi.popRx(0) should be (0xa5)
+      spi.popRx(0) should be (0x3c)
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02) // host_irq
+    }
+  }
+
+  it should "emulate DMX512 TX with BREAK, MAB, Start Code, 8N2 slots, and Host IRQ" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      val bitPeriod = 6
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] = E0.outA
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, bitPeriod - 1, 0)         // T0 = 1 bit
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, (2 * bitPeriod) - 1, 0)   // T1 = 2 bits (MAB & 2 stops)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4*6=24c BREAK), nCfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffConstCfg, 0x00)  // DMX Start Code = 0x00
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00)    // LSB-first
+      spi.loadProgram(0, Protocols.dmx512TxRules())
+      spi.pushTx(0, Seq(0xff, 0x42))
+
+      val trace = ArrayBuffer[Int]()
+      spi.onCycle = () => {
+        trace += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1)
+      }
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(300)
+      spi.onCycle = () => ()
+
+      // Locate initial BREAK low run (>= 22 cycles) followed by MAB high run (>= 10 cycles)
+      val brkStart = trace.indexOf(0)
+      brkStart should be >= 0
+      val brkEnd = trace.indexOf(1, brkStart)
+      (brkEnd - brkStart) should be >= 22
+
+      val mabEnd = trace.indexOf(0, brkEnd)
+      (mabEnd - brkEnd) should be >= 10
+
+      // Decode 3 LSB-first 8N2 frames: Start Code 0x00 + channel bytes 0xFF, 0x42
+      var cursor = mabEnd
+      val frames = ArrayBuffer[Int]()
+      for (_ <- 0 until 3) {
+        trace(cursor + bitPeriod / 2) should be (0) // start bit
+        var byteVal = 0
+        for (bit <- 0 until 8) {
+          val sample = trace(cursor + bitPeriod * (bit + 1) + bitPeriod / 2)
+          byteVal |= (sample << bit)
+        }
+        trace(cursor + bitPeriod * 9 + bitPeriod / 2) should be (1)  // stop 1
+        trace(cursor + bitPeriod * 10 + bitPeriod / 2) should be (1) // stop 2
+        frames += byteVal
+        cursor += bitPeriod * 11
+      }
+      frames.toSeq should be (Seq(0x00, 0xff, 0x42))
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02)
+    }
+  }
+
+  it should "decode 32-bit NEC IR frames while rejecting leader noise glitches" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      spi.setProtoUiIn(1) // IR receiver idles HIGH
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x08) // inA = ui_in[3]
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 24, 0) // 25-cycle leader mark threshold
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 11, 0) // 12-cycle space threshold (0=6c, 1=20c)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4 bytes), nCfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00)    // LSB-first
+      spi.loadProgram(0, Protocols.necIrRxRules())
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(6)
+
+      // Inject 8-cycle noise glitch -> must reject cleanly
+      spi.setProtoUiIn(0); spi.step(8)
+      spi.setProtoUiIn(1); spi.step(20)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x00)
+
+      // Inject full valid 32-bit NEC frame: [0x00, 0xFF, 0x45, 0xBA] (LSB-first per byte)
+      spi.setProtoUiIn(0); spi.step(35) // 9 ms leader mark (> 25)
+      spi.setProtoUiIn(1); spi.step(18) // 4.5 ms leader space
+      val necBytes = Seq(0x00, 0xff, 0x45, 0xba)
+      for (b <- necBytes; bit <- 0 until 8) {
+        spi.setProtoUiIn(0); spi.step(6)
+        spi.setProtoUiIn(1); spi.step(if (((b >> bit) & 1) == 1) 20 else 6)
+      }
+      // Trailing stop mark + return idle
+      spi.setProtoUiIn(0); spi.step(6)
+      spi.setProtoUiIn(1); spi.step(12)
+
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
+      (0 until 4).map(_ => spi.popRx(0)) should be (necBytes)
+    }
+  }
+
+  it should "execute 3-engine Photonic -> SPI DAC + concurrent UART router via evBus in 4x12 mode" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // uo_out[2]=E0.outA strobe, uo_out[3..5]=E1.{MOSI,SCLK,CS_N}, uo_out[6]=E2.outA UART
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x03, 0x04, 0x05, 0x06)
+
+      // E0: Photonic Coincidence + Timestamp (inA=ui_in[4]=9, inB=ui_in[5]=10)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 20, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 6, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0xa9)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x40) // tsCaptureMode=1
+      spi.loadProgram(0, Protocols.photonicTimestampRules())
+
+      // E1: Event-Triggered SPI DAC (evIn0Sel=0 -> evBus[0] = E0.ev0Out, msbFirst=1)
+      val b1 = CfgAddr.EngBase + CfgAddr.EngStride
+      spi.writeCfg(b1 + CfgAddr.OffT0Lo, 1, 0)
+      spi.writeCfg(b1 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x80)
+      spi.loadProgram(1, Protocols.eventSpiDacTxRules())
+      spi.pushTx(1, Seq(0xd5))
+
+      // E2: Concurrent UART TX telemetry
+      val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 7, 0) // 8 cycles/bit
+      spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x00)
+      spi.loadProgram(2, Protocols.uartTxRules())
+      spi.pushTx(2, Seq(0x51))
+
+      val uoLog = ArrayBuffer[Int]()
+      spi.onCycle = () => { uoLog += dut.io.uo_out.peek().litValue.toInt }
+
+      spi.writeCfg(CfgAddr.RunMerge, 0x07) // Run E0 + E1 + E2 simultaneously!
+      spi.step(5)
+
+      // Fire Detector A then 7 cycles later Detector B -> ΔT = 7
+      spi.setProtoUiIn(0x02); spi.step(1) // ui_in[4] = 1
+      spi.setProtoUiIn(0x00); spi.step(6)
+      spi.setProtoUiIn(0x04); spi.step(1) // ui_in[5] = 1
+      spi.setProtoUiIn(0x00)
+      spi.step(120)
+      spi.onCycle = () => ()
+
+      // Verify E0 timestamp delta == 7 and strobe fired
+      val ta = spi.popRx(0) | (spi.popRx(0) << 8)
+      val tb = spi.popRx(0) | (spi.popRx(0) << 8)
+      ((tb - ta) & 0xffff) should be (7)
+      uoLog.exists(v => ((v >> 2) & 1) == 1) should be (true)
+
+      // Verify E1 clocked out 0xD5 SPI DAC word on uo_out[3..5] automatically
+      var dacByte = 0
+      var prevSclk = 0
+      for (v <- uoLog) {
+        val mosi = (v >> 3) & 1
+        val sclk = (v >> 4) & 1
+        val csn  = (v >> 5) & 1
+        if (csn == 0 && prevSclk == 0 && sclk == 1) {
+          dacByte = ((dacByte << 1) | mosi) & 0xff
+        }
+        prevSclk = sclk
+      }
+      dacByte should be (0xd5)
+
+      // Verify E2 transmitted 0x51 over UART on uo_out[6] concurrently
+      val uartTrace = uoLog.map(v => (v >> 6) & 1)
+      val startIdx = uartTrace.indexOf(0)
+      startIdx should be >= 0
+      var uartRx = 0
+      for (bit <- 0 until 8) {
+        val s = uartTrace(startIdx + 8 * (bit + 1) + 4)
+        uartRx |= (s << bit)
+      }
+      uartRx should be (0x51)
+    }
+  }
 }

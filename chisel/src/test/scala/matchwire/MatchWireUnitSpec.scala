@@ -140,7 +140,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "Differential Fuzzing vs GoldenModel"
 
-  it should "match GoldenModel cycle-by-cycle over 50,000 randomized cycles (1x12, depth-4, timestamp, CRC, wdog)" in {
+  it should "match GoldenModel cycle-by-cycle over 60,000 randomized cycles (1x12, depth-4, timestamp, CRC, wdog)" in {
     class BankPlusEngine extends Module {
       val io = IO(new Bundle {
         val runEn         = Input(Bool())
@@ -308,7 +308,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       var prevInA = false
       var prevInB = false
-      for (cycle <- 0 until 50000) {
+      for (cycle <- 0 until 60000) {
         if (cycle > 0 && cycle % 500 == 0) {
           loadRandomProgram()
         }
@@ -372,7 +372,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "match GoldenModel across 4x12, 2x24, and 1x48 ganged topologies over 25,000 cycles (evBus, FIFOs, timestamp)" in {
+  it should "match GoldenModel across 4x12, 2x24, and 1x48 ganged topologies over 40,000 cycles (evBus, FIFOs, timestamp)" in {
     class GangCluster extends Module {
       val io = IO(new Bundle {
         val runEn         = Input(UInt(4.W))
@@ -504,7 +504,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         (true,  true,  true)
       )
       var modeIdx = 0
-      for (cyc <- 0 until 25000) {
+      for (cyc <- 0 until 40000) {
         if (cyc % 500 == 0) {
           dut.io.runEn.poke(0.U)
           dut.io.hostTxPush.poke(0.U)

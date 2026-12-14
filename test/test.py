@@ -569,3 +569,113 @@ async def test_photonic_coincidence_and_timestamp(dut):
     flags = await read_status(spi, STAT_FIFO_FLAGS)
     assert (flags & 0x10) == 0, f"Expected empty RX FIFO after window expiry, flags={hex(flags)}"
     assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_photonic_router_and_spi_slave(dut):
+    """Exercise 3-engine Photonic->SPI DAC + UART router and SPI Mode 0 Slave."""
+    spi = await setup_dut(dut)
+
+    # Part A: 3-Engine Photonic Feed-Forward Router (E0 -> evBus[0] -> E1, E2 concurrent UART)
+    await load_program(spi, load_verified_rules("photonic_timestamp"), bank=0)
+    await load_program(spi, load_verified_rules("event_spi_dac_tx"), bank=1)
+    await load_program(spi, load_verified_rules("uart_tx"), bank=2)
+
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x03, 0x04, 0x05, 0x06)
+
+    # E0: Photonic coincidence + atomic timestamp (ui_in[4]=9, ui_in[5]=10)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 18, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 5, 0)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0xA9)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x40)
+
+    # E1: Event-triggered SPI DAC (evIn0Sel=0 -> evBus[0], msbFirst=1)
+    b1 = 0x50
+    await write_cfg(spi, b1 + 0x00, 1, 0)
+    await write_cfg(spi, b1 + 0x04, 0x07)
+    await write_cfg(spi, b1 + 0x07, 0x80)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x01, 0xD5])
+
+    # E2: Concurrent UART TX
+    b2 = 0x60
+    await write_cfg(spi, b2 + 0x00, 7, 0)
+    await write_cfg(spi, b2 + 0x04, 0x07)
+    await write_cfg(spi, b2 + 0x07, 0x00)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x02, 0x51])
+
+    uo_trace = []
+    await write_cfg(spi, CFG_RUN_MERGE, 0x07)
+    for _ in range(5):
+        await ClockCycles(dut.clk, 1)
+        uo_trace.append(int(dut.uo_out.value))
+
+    dut.proto_in_hi.value = 0x01  # ui_in[4]=1 (Detector A)
+    await ClockCycles(dut.clk, 1)
+    uo_trace.append(int(dut.uo_out.value))
+    dut.proto_in_hi.value = 0x00
+    for _ in range(6):
+        await ClockCycles(dut.clk, 1)
+        uo_trace.append(int(dut.uo_out.value))
+
+    dut.proto_in_hi.value = 0x02  # ui_in[5]=1 (Detector B, delta_T=7)
+    await ClockCycles(dut.clk, 1)
+    uo_trace.append(int(dut.uo_out.value))
+    dut.proto_in_hi.value = 0x00
+    for _ in range(110):
+        await ClockCycles(dut.clk, 1)
+        uo_trace.append(int(dut.uo_out.value))
+
+    ta = ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) | (
+        ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) << 8
+    )
+    tb = ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) | (
+        ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) << 8
+    )
+    assert ((tb - ta) & 0xFFFF) == 7
+
+    dac_word = 0
+    prev_sclk = 0
+    for v in uo_trace:
+        mosi, sclk, csn = (v >> 3) & 1, (v >> 4) & 1, (v >> 5) & 1
+        if csn == 0 and prev_sclk == 0 and sclk == 1:
+            dac_word = ((dac_word << 1) | mosi) & 0xFF
+        prev_sclk = sclk
+    assert dac_word == 0xD5, f"Expected SPI DAC 0xD5, got {hex(dac_word)}"
+
+    uart_bits = [(v >> 6) & 1 for v in uo_trace]
+    s_idx = uart_bits.index(0)
+    uart_rx = 0
+    for bit in range(8):
+        uart_rx |= uart_bits[s_idx + 8 * (bit + 1) + 4] << bit
+    assert uart_rx == 0x51, f"Expected UART 0x51, got {hex(uart_rx)}"
+
+    # Part B: Reconfigure E0 live into SPI Mode 0 Slave
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x98)  # inA=ui_in[3](MOSI), inB=ui_in[4](SCLK)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await load_program(spi, load_verified_rules("spi_slave_mode0"), bank=0)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x5A])
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+
+    rx_miso = 0
+    tx_mosi = 0xA5
+    for bit in range(7, -1, -1):
+        m = (tx_mosi >> bit) & 1
+        dut.uart_rx_pin.value = m    # ui_in[3]=MOSI
+        dut.proto_in_hi.value = 0x00 # ui_in[4]=SCLK=0
+        await ClockCycles(dut.clk, 8)
+        rx_miso = (rx_miso << 1) | int(dut.uart_tx_pin.value)
+        dut.proto_in_hi.value = 0x01 # ui_in[4]=SCLK=1
+        await ClockCycles(dut.clk, 10)
+        dut.proto_in_hi.value = 0x00 # ui_in[4]=SCLK=0
+        await ClockCycles(dut.clk, 8)
+
+    dut.uart_rx_pin.value = 1
+
+    assert rx_miso == 0x5A, f"Expected SPI Slave MISO 0x5A, got {hex(rx_miso)}"
+    slave_rx = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    assert slave_rx == 0xA5, f"Expected SPI Slave RX 0xA5, got {hex(slave_rx)}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0

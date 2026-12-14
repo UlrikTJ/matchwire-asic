@@ -286,6 +286,10 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "framed_crc16_tx": 19,
         "i2c_master_bidir_1x48": 42,
         "i2s_stereo_tx": 10,
+        "spi_slave_mode0": 7,
+        "dmx512_tx": 10,
+        "nec_ir_rx": 12,
+        "event_spi_dac_tx": 7,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 

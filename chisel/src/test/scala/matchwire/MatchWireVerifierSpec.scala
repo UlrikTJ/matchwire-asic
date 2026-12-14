@@ -27,7 +27,11 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
       ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
       ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
       ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-      ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12))
+      ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12)),
+      ("SPI Slave Mode 0", Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
+      ("DMX512 TX", Protocols.dmx512TxRules(), VerifyConfig(12)),
+      ("NEC IR RX", Protocols.necIrRxRules(), VerifyConfig(12)),
+      ("Event-Triggered SPI DAC TX", Protocols.eventSpiDacTxRules(), VerifyConfig(12))
     )
 
     for ((label, rules, cfg) <- checks) {
@@ -124,5 +128,66 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     )
     val r = MatchWireVerifier.verify(rules, VerifyConfig(12, bidirPinA = true))
     r.warnings.exists(w => w.contains("2-FF self-readback hazard on outA/inA") && w.contains("ungated_presence_sample")) should be (true)
+  }
+
+  behavior of "MatchWireVerifier negative mutation suite on production protocols"
+
+  it should "catch rule-priority shadowing, missing wait timers, deadlock sinks, and watchdog misconfigs on mutated real protocols" in {
+    // 1. Mutate UART TX by moving generic IDLE fallback above txValid=1 rule -> shadows uart_tx_start!
+    val uart = Protocols.uartTxRules()
+    val mutatedUartShadow = Seq(uart(1), uart(0)) ++ uart.drop(2)
+    val rUart = MatchWireVerifier.verify(mutatedUartShadow, VerifyConfig(12))
+    rUart.isClean should be (false)
+    rUart.errors.exists(_.contains("uart_tx_start")) should be (true)
+
+    // 2. Mutate I2C 1x48 to drop timerZero=1 on TX_ACK_WAIT_SCL -> 2-FF self-readback hazard
+    val i2c = Protocols.i2cMasterBidir1x48Rules()
+    val i2cNoSyncWait = i2c.map { r =>
+      if (r.name == "bi2c_tx_scl_high") r.copy(key = r.key.copy(timerZero = None))
+      else r
+    }
+    val rI2cRace = MatchWireVerifier.verify(
+      i2cNoSyncWait,
+      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+    )
+    rI2cRace.isStrictClean should be (false)
+    rI2cRace.warnings.exists(_.contains("2-FF self-readback hazard on outB/inB")) should be (true)
+
+    // 3. Mutate I2C 1x48 by disabling odMaskEnabled -> open-drain guard warning
+    val rI2cOd = MatchWireVerifier.verify(
+      i2c,
+      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = false)
+    )
+    rI2cOd.warnings.exists(_.contains("Open-drain hazard")) should be (true)
+
+    // 4. Mutate 1-Wire with too-tight watchdog limit -> premature trip warning
+    val rWdog = MatchWireVerifier.verify(
+      Protocols.oneWireMasterTxRules(),
+      VerifyConfig(12, t0 = Some(20), t1 = Some(4), wdogLimit = 10, bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+    )
+    rWdog.warnings.exists(_.contains("Watchdog limit")) should be (true)
+
+    // 5. Mutate USB-LS by severing EOP return to IDLE -> deadlock sink error
+    val usbDeadlock = Protocols.usbNrziStuffTxRules().map { r =>
+      if (r.name == "usb_eop_done") r.copy(act = r.act.copy(nextState = 8))
+      else r
+    }
+    val rUsb = MatchWireVerifier.verify(usbDeadlock, VerifyConfig(24))
+    rUsb.isClean should be (false)
+    rUsb.errors.exists(_.contains("deadlock/sink")) should be (true)
+
+    // 6. Mutate Photonic Coincidence by planting physically impossible simultaneous Rise+Fall on inA
+    val ptBad = Protocols.photonicCoincidenceRules().updated(
+      0,
+      Rule(Key(state = Some(0), inARise = Some(1), inAFall = Some(1)), Act(3), name = "impossible_edge")
+    )
+    val rPt = MatchWireVerifier.verify(ptBad, VerifyConfig(12))
+    rPt.isClean should be (false)
+    rPt.errors.exists(_.contains("physically unsatisfiable")) should be (true)
+
+    // 7. Mutate Framed CRC-16 onto wrong 1x12 bank capacity -> capacity overflow error
+    val rCap = MatchWireVerifier.verify(Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(12))
+    rCap.isClean should be (false)
+    rCap.errors.exists(_.contains("exceeding bankCapacity=12")) should be (true)
   }
 }

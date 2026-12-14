@@ -379,7 +379,11 @@ object ProtocolCatalog {
       Protocols.i2cMasterBidir1x48Rules(),
       VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
     ),
-    ProtocolEntry("i2s_stereo_tx", "I2S Stereo Audio TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12))
+    ProtocolEntry("i2s_stereo_tx", "I2S Stereo Audio TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12)),
+    ProtocolEntry("spi_slave_mode0", "SPI Slave Mode 0", 1, Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
+    ProtocolEntry("dmx512_tx", "DMX512 Stage-Lighting TX", 1, Protocols.dmx512TxRules(), VerifyConfig(12)),
+    ProtocolEntry("nec_ir_rx", "NEC Infrared Pulse-Distance RX", 1, Protocols.necIrRxRules(), VerifyConfig(12)),
+    ProtocolEntry("event_spi_dac_tx", "Event-Triggered SPI DAC TX", 1, Protocols.eventSpiDacTxRules(), VerifyConfig(12))
   )
 }
 
