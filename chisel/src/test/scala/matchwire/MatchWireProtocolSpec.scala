@@ -228,7 +228,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x08) // inA = ui_in[3]
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // msb_first = 1
         spi.loadProgram(0, Protocols.spiMasterRules(mode3 = mode3))
-        spi.pushTx(0, Seq(0x9d))
+        spi.writeCfg(CfgAddr.RunMerge, 0x01) // enter IDLE (CS_N=1, SCLK=CPOL) before pushing TX
 
         // Simulate external SPI slave responding with 0x6b (hooked on every cycle so bit 7 is never missed)
         val slaveTx  = 0x6b
@@ -270,7 +270,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           prevCsn = csn
         }
 
-        spi.writeCfg(CfgAddr.RunMerge, 0x01)
+        spi.pushTx(0, Seq(0x9d))
         while (!done && cyc < 400) {
           spi.step(1); cyc += 1
           val csn = (dut.io.uo_out.peek().litValue.toInt >> 4) & 1
