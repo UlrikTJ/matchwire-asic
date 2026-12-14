@@ -23,7 +23,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val runEn       = RegInit(0.U(4.W))
   val merge01     = RegInit(false.B)
   val merge23     = RegInit(false.B)
-  val mergeAll    = RegInit(false.B)
+  val gAllReg     = RegInit(false.B) // Pre-registered mergeAll && merge01 && merge23 for 1x48 slow-corner timing
   val odMask      = RegInit(0.U(8.W))
   val crcPoly     = RegInit(0x1021.U(16.W))
   val crcInitOnes = RegInit(false.B)
@@ -82,7 +82,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
         runEn    := d(3, 0)
         merge01  := d(4)
         merge23  := d(5)
-        mergeAll := d(6)
+        gAllReg  := d(6) && d(4) && d(5)
       }
       is(CfgAddr.OdMask.U)    { odMask := d }
       is(CfgAddr.CrcPolyLo.U) { crcPoly := Cat(crcPoly(15, 8), d) }
@@ -126,9 +126,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     runEn = runEn,
     merge01 = merge01,
     merge23 = merge23,
-    mergeAll = mergeAll,
+    mergeAll = gAllReg,
     banks = banks,
-    engLiveKeys = engines.map(_.io.liveKey)
+    engLiveKeys = engines.map(_.io.liveKey),
+    gAllOpt = Some(gAllReg)
   )
 
   val wrBankIdx = spi.io.ruleWrIdx(5, 4)

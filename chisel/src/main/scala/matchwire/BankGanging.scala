@@ -17,7 +17,8 @@ object BankGanging {
     merge23:     Bool,
     mergeAll:    Bool,
     banks:       Seq[TcamBank],
-    engLiveKeys: Seq[UInt]
+    engLiveKeys: Seq[UInt],
+    gAllOpt:     Option[Bool] = None
   ): (Vec[Bool], Vec[Bool], Vec[UInt]) = {
     require(n == 1 || n == 2 || n == 4, s"Unsupported bank count n=$n")
     require(banks.length == n && engLiveKeys.length == n)
@@ -25,13 +26,13 @@ object BankGanging {
     val bankLocked = Wire(Vec(n, Bool()))
     val engHit     = Wire(Vec(n, Bool()))
     val engAction  = Wire(Vec(n, UInt(ActionWidth.W)))
+    lazy val gAll  = gAllOpt.getOrElse(mergeAll && merge01 && merge23)
 
     bankLocked(0) := runEn(0)
     if (n >= 2) {
       bankLocked(1) := Mux(merge01, runEn(0), runEn(1))
     }
     if (n == 4) {
-      val gAll = mergeAll && merge01 && merge23
       bankLocked(2) := Mux(gAll, runEn(0), runEn(2))
       bankLocked(3) := Mux(gAll, runEn(0), Mux(merge23, runEn(2), runEn(3)))
     }
@@ -52,7 +53,6 @@ object BankGanging {
       engHit(1)    := !merge01 && banks(1).io.hit
       engAction(1) := banks(1).io.action
     } else {
-      val gAll = mergeAll && merge01 && merge23
       val key0 = engLiveKeys(0)
       banks(0).io.liveKey := key0
       banks(1).io.liveKey := Mux(merge01, key0, engLiveKeys(1))
