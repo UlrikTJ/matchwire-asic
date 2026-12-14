@@ -324,11 +324,6 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
             await Timer(400, unit="ns")
             return await super().handle_read()
 
-        async def _recv_byte(self):
-            res = await super()._recv_byte()
-            self.log.info("_recv_byte -> %r (ptr=0x%02x)", res, self.ptr)
-            return res
-
     spi = await setup_dut(dut)
 
     # Configure E0 in 1x48 mode (all 4 banks) with true open-drain on SDA=uio[0], SCL=uio[1]

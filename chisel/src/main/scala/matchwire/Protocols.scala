@@ -602,8 +602,8 @@ object Protocols {
    *   - auxCfg > 0: Write-then-Repeated-START Read (START -> TX FIFO bytes -> RSTART -> constCfg[addr+R] ->
    *                 read auxCfg bytes into RX FIFO with Master ACK/NACK -> STOP)
    * Separates every SCL-fall and SDA-change into distinct states (guaranteeing non-zero tHD;DAT and tSU;DAT),
-   * uses true open-drain (odMask[1:0]=2'b11 on SDA=outA/inA, SCL=outB/inB), respects 2-FF sync (T1 >= 4),
-   * supports slave clock stretching across every bit, ACK, Repeated START, and STOP, and raises Host IRQ on NACK.
+   * uses glitch-free OutOp.HiZ open-drain releases alongside odMask[1:0] on SDA=outA/inA and SCL=outB/inB,
+   * respects 2-FF sync (T1 >= 4), supports slave clock stretching across every bit/ACK/RSTART/STOP, and fires IRQ on NACK.
    */
   def i2cMasterBidir1x48Rules(): Seq[Rule] = {
     val IDLE               = 0
@@ -642,11 +642,11 @@ object Protocols {
     Seq(
       // Bank 0 (rules 0..11)
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
-           Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT0,
+           Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.HiZ, timer = TimerOp.LoadT0,
                cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
            name = "bi2c_start"),
       Rule(Key(state = Some(IDLE)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ),
            name = "bi2c_idle"),
       Rule(Key(state = Some(START_HOLD), timerZero = Some(1)),
            Act(TX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
@@ -655,7 +655,7 @@ object Protocols {
            Act(TX_BIT_LOW, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
            name = "bi2c_tx_sda_set"),
       Rule(Key(state = Some(TX_BIT_LOW), timerZero = Some(1)),
-           Act(TX_BIT_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(TX_BIT_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_tx_scl_rel"),
       Rule(Key(state = Some(TX_BIT_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(TX_BIT_HIGH, timer = TimerOp.LoadT0),
@@ -668,10 +668,10 @@ object Protocols {
            Act(TX_ACK_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_tx_ack_scl_fall"),
       Rule(Key(state = Some(TX_ACK_SCL_LO), timerZero = Some(1)),
-           Act(TX_ACK_LOW, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(TX_ACK_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_tx_ack_sda_rel"),
       Rule(Key(state = Some(TX_ACK_LOW), timerZero = Some(1)),
-           Act(TX_ACK_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(TX_ACK_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_tx_ack_scl_rel"),
       Rule(Key(state = Some(TX_ACK_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(TX_ACK_HIGH, timer = TimerOp.LoadT0),
@@ -692,10 +692,10 @@ object Protocols {
            Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0, evOut = EvOutOp.FireHostIrq),
            name = "bi2c_tx_nack_abort"),
       Rule(Key(state = Some(RSTART_SCL_LO), timerZero = Some(1)),
-           Act(RSTART_LOW, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(RSTART_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_rstart_sda_rel"),
       Rule(Key(state = Some(RSTART_LOW), timerZero = Some(1)),
-           Act(RSTART_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(RSTART_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_rstart_scl_rel"),
       Rule(Key(state = Some(RSTART_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(RSTART_HOLD, outA = OutOp.Drive0, timer = TimerOp.LoadT0,
@@ -708,7 +708,7 @@ object Protocols {
            Act(RADDR_BIT_LOW, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
            name = "bi2c_raddr_sda_set"),
       Rule(Key(state = Some(RADDR_BIT_LOW), timerZero = Some(1)),
-           Act(RADDR_BIT_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(RADDR_BIT_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_raddr_scl_rel"),
       Rule(Key(state = Some(RADDR_BIT_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(RADDR_BIT_HIGH, timer = TimerOp.LoadT0),
@@ -723,10 +723,10 @@ object Protocols {
 
       // Bank 2 (rules 24..35)
       Rule(Key(state = Some(RADDR_ACK_SCL_LO), timerZero = Some(1)),
-           Act(RADDR_ACK_LOW, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(RADDR_ACK_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_raddr_ack_sda_rel"),
       Rule(Key(state = Some(RADDR_ACK_LOW), timerZero = Some(1)),
-           Act(RADDR_ACK_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(RADDR_ACK_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_raddr_ack_scl_rel"),
       Rule(Key(state = Some(RADDR_ACK_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(RADDR_ACK_HIGH, timer = TimerOp.LoadT0),
@@ -738,16 +738,16 @@ object Protocols {
            Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0, evOut = EvOutOp.FireHostIrq),
            name = "bi2c_raddr_nack_abort"),
       Rule(Key(state = Some(RX_SCL_LO), timerZero = Some(1)),
-           Act(RX_BIT_LOW, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(RX_BIT_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_rx_sda_rel"),
       Rule(Key(state = Some(RX_BIT_LOW), timerZero = Some(1)),
-           Act(RX_BIT_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(RX_BIT_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_rx_scl_rel"),
       Rule(Key(state = Some(RX_BIT_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(RX_BIT_HIGH, timer = TimerOp.LoadT0),
            name = "bi2c_rx_scl_high"),
       Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(0)),
-           Act(RX_BIT_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+           Act(RX_BIT_LOW, outA = OutOp.HiZ, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
                cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "bi2c_rx_sample_bit"),
       Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
@@ -758,12 +758,12 @@ object Protocols {
            Act(MACK_LOW, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_mack_sda_zero"),
       Rule(Key(state = Some(MACK_SCL_LO), timerZero = Some(1), auxZero = Some(1)),
-           Act(MACK_LOW, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(MACK_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_mack_sda_one"),
 
-      // Bank 3 (rules 36..44)
+      // Bank 3 (rules 36..41)
       Rule(Key(state = Some(MACK_LOW), timerZero = Some(1)),
-           Act(MACK_HIGH, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(MACK_HIGH, outB = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_mack_scl_high"),
       Rule(Key(state = Some(MACK_HIGH), timerZero = Some(1), auxZero = Some(0)),
            Act(RX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
@@ -776,10 +776,10 @@ object Protocols {
            Act(STOP_1, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_stop_sda_low"),
       Rule(Key(state = Some(STOP_1), timerZero = Some(1)),
-           Act(STOP_WAIT_SCL, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(STOP_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_stop_scl_rel"),
       Rule(Key(state = Some(STOP_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ),
            name = "bi2c_stop_done")
     )
   }
