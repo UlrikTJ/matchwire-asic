@@ -12,13 +12,14 @@ design -stash tcam_gate
 design -reset
 read_verilog -sv -DTCAM_GOLD tcam_bank_equiv.sv
 prep -flatten -top TcamBankGoldWrap
+check -assert
 design -stash tcam_gold
 
 design -copy-from tcam_gold -as gold TcamBankGoldWrap
 design -copy-from tcam_gate -as gate TcamBankGateWrap
 equiv_make gold gate equiv
 prep -top equiv
-equiv_simple -undef
+equiv_simple
 equiv_induct
 equiv_status -assert
 
@@ -32,12 +33,13 @@ design -stash gang_gate
 design -reset
 read_verilog -sv -DGANG_GOLD bank_ganging_equiv.sv
 prep -flatten -top BankGangingGoldWrap
+check -assert
 design -stash gang_gold
 
 design -copy-from gang_gold -as gold BankGangingGoldWrap
 design -copy-from gang_gate -as gate BankGangingGateWrap
 equiv_make gold gate equiv
 prep -top equiv
-equiv_simple -undef
+equiv_simple
 equiv_induct
 equiv_status -assert

@@ -89,7 +89,11 @@ module TcamBankGoldStorage (
     input  wire        io_wrEn,
     input  wire [3:0]  io_wrIdx,
     input  wire [68:0] io_wrData,
-    output wire        io_wrRejected
+    output wire        io_wrRejected,
+    output wire [239:0] dbg_kv,
+    output wire [239:0] dbg_km,
+    output wire [11:0]  dbg_v,
+    output wire [335:0] dbg_a
 );
   reg [19:0] keyVal_0, keyVal_1, keyVal_2, keyVal_3, keyVal_4, keyVal_5;
   reg [19:0] keyVal_6, keyVal_7, keyVal_8, keyVal_9, keyVal_10, keyVal_11;
@@ -154,6 +158,23 @@ module TcamBankGoldStorage (
 
   assign io_hit    = hit_r;
   assign io_action = hit_r ? act_r : 28'd0;
+
+  assign dbg_kv = {
+    keyVal_11, keyVal_10, keyVal_9, keyVal_8, keyVal_7, keyVal_6,
+    keyVal_5,  keyVal_4,  keyVal_3, keyVal_2, keyVal_1, keyVal_0
+  };
+  assign dbg_km = {
+    keyMask_11, keyMask_10, keyMask_9, keyMask_8, keyMask_7, keyMask_6,
+    keyMask_5,  keyMask_4,  keyMask_3, keyMask_2, keyMask_1, keyMask_0
+  };
+  assign dbg_v = {
+    valid_11, valid_10, valid_9, valid_8, valid_7, valid_6,
+    valid_5,  valid_4,  valid_3, valid_2, valid_1, valid_0
+  };
+  assign dbg_a = {
+    actReg_11, actReg_10, actReg_9, actReg_8, actReg_7, actReg_6,
+    actReg_5,  actReg_4,  actReg_3, actReg_2, actReg_1, actReg_0
+  };
 endmodule
 
 module BankGangingGoldCluster (
@@ -201,103 +222,45 @@ module BankGangingGoldCluster (
   assign out_bankLiveKey2 = gAll ? io_engKey0 : io_engKey2;
   assign out_bankLiveKey3 = gAll ? io_engKey0 : (io_merge23 ? io_engKey2 : io_engKey3);
 
+  wire [239:0] b0_kv, b1_kv, b2_kv, b3_kv;
+  wire [239:0] b0_km, b1_km, b2_km, b3_km;
+  wire [11:0]  b0_v,  b1_v,  b2_v,  b3_v;
+  wire [335:0] b0_a,  b1_a,  b2_a,  b3_a;
+
   TcamBankGoldStorage banks_0 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey0),
       .io_hit(out_bankHit[0]), .io_action(out_bankAction0),
       .io_locked(out_bankLocked[0]), .io_wrEn(io_wrEn && (wr_bank == 2'd0)),
-      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[0])
+      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[0]),
+      .dbg_kv(b0_kv), .dbg_km(b0_km), .dbg_v(b0_v), .dbg_a(b0_a)
   );
   TcamBankGoldStorage banks_1 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey1),
       .io_hit(out_bankHit[1]), .io_action(out_bankAction1),
       .io_locked(out_bankLocked[1]), .io_wrEn(io_wrEn && (wr_bank == 2'd1)),
-      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[1])
+      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[1]),
+      .dbg_kv(b1_kv), .dbg_km(b1_km), .dbg_v(b1_v), .dbg_a(b1_a)
   );
   TcamBankGoldStorage banks_2 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey2),
       .io_hit(out_bankHit[2]), .io_action(out_bankAction2),
       .io_locked(out_bankLocked[2]), .io_wrEn(io_wrEn && (wr_bank == 2'd2)),
-      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[2])
+      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[2]),
+      .dbg_kv(b2_kv), .dbg_km(b2_km), .dbg_v(b2_v), .dbg_a(b2_a)
   );
   TcamBankGoldStorage banks_3 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey3),
       .io_hit(out_bankHit[3]), .io_action(out_bankAction3),
       .io_locked(out_bankLocked[3]), .io_wrEn(io_wrEn && (wr_bank == 2'd3)),
-      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[3])
+      .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[3]),
+      .dbg_kv(b3_kv), .dbg_km(b3_km), .dbg_v(b3_v), .dbg_a(b3_a)
   );
 
   // Monolithic flat 48-rule shadow priority resolution across all ganging modes
-  wire [19:0] flat_kv [0:47];
-  wire [19:0] flat_km [0:47];
-  wire        flat_v  [0:47];
-  wire [27:0] flat_a  [0:47];
-
-  genvar i;
-  generate
-    for (i = 0; i < 12; i = i + 1) begin : g_flat
-      if (i == 0) begin
-        assign flat_kv[0]  = banks_0.keyVal_0;   assign flat_km[0]  = banks_0.keyMask_0;   assign flat_v[0]  = banks_0.valid_0;   assign flat_a[0]  = banks_0.actReg_0;
-        assign flat_kv[12] = banks_1.keyVal_0;   assign flat_km[12] = banks_1.keyMask_0;   assign flat_v[12] = banks_1.valid_0;   assign flat_a[12] = banks_1.actReg_0;
-        assign flat_kv[24] = banks_2.keyVal_0;   assign flat_km[24] = banks_2.keyMask_0;   assign flat_v[24] = banks_2.valid_0;   assign flat_a[24] = banks_2.actReg_0;
-        assign flat_kv[36] = banks_3.keyVal_0;   assign flat_km[36] = banks_3.keyMask_0;   assign flat_v[36] = banks_3.valid_0;   assign flat_a[36] = banks_3.actReg_0;
-      end else if (i == 1) begin
-        assign flat_kv[1]  = banks_0.keyVal_1;   assign flat_km[1]  = banks_0.keyMask_1;   assign flat_v[1]  = banks_0.valid_1;   assign flat_a[1]  = banks_0.actReg_1;
-        assign flat_kv[13] = banks_1.keyVal_1;   assign flat_km[13] = banks_1.keyMask_1;   assign flat_v[13] = banks_1.valid_1;   assign flat_a[13] = banks_1.actReg_1;
-        assign flat_kv[25] = banks_2.keyVal_1;   assign flat_km[25] = banks_2.keyMask_1;   assign flat_v[25] = banks_2.valid_1;   assign flat_a[25] = banks_2.actReg_1;
-        assign flat_kv[37] = banks_3.keyVal_1;   assign flat_km[37] = banks_3.keyMask_1;   assign flat_v[37] = banks_3.valid_1;   assign flat_a[37] = banks_3.actReg_1;
-      end else if (i == 2) begin
-        assign flat_kv[2]  = banks_0.keyVal_2;   assign flat_km[2]  = banks_0.keyMask_2;   assign flat_v[2]  = banks_0.valid_2;   assign flat_a[2]  = banks_0.actReg_2;
-        assign flat_kv[14] = banks_1.keyVal_2;   assign flat_km[14] = banks_1.keyMask_2;   assign flat_v[14] = banks_1.valid_2;   assign flat_a[14] = banks_1.actReg_2;
-        assign flat_kv[26] = banks_2.keyVal_2;   assign flat_km[26] = banks_2.keyMask_2;   assign flat_v[26] = banks_2.valid_2;   assign flat_a[26] = banks_2.actReg_2;
-        assign flat_kv[38] = banks_3.keyVal_2;   assign flat_km[38] = banks_3.keyMask_2;   assign flat_v[38] = banks_3.valid_2;   assign flat_a[38] = banks_3.actReg_2;
-      end else if (i == 3) begin
-        assign flat_kv[3]  = banks_0.keyVal_3;   assign flat_km[3]  = banks_0.keyMask_3;   assign flat_v[3]  = banks_0.valid_3;   assign flat_a[3]  = banks_0.actReg_3;
-        assign flat_kv[15] = banks_1.keyVal_3;   assign flat_km[15] = banks_1.keyMask_3;   assign flat_v[15] = banks_1.valid_3;   assign flat_a[15] = banks_1.actReg_3;
-        assign flat_kv[27] = banks_2.keyVal_3;   assign flat_km[27] = banks_2.keyMask_3;   assign flat_v[27] = banks_2.valid_3;   assign flat_a[27] = banks_2.actReg_3;
-        assign flat_kv[39] = banks_3.keyVal_3;   assign flat_km[39] = banks_3.keyMask_3;   assign flat_v[39] = banks_3.valid_3;   assign flat_a[39] = banks_3.actReg_3;
-      end else if (i == 4) begin
-        assign flat_kv[4]  = banks_0.keyVal_4;   assign flat_km[4]  = banks_0.keyMask_4;   assign flat_v[4]  = banks_0.valid_4;   assign flat_a[4]  = banks_0.actReg_4;
-        assign flat_kv[16] = banks_1.keyVal_4;   assign flat_km[16] = banks_1.keyMask_4;   assign flat_v[16] = banks_1.valid_4;   assign flat_a[16] = banks_1.actReg_4;
-        assign flat_kv[28] = banks_2.keyVal_4;   assign flat_km[28] = banks_2.keyMask_4;   assign flat_v[28] = banks_2.valid_4;   assign flat_a[28] = banks_2.actReg_4;
-        assign flat_kv[40] = banks_3.keyVal_4;   assign flat_km[40] = banks_3.keyMask_4;   assign flat_v[40] = banks_3.valid_4;   assign flat_a[40] = banks_3.actReg_4;
-      end else if (i == 5) begin
-        assign flat_kv[5]  = banks_0.keyVal_5;   assign flat_km[5]  = banks_0.keyMask_5;   assign flat_v[5]  = banks_0.valid_5;   assign flat_a[5]  = banks_0.actReg_5;
-        assign flat_kv[17] = banks_1.keyVal_5;   assign flat_km[17] = banks_1.keyMask_5;   assign flat_v[17] = banks_1.valid_5;   assign flat_a[17] = banks_1.actReg_5;
-        assign flat_kv[29] = banks_2.keyVal_5;   assign flat_km[29] = banks_2.keyMask_5;   assign flat_v[29] = banks_2.valid_5;   assign flat_a[29] = banks_2.actReg_5;
-        assign flat_kv[41] = banks_3.keyVal_5;   assign flat_km[41] = banks_3.keyMask_5;   assign flat_v[41] = banks_3.valid_5;   assign flat_a[41] = banks_3.actReg_5;
-      end else if (i == 6) begin
-        assign flat_kv[6]  = banks_0.keyVal_6;   assign flat_km[6]  = banks_0.keyMask_6;   assign flat_v[6]  = banks_0.valid_6;   assign flat_a[6]  = banks_0.actReg_6;
-        assign flat_kv[18] = banks_1.keyVal_6;   assign flat_km[18] = banks_1.keyMask_6;   assign flat_v[18] = banks_1.valid_6;   assign flat_a[18] = banks_1.actReg_6;
-        assign flat_kv[30] = banks_2.keyVal_6;   assign flat_km[30] = banks_2.keyMask_6;   assign flat_v[30] = banks_2.valid_6;   assign flat_a[30] = banks_2.actReg_6;
-        assign flat_kv[42] = banks_3.keyVal_6;   assign flat_km[42] = banks_3.keyMask_6;   assign flat_v[42] = banks_3.valid_6;   assign flat_a[42] = banks_3.actReg_6;
-      end else if (i == 7) begin
-        assign flat_kv[7]  = banks_0.keyVal_7;   assign flat_km[7]  = banks_0.keyMask_7;   assign flat_v[7]  = banks_0.valid_7;   assign flat_a[7]  = banks_0.actReg_7;
-        assign flat_kv[19] = banks_1.keyVal_7;   assign flat_km[19] = banks_1.keyMask_7;   assign flat_v[19] = banks_1.valid_7;   assign flat_a[19] = banks_1.actReg_7;
-        assign flat_kv[31] = banks_2.keyVal_7;   assign flat_km[31] = banks_2.keyMask_7;   assign flat_v[31] = banks_2.valid_7;   assign flat_a[31] = banks_2.actReg_7;
-        assign flat_kv[43] = banks_3.keyVal_7;   assign flat_km[43] = banks_3.keyMask_7;   assign flat_v[43] = banks_3.valid_7;   assign flat_a[43] = banks_3.actReg_7;
-      end else if (i == 8) begin
-        assign flat_kv[8]  = banks_0.keyVal_8;   assign flat_km[8]  = banks_0.keyMask_8;   assign flat_v[8]  = banks_0.valid_8;   assign flat_a[8]  = banks_0.actReg_8;
-        assign flat_kv[20] = banks_1.keyVal_8;   assign flat_km[20] = banks_1.keyMask_8;   assign flat_v[20] = banks_1.valid_8;   assign flat_a[20] = banks_1.actReg_8;
-        assign flat_kv[32] = banks_2.keyVal_8;   assign flat_km[32] = banks_2.keyMask_8;   assign flat_v[32] = banks_2.valid_8;   assign flat_a[32] = banks_2.actReg_8;
-        assign flat_kv[44] = banks_3.keyVal_8;   assign flat_km[44] = banks_3.keyMask_8;   assign flat_v[44] = banks_3.valid_8;   assign flat_a[44] = banks_3.actReg_8;
-      end else if (i == 9) begin
-        assign flat_kv[9]  = banks_0.keyVal_9;   assign flat_km[9]  = banks_0.keyMask_9;   assign flat_v[9]  = banks_0.valid_9;   assign flat_a[9]  = banks_0.actReg_9;
-        assign flat_kv[21] = banks_1.keyVal_9;   assign flat_km[21] = banks_1.keyMask_9;   assign flat_v[21] = banks_1.valid_9;   assign flat_a[21] = banks_1.actReg_9;
-        assign flat_kv[33] = banks_2.keyVal_9;   assign flat_km[33] = banks_2.keyMask_9;   assign flat_v[33] = banks_2.valid_9;   assign flat_a[33] = banks_2.actReg_9;
-        assign flat_kv[45] = banks_3.keyVal_9;   assign flat_km[45] = banks_3.keyMask_9;   assign flat_v[45] = banks_3.valid_9;   assign flat_a[45] = banks_3.actReg_9;
-      end else if (i == 10) begin
-        assign flat_kv[10] = banks_0.keyVal_10;  assign flat_km[10] = banks_0.keyMask_10;  assign flat_v[10] = banks_0.valid_10;  assign flat_a[10] = banks_0.actReg_10;
-        assign flat_kv[22] = banks_1.keyVal_10;  assign flat_km[22] = banks_1.keyMask_10;  assign flat_v[22] = banks_1.valid_10;  assign flat_a[22] = banks_1.actReg_10;
-        assign flat_kv[34] = banks_2.keyVal_10;  assign flat_km[34] = banks_2.keyMask_10;  assign flat_v[34] = banks_2.valid_10;  assign flat_a[34] = banks_2.actReg_10;
-        assign flat_kv[46] = banks_3.keyVal_10;  assign flat_km[46] = banks_3.keyMask_10;  assign flat_v[46] = banks_3.valid_10;  assign flat_a[46] = banks_3.actReg_10;
-      end else begin
-        assign flat_kv[11] = banks_0.keyVal_11;  assign flat_km[11] = banks_0.keyMask_11;  assign flat_v[11] = banks_0.valid_11;  assign flat_a[11] = banks_0.actReg_11;
-        assign flat_kv[23] = banks_1.keyVal_11;  assign flat_km[23] = banks_1.keyMask_11;  assign flat_v[23] = banks_1.valid_11;  assign flat_a[23] = banks_1.actReg_11;
-        assign flat_kv[35] = banks_2.keyVal_11;  assign flat_km[35] = banks_2.keyMask_11;  assign flat_v[35] = banks_2.valid_11;  assign flat_a[35] = banks_2.actReg_11;
-        assign flat_kv[47] = banks_3.keyVal_11;  assign flat_km[47] = banks_3.keyMask_11;  assign flat_v[47] = banks_3.valid_11;  assign flat_a[47] = banks_3.actReg_11;
-      end
-    end
-  endgenerate
+  wire [48*20-1:0] flat_kv = {b3_kv, b2_kv, b1_kv, b0_kv};
+  wire [48*20-1:0] flat_km = {b3_km, b2_km, b1_km, b0_km};
+  wire [47:0]      flat_v  = {b3_v,  b2_v,  b1_v,  b0_v};
+  wire [48*28-1:0] flat_a  = {b3_a,  b2_a,  b1_a,  b0_a};
 
   reg        e0_hit_r, e1_hit_r, e2_hit_r, e3_hit_r;
   reg [27:0] e0_act_r, e1_act_r, e2_act_r, e3_act_r;
@@ -310,17 +273,17 @@ module BankGangingGoldCluster (
 
     for (j = 47; j >= 0; j = j - 1) begin
       if (((j < 12) || (io_merge01 && (j < 24)) || gAll) &&
-          flat_v[j] && (((io_engKey0 ^ flat_kv[j]) & flat_km[j]) == 20'd0)) begin
+          flat_v[j] && (((io_engKey0 ^ flat_kv[j*20 +: 20]) & flat_km[j*20 +: 20]) == 20'd0)) begin
         e0_hit_r = 1'b1;
-        e0_act_r = flat_a[j];
+        e0_act_r = flat_a[j*28 +: 28];
       end
     end
 
     if (!io_merge01) begin
       for (j = 23; j >= 12; j = j - 1) begin
-        if (flat_v[j] && (((io_engKey1 ^ flat_kv[j]) & flat_km[j]) == 20'd0)) begin
+        if (flat_v[j] && (((io_engKey1 ^ flat_kv[j*20 +: 20]) & flat_km[j*20 +: 20]) == 20'd0)) begin
           e1_hit_r = 1'b1;
-          e1_act_r = flat_a[j];
+          e1_act_r = flat_a[j*28 +: 28];
         end
       end
     end
@@ -328,18 +291,18 @@ module BankGangingGoldCluster (
     if (!gAll) begin
       for (j = 47; j >= 24; j = j - 1) begin
         if (((j < 36) || io_merge23) &&
-            flat_v[j] && (((io_engKey2 ^ flat_kv[j]) & flat_km[j]) == 20'd0)) begin
+            flat_v[j] && (((io_engKey2 ^ flat_kv[j*20 +: 20]) & flat_km[j*20 +: 20]) == 20'd0)) begin
           e2_hit_r = 1'b1;
-          e2_act_r = flat_a[j];
+          e2_act_r = flat_a[j*28 +: 28];
         end
       end
     end
 
     if (!gAll && !io_merge23) begin
       for (j = 47; j >= 36; j = j - 1) begin
-        if (flat_v[j] && (((io_engKey3 ^ flat_kv[j]) & flat_km[j]) == 20'd0)) begin
+        if (flat_v[j] && (((io_engKey3 ^ flat_kv[j*20 +: 20]) & flat_km[j*20 +: 20]) == 20'd0)) begin
           e3_hit_r = 1'b1;
-          e3_act_r = flat_a[j];
+          e3_act_r = flat_a[j*28 +: 28];
         end
       end
     end
