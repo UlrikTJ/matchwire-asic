@@ -766,7 +766,7 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
     # E1: Fault Injector (outB=uo_out[3] scope trigger, outA=uo_out[2] glitch)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x03, 0x04)
     await write_cfg(spi, CFG_ENG0_T0_LO, 80, 0)
-    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x06)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x03)
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)

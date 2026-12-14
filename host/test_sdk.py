@@ -293,7 +293,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "nec_ir_rx": 12,
         "event_spi_dac_tx": 7,
         "i2c_target_slave": 24,
-        "spi_snoop_trigger": 8,
+        "spi_snoop_trigger": 10,
         "fault_injector": 4,
         "manchester_rx": 8,
         "usb_nrzi_unstuff_rx": 14,

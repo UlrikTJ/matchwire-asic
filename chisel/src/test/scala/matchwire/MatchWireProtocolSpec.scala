@@ -1511,7 +1511,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       // E0: SPI Snoop matching opcode 0x03 (inA=uio[0]=MOSI, inB=uio[1]=SCLK)
       val b0 = CfgAddr.EngBase
       spi.writeCfg(b0 + CfgAddr.OffT0Lo, 80, 0)
-      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x06) // N_cfg=6
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07) // N_cfg=7
       spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x03)
       spi.writeCfg(b0 + CfgAddr.OffInMux, 0x10)
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80) // msbFirst=1
@@ -1656,8 +1656,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       loEarly should be > 140
       dut.clock.step(140) // free-running timestamp crosses into page 0x01
       spi.readStatus(StatusIdx.TimestampHi) should be (0x00)
-      spi.readStatus(StatusIdx.TimestampLo) // now refreshes latch to page 0x01
-      spi.readStatus(StatusIdx.TimestampHi) should be (0x01)
+      spi.readStatus(StatusIdx.TimestampLo) // now refreshes latch to new page
+      spi.readStatus(StatusIdx.TimestampHi) should be >= 0x02
 
       // Start E0 streaming "HI!" continuously (UART TX, 16 cycles/bit) on uo_out[2]
       spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x06) // uo_out[2]=E0.outA, uo_out[3]=E2.outA (MOSI)

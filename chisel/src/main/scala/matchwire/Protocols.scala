@@ -1112,32 +1112,39 @@ object Protocols {
   }
 
   /**
-   * 8-Rule Passive SPI Bus Snooper + 1-Cycle Byte Match Trigger (fits in 1x12 bank).
-   * inA = MOSI, inB = SCLK. Requires srEqMode=1, msbFirst=1, nCfg=6, t0=idle_timeout.
+   * 10-Rule Passive SPI Bus Snooper + 1-Cycle Byte Match Trigger (fits in 1x12 bank).
+   * inA = MOSI, inB = SCLK. Requires srEqMode=1, msbFirst=1, nCfg=7, t0=idle_timeout.
    * Logs every byte to RX FIFO and pulses EvOutOp.FireEv0 in 1 internal cycle whenever sr == constCfg.
    */
   def spiSnoopTriggerRules(): Seq[Rule] = {
-    val IDLE        = 0
-    val WAIT_FALL   = 1
-    val WAIT_RISE   = 2
-    val CHECK_MATCH = 3
+    val IDLE            = 0
+    val WAIT_FALL_FIRST = 1
+    val WAIT_RISE       = 2
+    val CHECK_MATCH     = 3
+    val WAIT_FALL       = 4
     Seq(
       Rule(Key(state = Some(IDLE), inBRise = Some(1)),
-           Act(WAIT_FALL, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift),
+           Act(WAIT_FALL_FIRST, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift),
            name = "snoop_first_bit"),
+      Rule(Key(state = Some(WAIT_FALL_FIRST), inBFall = Some(1)),
+           Act(WAIT_RISE, timer = TimerOp.LoadT0, cnt = CntOp.Dec),
+           name = "snoop_first_fall"),
+      Rule(Key(state = Some(WAIT_FALL_FIRST), inBFall = Some(0), timerZero = Some(1)),
+           Act(IDLE),
+           name = "snoop_first_timeout"),
       Rule(Key(state = Some(WAIT_FALL), inBFall = Some(1)),
            Act(WAIT_RISE, timer = TimerOp.LoadT0),
            name = "snoop_sclk_fall"),
-      Rule(Key(state = Some(WAIT_FALL), timerZero = Some(1)),
+      Rule(Key(state = Some(WAIT_FALL), inBFall = Some(0), timerZero = Some(1)),
            Act(IDLE),
            name = "snoop_hi_timeout"),
       Rule(Key(state = Some(WAIT_RISE), inBRise = Some(1), cntZero = Some(0)),
            Act(WAIT_FALL, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "snoop_bit"),
       Rule(Key(state = Some(WAIT_RISE), inBRise = Some(1), cntZero = Some(1)),
-           Act(CHECK_MATCH, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           Act(CHECK_MATCH, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
            name = "snoop_byte_done"),
-      Rule(Key(state = Some(WAIT_RISE), timerZero = Some(1)),
+      Rule(Key(state = Some(WAIT_RISE), inBRise = Some(0), timerZero = Some(1)),
            Act(IDLE),
            name = "snoop_lo_timeout"),
       Rule(Key(state = Some(CHECK_MATCH), rxReady = Some(1)),
@@ -1226,7 +1233,7 @@ object Protocols {
     val UNSTUFF_WAIT = 5
     Seq(
       Rule(Key(state = Some(IDLE), inAFall = Some(1)),
-           Act(SYNC_SAMPLE, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           Act(SYNC_SAMPLE, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg),
            name = "urx_sync_edge"),
       Rule(Key(state = Some(IDLE), inA = Some(1)),
            Act(IDLE, timer = TimerOp.Pause, aux = AuxOp.LoadAuxCfg),
