@@ -5,12 +5,12 @@
 
 # 1. TcamBank (12-rule balanced reduceTree vs monolithic linear priority scan)
 read_verilog -sv TcamBank.v
-read_verilog -sv -DTCAM_GATE tcam_bank_equiv.v
+read_verilog -sv -DTCAM_GATE tcam_bank_equiv.sv
 prep -flatten -top TcamBankGateWrap
 design -stash tcam_gate
 
 design -reset
-read_verilog -sv -DTCAM_GOLD tcam_bank_equiv.v
+read_verilog -sv -DTCAM_GOLD tcam_bank_equiv.sv
 prep -flatten -top TcamBankGoldWrap
 design -stash tcam_gold
 
@@ -25,12 +25,12 @@ equiv_status -assert
 # 2. BankGangingCluster (4x12 <-> 2x24 <-> 1x48 vs flat 48-rule monolithic spec)
 design -reset
 read_verilog -sv BankGangingCluster.v
-read_verilog -sv -DGANG_GATE bank_ganging_equiv.v
+read_verilog -sv -DGANG_GATE bank_ganging_equiv.sv
 prep -flatten -top BankGangingGateWrap
 design -stash gang_gate
 
 design -reset
-read_verilog -sv -DGANG_GOLD bank_ganging_equiv.v
+read_verilog -sv -DGANG_GOLD bank_ganging_equiv.sv
 prep -flatten -top BankGangingGoldWrap
 design -stash gang_gold
 
