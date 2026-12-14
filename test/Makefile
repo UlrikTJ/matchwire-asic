@@ -13,9 +13,6 @@ ifneq ($(GATES),yes)
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
-ifeq ($(SIM),icarus)
-COMPILE_ARGS    += -g2012
-endif
 ifeq ($(SIM),verilator)
 EXTRA_ARGS      += --timing --trace --trace-fst --trace-structs -Wno-INITIALDLY -Wno-DECLFILENAME
 endif

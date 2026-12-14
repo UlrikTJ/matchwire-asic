@@ -1,7 +1,7 @@
 name: test
 on: [push, workflow_dispatch]
 jobs:
-  test:
+  chisel-and-verilator:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repo
@@ -9,7 +9,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup OSS CAD Suite (Verilator >= 5.036 + Icarus Verilog)
+      - name: Setup OSS CAD Suite (Verilator >= 5.036)
         uses: YosysHQ/setup-oss-cad-suite@v4
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -41,10 +41,9 @@ jobs:
         working-directory: chisel
         run: sbt --batch test "runMain matchwire.EmitVerilog"
 
-      - name: Check simulator versions & Verilator static lint
+      - name: Verilator static lint
         run: |
           verilator --version
-          iverilog -V | head -n 1
           verilator --lint-only -Wall -Wno-DECLFILENAME --top-module tt_um_matchwire src/project.v src/MatchWireTop.v
 
       - name: Run cocotb tests (Verilator)
@@ -53,6 +52,44 @@ jobs:
           make clean
           make SIM=verilator
           python -m cocotb_tools.check_results results.xml
+
+  cocotb-icarus:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install iverilog
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
+      - name: Setup JDK
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: sbt
+          cache-dependency-path: |
+            chisel/build.sbt
+            chisel/project/build.properties
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Generate Verilog from Chisel
+        working-directory: chisel
+        run: sbt --batch "runMain matchwire.EmitVerilog"
 
       - name: Run cocotb tests (Icarus Verilog)
         run: |
