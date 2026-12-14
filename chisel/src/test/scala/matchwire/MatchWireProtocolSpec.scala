@@ -1338,26 +1338,29 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.loadProgram(1, Protocols.eventSpiDacTxRules())
       spi.pushTx(1, Seq(0xd5))
 
-      // E2: Concurrent UART TX telemetry
+      // E2: Concurrent UART TX telemetry (32 cycles/bit = 320-cycle frame)
       val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
-      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 7, 0) // 8 cycles/bit
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 31, 0)
       spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x07)
       spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x00)
       spi.loadProgram(2, Protocols.uartTxRules())
-      spi.pushTx(2, Seq(0x51))
+
+      // Enable E0 + E1 + E2 first so outputs settle to idle levels (E2 UART mark-HIGH=1, E1 CS_N=1)
+      spi.writeCfg(CfgAddr.RunMerge, 0x07)
+      spi.step(5)
 
       val uoLog = ArrayBuffer[Int]()
       spi.onCycle = () => { uoLog += dut.io.uo_out.peek().litValue.toInt }
 
-      spi.writeCfg(CfgAddr.RunMerge, 0x07) // Run E0 + E1 + E2 simultaneously!
-      spi.step(5)
+      // Push UART byte while recording so start bit 1 -> 0 edge is captured cleanly, then fire photonic coincidence immediately
+      spi.pushTx(2, Seq(0x51))
 
       // Fire Detector A then 7 cycles later Detector B -> ΔT = 7
       spi.setProtoUiIn(0x02); spi.step(1) // ui_in[4] = 1
       spi.setProtoUiIn(0x00); spi.step(6)
       spi.setProtoUiIn(0x04); spi.step(1) // ui_in[5] = 1
       spi.setProtoUiIn(0x00)
-      spi.step(120)
+      spi.step(340)
       spi.onCycle = () => ()
 
       // Verify E0 timestamp delta == 7 and strobe fired
@@ -1380,16 +1383,22 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       }
       dacByte should be (0xd5)
 
-      // Verify E2 transmitted 0x51 over UART on uo_out[6] concurrently
+      // Verify E2 transmitted 0x51 over UART on uo_out[6] concurrently with E0/E1
       val uartTrace = uoLog.map(v => (v >> 6) & 1)
+      uartTrace.head should be (1)
       val startIdx = uartTrace.indexOf(0)
-      startIdx should be >= 0
+      startIdx should be > 0
       var uartRx = 0
       for (bit <- 0 until 8) {
-        val s = uartTrace(startIdx + 8 * (bit + 1) + 4)
+        val s = uartTrace(startIdx + 32 * (bit + 1) + 16)
         uartRx |= (s << bit)
       }
       uartRx should be (0x51)
+      uartTrace(startIdx + 32 * 9 + 16) should be (1)
+
+      val firstCsnLow = uoLog.indexWhere(v => ((v >> 5) & 1) == 0)
+      firstCsnLow should be > startIdx
+      firstCsnLow should be < (startIdx + 320)
     }
   }
 }

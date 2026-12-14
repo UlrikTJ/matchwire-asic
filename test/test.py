@@ -596,34 +596,38 @@ async def test_photonic_router_and_spi_slave(dut):
     await write_cfg(spi, b1 + 0x07, 0x88)
     await spi_xfer(spi, [CMD_PUSH_TX, 0x01, 0xD5])
 
-    # E2: Concurrent UART TX
+    # E2: Concurrent UART TX (32 cycles/bit = 320-cycle frame)
     b2 = 0x60
-    await write_cfg(spi, b2 + 0x00, 7, 0)
+    await write_cfg(spi, b2 + 0x00, 31, 0)
     await write_cfg(spi, b2 + 0x04, 0x07)
     await write_cfg(spi, b2 + 0x07, 0x00)
-    await spi_xfer(spi, [CMD_PUSH_TX, 0x02, 0x51])
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x07)
+    await ClockCycles(dut.clk, 5)
 
     uo_trace = []
-    await write_cfg(spi, CFG_RUN_MERGE, 0x07)
-    for _ in range(5):
-        await ClockCycles(dut.clk, 1)
-        uo_trace.append(int(dut.uo_out.value))
+    recording = True
+
+    async def sample_uo():
+        while recording:
+            await ClockCycles(dut.clk, 1)
+            uo_trace.append(int(dut.uo_out.value))
+
+    rec_task = cocotb.start_soon(sample_uo())
+
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x02, 0x51])
 
     dut.proto_in_hi.value = 0x01  # ui_in[4]=1 (Detector A)
     await ClockCycles(dut.clk, 1)
-    uo_trace.append(int(dut.uo_out.value))
     dut.proto_in_hi.value = 0x00
-    for _ in range(6):
-        await ClockCycles(dut.clk, 1)
-        uo_trace.append(int(dut.uo_out.value))
+    await ClockCycles(dut.clk, 6)
 
     dut.proto_in_hi.value = 0x02  # ui_in[5]=1 (Detector B, delta_T=7)
     await ClockCycles(dut.clk, 1)
-    uo_trace.append(int(dut.uo_out.value))
     dut.proto_in_hi.value = 0x00
-    for _ in range(110):
-        await ClockCycles(dut.clk, 1)
-        uo_trace.append(int(dut.uo_out.value))
+    await ClockCycles(dut.clk, 340)
+    recording = False
+    await rec_task
 
     ta = ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) | (
         ((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) << 8
@@ -643,11 +647,17 @@ async def test_photonic_router_and_spi_slave(dut):
     assert dac_word == 0xD5, f"Expected SPI DAC 0xD5, got {hex(dac_word)}"
 
     uart_bits = [(v >> 6) & 1 for v in uo_trace]
+    assert uart_bits[0] == 1, f"Expected UART mark-HIGH at t=0, got {uart_bits[0]}"
     s_idx = uart_bits.index(0)
+    assert s_idx > 0
     uart_rx = 0
     for bit in range(8):
-        uart_rx |= uart_bits[s_idx + 8 * (bit + 1) + 4] << bit
+        uart_rx |= uart_bits[s_idx + 32 * (bit + 1) + 16] << bit
     assert uart_rx == 0x51, f"Expected UART 0x51, got {hex(uart_rx)}"
+    assert uart_bits[s_idx + 32 * 9 + 16] == 1
+
+    first_csn_low = next(i for i, v in enumerate(uo_trace) if ((v >> 5) & 1) == 0)
+    assert s_idx < first_csn_low < s_idx + 320
 
     # Part B: Reconfigure E0 live into SPI Mode 0 Slave
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)

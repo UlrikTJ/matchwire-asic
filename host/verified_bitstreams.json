@@ -377,6 +377,94 @@
         "002A53030381F03804",
         "000012410181F01804"
       ]
+    },
+    "spi_slave_mode0": {
+      "name": "SPI Slave Mode 0",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 7,
+      "reachable_states": 4,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "002AC1030201F02000",
+        "0000C0410001F00000",
+        "0004C0050121F00201",
+        "0044C0070121F01201",
+        "0001C1030041F00402",
+        "002AC1030241F02403",
+        "180000410041F00403"
+      ]
+    },
+    "dmx512_tx": {
+      "name": "DMX512 Stage-Lighting TX",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 10,
+      "reachable_states": 6,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "010040430201F02000",
+        "000000810001F00000",
+        "008040432081F00801",
+        "000E80852081F20801",
+        "000040470081F00802",
+        "000041090081F00803",
+        "000541090181F00804",
+        "0000808B0181F01804",
+        "002A40470281F02805",
+        "180000810081F00805"
+      ]
+    },
+    "nec_ir_rx": {
+      "name": "NEC Infrared Pulse-Distance RX",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 12,
+      "reachable_states": 6,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "010040030009F00080",
+        "000000010003F00021",
+        "0000C0050083F00801",
+        "0002C0070009F00082",
+        "000080090005F00043",
+        "0005C0070109F00084",
+        "00C6C0072109F01084",
+        "184400012109F21084",
+        "0004C00B0083F00824",
+        "0001C0070109F00085",
+        "00C2C0072109F01085",
+        "184000012109F21085"
+      ]
+    },
+    "event_spi_dac_tx": {
+      "name": "Event-Triggered SPI DAC TX",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 7,
+      "reachable_states": 4,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "002A5303C201F42000",
+        "000E5303C001F40000",
+        "000022010001F00000",
+        "000044050081F00801",
+        "000543030181F00802",
+        "004442070181F01802",
+        "080020010081F00803"
+      ]
     }
   }
 }
