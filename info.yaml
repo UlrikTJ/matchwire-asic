@@ -1,0 +1,58 @@
+# Tiny Tapeout project information
+project:
+  title:        "MatchWire Protocol Emulator"      # Project title
+  author:       "Ulrik"      # Your name
+  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "Tiled, gangable TCAM match-action programmable protocol emulator with hardware pin safety"      # One line description of what your project does
+  language:     "Chisel" # other examples include SystemVerilog, Amaranth, VHDL, etc
+  clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
+
+  # How many tiles your design occupies? A single tile is about 202x155 uM.
+  # Bring-up smoke test; scale to 4x4 in Week 1 (1 engine) and 8x4 in Week 2 (full 4x16 gangable TCAM)
+  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+
+  # Your top module name must start with "tt_um_". Make it unique by including your github username:
+  top_module:  "tt_um_matchwire"
+
+  # List your project's source files here.
+  # Source files must be in ./src and you must list each source file separately, one per line.
+  # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
+  source_files:
+    - "project.v"
+    - "MatchWireTop.v"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+# This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
+pinout:
+  # Inputs
+  ui[0]: "host_sclk"
+  ui[1]: "host_cs_n"
+  ui[2]: "host_mosi"
+  ui[3]: "proto_in[0]"
+  ui[4]: "proto_in[1]"
+  ui[5]: "proto_in[2]"
+  ui[6]: "proto_in[3]"
+  ui[7]: "proto_in[4]"
+
+  # Outputs
+  uo[0]: "host_miso"
+  uo[1]: "host_irq"
+  uo[2]: "proto_out[0]"
+  uo[3]: "proto_out[1]"
+  uo[4]: "proto_out[2]"
+  uo[5]: "proto_out[3]"
+  uo[6]: "proto_out[4]"
+  uo[7]: "proto_out[5]"
+
+  # Bidirectional pins
+  uio[0]: "proto_io[0]"
+  uio[1]: "proto_io[1]"
+  uio[2]: "proto_io[2]"
+  uio[3]: "proto_io[3]"
+  uio[4]: "proto_io[4]"
+  uio[5]: "proto_io[5]"
+  uio[6]: "proto_io[6]"
+  uio[7]: "proto_io[7]"
+
+# Do not change!
+yaml_version: 6

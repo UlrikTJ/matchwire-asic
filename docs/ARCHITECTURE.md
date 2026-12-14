@@ -1,0 +1,243 @@
+# MatchWire v1.1 — Architecture Specification
+
+**Tiled, Gangable TCAM Match-Action Protocol Engine with Static Verification & Hardware Pin Safety**
+
+* **Competition:** Jane Street Protocol Emulator ASIC Competition (Tiny Tapeout)
+* **Submission Deadline:** January 18, 2027 (11:59 pm AoE) · **RTL Freeze:** January 13, 2027
+* **Silicon Target:** IHP 130nm `sg13cmos5l` · **Max Area:** `8×4` tiles (~1.1–1.22 mm², 4 thin metal layers `M1–M4` + `TopMetal1`)
+* **Target Clock:** 50–66 MHz
+* **Latency:** **1-cycle internal decision latency / 3-cycle synchronized pin-to-pin latency** (~45–60 ns at 50–66 MHz, due to unconditional 2-FF input synchronizers)
+* **HDL & Flow:** Chisel 7.17.0 (Scala 2.13.18 + CIRCT `firtool`) → Yosys/Icarus/Verilator-clean Verilog (`src/`) → LibreLane (`TinyTapeout/ttihp-verilog-template` + `tt-gds-action` CI)
+
+---
+
+## 1. High-Level Topology: Decoupled & Gangable `4×16 ↔ 2×32 ↔ 1×64` Architecture
+
+Instead of a monolithic 64-rule CAM with wide routing and a 64-to-1 priority encoder on `sg13cmos5l`'s 4 thin metal layers, MatchWire tiles **4 identical 16-rule `TcamBank` blocks** decoupled from **4 identical `EngineDatapath` blocks (`E0..E3`)**, connected through a dynamic ganging network:
+
+```text
+                       ┌──────────────────────────────┐
+   Host SPI (5 pins) ─►│ Config, 72-bit Staging Shift │ (writes gated by !run_en[bank])
+   sclk,cs_n,mosi,     │ Reg, 1-Hot Rule Commit,      │
+   miso, irq           │ & Byte FIFO Controller       │
+                       └──┬───────┬───────┬───────┬───┘
+                          ▼       ▼       ▼       ▼
+                      ┌───────┐┌───────┐┌───────┐┌───────┐
+   Match Key Muxes ──►│Bank 0 ││Bank 1 ││Bank 2 ││Bank 3 │  ◄─ 4 × 16 ternary rules (0/1/X)
+   (merge_01/23/all)  │16 rul ││16 rul ││16 rul ││16 rul │     1-cycle parallel match
+                      └───┬───┘└───┬───┘└───┬───┘└───┬───┘
+                          └───┬────┘        └───┬────┘       ◄─ 2-level priority mux tree:
+                              ▼                 ▼               4×16 | 2×32 | 1×32+2×16 | 1×64
+                      ┌──────────────────────────────────┐
+                      │  EngineDatapath E0, E1, E2, E3   │
+                      │  (state, timer, sr, aux, crc,    │
+                      │   4-deep TX/RX FIFOs)            │
+                      └───────────────┬──────────────────┘
+                                      │
+          ┌───────────────────────────┴───────────────────────────┐
+          ▼                                                       ▼
+  1-Cycle Registered Cross-Engine                      Flipped Collision-Free
+  Event Bus: ev_bus[7:0] (2 bits/engine)               Output Pin Crossbar (14 pins)
+                                                                  │
+                                                                  ▼
+                                                       Hardware Safety Interlocks
+                                                       (od_mask[7:0], wdog_limit)
+                                                                  │
+                                                                  ▼
+                                               19 Free Protocol Pins:
+                                               uio[7:0], ui_in[7:3], uo_out[7:2]
+```
+
+### Dynamic Bank Ganging (`merge_01`, `merge_23`, `merge_all`)
+Because `TcamBank` (pure combinational matcher + rule storage) is decoupled in Chisel from `EngineDatapath`, ganging routes **both** the 20-bit Match Key inputs and the resolved 28-bit Action Vector outputs:
+
+* **`4×16` (`merge_01 = 0, merge_23 = 0, merge_all = 0`):** `Bank i` receives `E i`'s 20-bit Match Key and drives `E i` independently. Four concurrent protocols run in parallel.
+* **`2×32` or `1×32 + 2×16` (`merge_01 = 1` and/or `merge_23 = 1`):**
+  * When `merge_01 = 1`, `Bank 1` receives **`E0`'s** live 20-bit Match Key (not `E1`'s).
+  * `E0` receives `bank0_hit ? bank0_act : (bank1_hit ? bank1_act : NOP)` (`Bank 0` has priority over `Bank 1`).
+  * `E1` receives `hit = 0` (datapath stays frozen).
+  * `merge_23 = 1` works symmetrically for `E2` + `Bank 3` (`E3` frozen).
+* **`1×64` (`merge_all = 1`, requires `merge_01 = 1, merge_23 = 1`):**
+  * `Bank 1..3` all receive `E0`'s live 20-bit Match Key.
+  * Resolved actions merge through a 2-level priority tree `(Bank0 | Bank1) | (Bank2 | Bank3)` into `E0`; `E1..E3` stay frozen.
+
+### Live Partial Reconfiguration
+Each engine has an independent `run_en[3:0]` bit. Active banks (`run_en == 1`, or any partner bank ganged onto a running engine) are hardware write-locked. Halted banks can be reprogrammed over Host SPI while active engines continue running live protocols uninterrupted.
+
+---
+
+## 2. Pinout & Collision-Free Crossbars (24 Tiny Tapeout Pins)
+
+### Host Control Port (5 Dedicated Pins — Always Live)
+| Pin | Signal | Direction | Details |
+| :--- | :--- | :---: | :--- |
+| `ui_in[0]` | `host_sclk` | In | SPI Mode 0 Slave clock, 2-FF synced & edge-sampled by system `clk` (up to `clk/4`, zero CDC) |
+| `ui_in[1]` | `host_cs_n` | In | Active-low chip select, 2-FF synced |
+| `ui_in[2]` | `host_mosi` | In | SPI data in, 2-FF synced |
+| `uo_out[0]` | `host_miso` | Out | SPI data out (registered) |
+| `uo_out[1]` | `host_irq` | Out | OR of enabled RX-non-empty, engine `FIRE_HOST_IRQ` events, and safety watchdog faults |
+
+### Protocol I/O Pool (19 Free Pins)
+* `uio[7:0]`: 8 bidirectional / true open-drain pins (`uio_in`, `uio_out`, `uio_oe`)
+* `ui_in[7:3]`: 5 dedicated inputs
+* `uo_out[7:2]`: 6 dedicated registered outputs
+
+### Input Crossbar
+* All 13 external protocol inputs (`uio_in[7:0]` + `ui_in[7:3]`) pass through unconditional **2-FF synchronizers** followed by **1-FF edge detectors** (`rise`, `fall`).
+* **Critical rule:** Bidirectional inputs strictly read the external pad input **`uio_in[7:0]`**, never internal `uio_out[7:0]`, so open-drain I²C ACK/NACK and clock-stretching observe the real wire.
+* Each engine `E0..E3` has two 4-bit input muxes for `inA` and `inB`:
+  * `0..7` → synced `uio_in[0..7]`
+  * `8..12` → synced `ui_in[3..7]`
+  * `13` → `CONST_0`
+  * `14` → `CONST_1`
+  * `15` → reserved (`CONST_0`)
+
+### Flipped Output Crossbar (Collision-Free by Construction)
+Instead of engines selecting pins (which would require runtime collision arbitration), each of the **14 physical output pins** (`uio[7:0]` + `uo_out[7:2]`) owns a **4-bit source-select mux** choosing one of 15 sources:
+* `0..11` → `{E0.outA, E0.outB, E0.outC, E1.outA, ..., E3.outC}`
+* `12` → `CONST_0`
+* `13` → `CONST_1`
+* `14..15` → `HI-Z`
+* **Pin-type semantics:** All outputs are registered. On `uio[7:0]`, `HI-Z` sets `uio_oe = 0` (subject to `od_mask[7:0]` in Section 6). On `uo_out[7:2]` (dedicated push-pull outputs with no `oe`), `HI-Z` safely drives `0`.
+
+---
+
+## 3. Host SPI Loader (72-Bit Staging Shift Register + 1-Hot Write Strobe)
+
+To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416-bit chip-wide scan chain (which slows Gate-Level Simulation boot, risks LibreLane hold-buffer bloat, and prevents live partial reconfiguration), TCAM programming uses a single **72-bit (9-byte) staging shift register** and a **64-bit 1-hot commit strobe**:
+
+* Loading a 5-rule protocol takes only **45 SPI bytes** (~1,440 system clocks at `clk/4`).
+* `key_val[19:0]` (bits `19:0`), `key_mask[19:0]` (bits `39:20`), `valid` (bit `40`), and `action[27:0]` (bits `68:41`) pack into 69 bits (bits `71:69` ignored) inside the 9-byte staging register.
+* No parallel TCAM readback mux is included; verification against expected rule images is handled by the Scala golden model + SPI staging echo/status checks.
+
+### Host SPI Command Table
+| Opcode | Command | Payload / Frame | Behavior |
+| :---: | :--- | :--- | :--- |
+| `0x01` | `WRITE_STAGING` | 1–9 bytes | Shifts bytes into the 72-bit staging register |
+| `0x02` | `COMMIT_RULE` | `[rule_idx[5:0]]` | 1-hot writes staging register into rule `rule_idx` (`bank = rule_idx[5:4]`), gated by `!bank_locked[bank]` |
+| `0x03` | `WRITE_CFG` | `[addr, data_bytes...]` | Writes global (`run_en`, `merge_*`, `od_mask`, pin muxes, `crc_poly`, `crc_init_ones`, `crc_xorout`) or per-engine (`T0`, `T1`, `N_cfg`, `AUX_cfg`, `CONST_cfg`, `msb_first`, `ev_in_sel`, `wdog_limit`) registers |
+| `0x04` | `READ_STATUS` | `[status_0, status_1, ...]` | Reads `run_en`, FIFO levels/sticky overflow-underflow flags, `wdog_fault[3:0]`, and `write_locked_err` |
+| `0x05` | `PUSH_TX` | `[engine_id[1:0]], byte` | Pushes 1 byte into `E[engine_id]` TX FIFO |
+| `0x06` | `POP_RX` | `[engine_id[1:0]] → byte` | Pops 1 byte from `E[engine_id]` RX FIFO onto `host_miso` |
+
+---
+
+## 4. Per-Engine Datapath Primitives (Protocol-Agnostic)
+
+Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
+* **`state[4:0]`:** 5-bit FSM state (resets to `0 = IDLE`).
+* **`timer[15:0]` + `T0[15:0]`, `T1[15:0]`:** 16-bit saturating down-counter (`T0 = period_cycles - 1`).
+  * **No-match rule behavior:** When no rule in the assigned bank(s) matches, `timer` **auto-decrements toward `0`** (saturating at `0`), and all other engine state holds.
+* **`bitcnt[3:0]` + `N_cfg[3:0]`:** 4-bit counter with dedicated reload preset.
+* **`aux[3:0]` + `AUX_cfg[3:0]`:** Separate 4-bit auxiliary counter with its own dedicated reload preset `AUX_cfg` (e.g., bit-stuffing run-length tracking independent of `bitcnt`).
+* **`sr[7:0]` + `CONST_cfg[7:0]` + `last_sampled_bit`:** 8-bit shift register (configurable `msb_first`) and 1-bit `same_bit = (inA == last_sampled_bit)` comparator for NRZI, Manchester, and bit-stuffing.
+* **`crc[15:0]`:** 16-bit programmable LFSR with shared `crc_poly[15:0]`, 1-bit `crc_init_ones` (seeds `0xFFFF` vs `0x0000` on `RESET`), and 1-bit `crc_xorout` (optional bitwise invert on `LOAD_CRC_LO/HI`).
+* **4-deep TX FIFO & 4-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
+* **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
+
+---
+
+## 5. Exact Bit Formats & Intra-Cycle Semantics
+
+### 20-Bit Match Key
+Each TCAM rule stores `(key_val[19:0], key_mask[19:0], valid, action[27:0])` = **69 flip-flops/rule**.
+A rule matches iff `valid && (((live_key ^ key_val) & key_mask) == 0)`.
+
+| Bits | Field | Width | Description |
+| :---: | :--- | :---: | :--- |
+| `4:0` | `state` | 5 | Current FSM state |
+| `5` | `inA` | 1 | Synchronized mapped Input A level |
+| `6` | `inA_rise` | 1 | Synchronized Input A rising edge (`inA && !inA_prev`) |
+| `7` | `inA_fall` | 1 | Synchronized Input A falling edge (`!inA && inA_prev`) |
+| `8` | `inB` | 1 | Synchronized mapped Input B level |
+| `9` | `inB_rise` | 1 | Synchronized Input B rising edge |
+| `10` | `inB_fall` | 1 | Synchronized Input B falling edge |
+| `11` | `timer_zero` | 1 | `timer == 0` |
+| `12` | `cnt_zero` | 1 | `bitcnt == 0` |
+| `13` | `tx_valid` | 1 | TX FIFO not empty |
+| `14` | `rx_ready` | 1 | RX FIFO not full |
+| `15` | `sr_bit` | 1 | Outgoing bit of registered `sr` (`msb_first ? sr[7] : sr[0]`) |
+| `16` | `same_bit` | 1 | `inA == last_sampled_bit` |
+| `17` | `aux_zero` | 1 | `aux == 0` |
+| `19:18` | `ev_in` | 2 | Registered 1-cycle triggers selected from `ev_bus[7:0]` |
+
+### 28-Bit Action Vector
+| Bits | Field | Width | Encoding |
+| :---: | :--- | :---: | :--- |
+| `4:0` | `next_state` | 5 | Next FSM state |
+| `7:5` | `outA_op` | 3 | `000=HOLD`, `001=DRIVE_0`, `010=DRIVE_1`, `011=HI-Z`, `100=DRIVE_SR_BIT`, `101=DRIVE_INV_SR`, `110=TOGGLE`, `111=DRIVE_IN_A` |
+| `10:8` | `outB_op` | 3 | Same 8 encodings as `outA_op` |
+| `12:11` | `outC_op` | 2 | `00=HOLD`, `01=DRIVE_0`, `10=DRIVE_1`, `11=HI-Z` |
+| `14:13` | `timer_op` | 2 | `00=AUTO_DEC`, `01=LOAD_T0`, `10=LOAD_T1`, `11=PAUSE/HOLD` |
+| `16:15` | `cnt_op` | 2 | `00=HOLD`, `01=DEC`, `10=LOAD_N_CFG`, `11=CLEAR` |
+| `19:17` | `sr_op` | 3 | `000=HOLD`, `001=SHIFT` (shifts `inA` into vacated end), `010=LOAD_TX`, `011=LOAD_CONST`, `100=LOAD_TIMER_LO`, `101=LOAD_TIMER_HI`, `110=LOAD_CRC_LO`, `111=LOAD_CRC_HI` |
+| `21:20` | `fifo_op` | 2 | `00=NONE`, `01=POP_TX`, `10=PUSH_RX`, `11=POP_AND_PUSH` |
+| `23:22` | `aux_op` | 2 | `00=HOLD`, `01=DEC`, `10=LOAD_AUX_CFG`, `11=INC` |
+| `25:24` | `crc_op` | 2 | `00=HOLD`, `01=STEP(inA)`, `10=STEP(sr_next_bit)`, `11=RESET` |
+| `27:26` | `ev_out` | 2 | `00=NONE`, `01=FIRE_EV0`, `10=FIRE_EV1`, `11=FIRE_HOST_IRQ` |
+
+### Intra-Cycle Dataflow Semantics (RTL & Golden Model Contract)
+Both the Chisel RTL and the Scala Golden Simulator must obey these exact ordering rules:
+1. **`sr_next` combinational evaluation:** `sr_next` is computed combinationally from `sr_op` (reading the TX FIFO head *before* `POP_TX` advances the read pointer).
+2. **Atomic RX capture:** `fifo_op = PUSH_RX` / `POP_AND_PUSH` pushes **`sr_next`**, enabling single-cycle bit-8 shift + push without losing a bit or a cycle.
+3. **Atomic TX drive:** `out*_op = DRIVE_SR_BIT` / `DRIVE_INV_SR` drives **`sr_next`'s outgoing bit** (`msb_first ? sr_next[7] : sr_next[0]`), enabling single-cycle `LOAD_TX` + first-bit drive. (Match Key's `sr_bit` reads the *registered* `sr` from the start of the cycle.)
+4. **CRC & seed/xorout:** `crc_op = STEP(sr_next_bit)` feeds `sr_next`'s outgoing bit; `RESET` loads `crc_init_ones ? 0xFFFF : 0x0000`; `LOAD_CRC_LO/HI` applies `crc_xorout ? ~crc : crc`.
+5. **NRZI / bit-stuffing tracking:** `last_sampled_bit` updates to `inA` whenever `sr_op == SHIFT`.
+6. **Atomic 16-bit timer capture:** Setting `timer_op = PAUSE/HOLD` freezes `timer` across cycles for glitch-free `LOAD_TIMER_LO` + `LOAD_TIMER_HI` timestamp reads and I²C clock-stretching.
+7. **Synchronous reset (`!rst_n`):** Clears all registers, `valid` bits, and `run_en`, and forces `uio_oe = 0` (safe idle, zero `X` propagation in Gate-Level Simulation).
+
+---
+
+## 6. Safety Interlocks & Scala Static Rule Verifier (N5 Layer)
+
+### Hardware Pad-Edge Safety Interlocks (Unbypassable in Silicon)
+1. **`od_mask[7:0]` (True Open-Drain Guard):** At the `uio[7:0]` pad edge, if `od_mask[p] == 1`, any output state attempting to drive `1` (`out_val == 1`) is forced to `uio_oe[p] = 0` (`HI-Z`), eliminating bus contention on I²C / 1-Wire.
+2. **`wdog_limit` (Max-Active / Bus-Hang Watchdog):** Per-engine watchdog counts continuous cycles spent outside `state == 0` (or continuous active drive). Exceeding `wdog_limit` forces the engine to `state = 0`, drops its outputs to safe idle, sets sticky `wdog_fault[e]`, and asserts `host_irq`.
+3. **Run-Mode Write Lock:** `COMMIT_RULE` is ignored (and flags `write_locked_err`) if the target bank or its ganged master engine has `run_en == 1`.
+
+### Scala Static Rule Verifier (Host Toolchain)
+Before emitting a rule bitstream, the Scala compiler/verifier checks:
+* **Dead / shadowed rules:** Rule $j > i$ whose match space is a subset of higher-priority rule $i$.
+* **Priority overlap diagnostics:** Overlapping wildcard rules flagged for explicit designer sign-off.
+* **State-graph reachability & deadlock BFS:** Verifies no unintended sink states or unreachable states.
+* **Open-drain contract check:** Ensures pins configured as open-drain never emit active `DRIVE_1` / `TOGGLE` unless masked by `od_mask`.
+* **3-cycle bidirectional pin self-readback hazard check:** Warns if a rule transitions from driving `out*` on a bidirectional pin to immediately sampling `inA`/`inB` on that same pin within `< 3` cycles (catching 2-FF synchronizer readback hazards on I²C clock-stretching).
+* **Exact cycle-latency / WCET bounds:** Computes guaranteed worst-case path latency in clock cycles for feed-forward and protocol loops.
+
+---
+
+## 7. Protocol Rule-Count Reference, Area Budget & Verification Plan
+
+### Estimated Rule Counts
+| Protocol / Demo | Rules | Bank Config | Notes |
+| :--- | :---: | :---: | :--- |
+| SPI Master (any CPOL/CPHA) | ~5 | 1×16 | Single `SHIFT` handles full-duplex TX/RX |
+| UART TX | ~5 | 1×16 | `T0` baud timer, `LOAD_TX`, start/data/stop |
+| UART RX (with glitch filter) | ~7 | 1×16 | `T1 = 0.5T` start-bit center sample + `T0 = 1.0T` |
+| I²C Master (open-drain + clock stretch + ACK/NACK) | ~13 | 1×16 | Full TX+RX+Repeated START ~20–24 rules in `2×32` bank |
+| Photonic Coincidence Window + 1-Cycle Switch Strobe | ~7 | 1×16 | Cross-engine `ev_bus` triggers SPI DAC + UART log |
+| **Stretch:** 1-Wire / WS2812, Manchester/PPM + CRC, CAN/USB-LS bit-stuffing | 12–28 | `1×16` / `2×32` | Uses `same_bit`, `aux`, and `crc_poly` |
+
+### Realistic Area Budget (`ihp-sg13cmos5l`, `8×4` Tiles ≈ 1.1–1.22 mm²)
+* **TCAM storage (64 rules × 69 FFs):** ~4,416 FFs
+* **4 datapaths + 4-deep TX/RX FIFOs + Host SPI + syncs + safety:** ~1,100 FFs
+* **Total Flip-Flops:** ~5,500–5,600 FFs (~290k µm² at ~52 µm²/FF)
+* **Combinational logic + halo + PDN + CTS + hold buffers:** Expected **~50–60% post-PnR utilization**, empirically calibrated via a 1-engine LibreLane CI build in Week 1.
+
+### Layered Verification Plan
+1. **Differential Fuzzing (`ChiselSim` + Verilator):** ~50-line Scala Golden Simulator vs. RTL over 100k+ cycles of randomized programs and pin waveforms, plus `verilator --lint-only -Wall` static checks.
+2. **Dual-Simulator Protocol Suites:** `cocotb` (running on both **Verilator** and **Icarus Verilog**) + `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (with ±3–5% baud drift, async pin edges between clocks, true open-drain pull-up modeling, NACKs, clock stretching, and mid-frame `rst_n`).
+3. **Formal Proofs (SymbiYosys + `smtbmc z3`):** Live CI proofs covering FIFO integrity, TCAM priority resolution, open-drain safety, and `2×32`/`1×64` bank-ganging equivalence.
+4. **Gate-Level Simulation (`GATES=yes`):** Full Tiny Tapeout post-synthesis/post-PnR netlist `cocotb` regression to verify zero `X`-propagation and reset cleanliness.
+
+---
+
+## 8. Five-Week Execution Plan (Dec 14, 2026 → Jan 18, 2027)
+
+| Week | Dates | Milestone & Exit Gate |
+| :---: | :--- | :--- |
+| **W1** | Dec 14–20 | Repo setup (`ttihp-verilog-template` + `chisel/` + `tt-gds-action`). Build **1 Engine (16 rules) + Host SPI + Safety Interlocks + Scala Golden Sim**. **Gate:** 10k-cycle differential fuzzer green + **first cloud LibreLane GDS passes** (calibrate area/timing). |
+| **W2** | Dec 21–27 | Scale to **4 gangable banks (`4×16`/`2×32`/`1×64`) + `ev_bus[7:0]` + FIFOs + programmable CRC**. Implement **UART, SPI (4 modes), I²C (clock stretching)**. **Gate:** Pass `cocotbext-uart/spi/i2c` suites + full-chip LibreLane GDS closes timing. |
+| **W3** | Dec 28–Jan 3 | Build **Scala Static Rule Verifier**. Add concurrent multi-protocol demo + stretch protocols (**1-Wire / WS2812**, **Manchester/PPM + CRC**, **Photonic Coincidence → SPI + UART feed-forward**). |
+| **W4** | Jan 4–10 | **SymbiYosys formal proofs** + full **Gate-Level Simulation (`GATES=yes`)** on all protocols + 100k-cycle differential fuzzing + final STA/DRC/LVS clean sign-off. |
+| **W5** | Jan 11–18 | **RTL Freeze Jan 13.** Complete architecture/verification write-up (AI usage disclosure, area/timing plots, DSL walkthrough). **Submit before Jan 18, 11:59 pm AoE.** |

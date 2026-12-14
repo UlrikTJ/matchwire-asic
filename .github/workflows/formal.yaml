@@ -1,0 +1,47 @@
+name: formal
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  sby:
+    name: SymbiYosys Formal Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: sbt
+          cache-dependency-path: |
+            chisel/build.sbt
+            chisel/project/build.properties
+
+      - name: Setup sbt
+        uses: sbt/setup-sbt@v1
+
+      - name: Generate Verilog from Chisel
+        working-directory: chisel
+        run: sbt --batch "runMain matchwire.EmitVerilog"
+
+      - name: Setup OSS CAD Suite
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run SymbiYosys formal proofs
+        working-directory: formal
+        run: sby -f matchwire_top.sby
+
+      - name: Upload SBY counterexamples and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-results
+          path: |
+            formal/matchwire_top_*
