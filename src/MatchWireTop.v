@@ -3110,7 +3110,7 @@ module MatchWireTop(
   reg  [3:0]  runEn;
   reg         merge01;
   reg         merge23;
-  reg         mergeAll;
+  reg         gAllReg;
   reg  [7:0]  odMask;
   reg  [15:0] crcPoly;
   reg         crcInitOnes;
@@ -3189,9 +3189,6 @@ module MatchWireTop(
   reg         evBus_6;
   reg         evBus_7;
   wire        clearStickyPulse = _spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h6;
-  wire        _gAll_T_1 = mergeAll & merge01;
-  wire        gAll = _gAll_T_1 & merge23;
-  wire        gAll_1 = _gAll_T_1 & merge23;
   wire        hit01 = _banks_0_io_hit | merge01 & _banks_1_io_hit;
   wire        hit23 = _banks_2_io_hit | merge23 & _banks_3_io_hit;
   wire [27:0] act23 = _banks_2_io_hit ? _banks_2_io_action : _banks_3_io_action;
@@ -3387,7 +3384,7 @@ module MatchWireTop(
       runEn <= 4'h0;
       merge01 <= 1'h0;
       merge23 <= 1'h0;
-      mergeAll <= 1'h0;
+      gAllReg <= 1'h0;
       odMask <= 8'h0;
       crcPoly <= 16'h1021;
       crcInitOnes <= 1'h0;
@@ -3472,7 +3469,7 @@ module MatchWireTop(
         runEn <= _spi_io_cfgWrData[3:0];
         merge01 <= _spi_io_cfgWrData[4];
         merge23 <= _spi_io_cfgWrData[5];
-        mergeAll <= _spi_io_cfgWrData[6];
+        gAllReg <= _spi_io_cfgWrData[6] & _spi_io_cfgWrData[4] & _spi_io_cfgWrData[5];
       end
       if (~_spi_io_cfgWrEn | _GEN | ~_GEN_0) begin
       end
@@ -3831,10 +3828,10 @@ module MatchWireTop(
   TcamBank banks_2 (
     .clock         (clock),
     .reset         (reset),
-    .io_liveKey    (gAll_1 ? _engines_0_io_liveKey : _engines_2_io_liveKey),
+    .io_liveKey    (gAllReg ? _engines_0_io_liveKey : _engines_2_io_liveKey),
     .io_hit        (_banks_2_io_hit),
     .io_action     (_banks_2_io_action),
-    .io_locked     (gAll ? runEn[0] : runEn[2]),
+    .io_locked     (gAllReg ? runEn[0] : runEn[2]),
     .io_wrEn       (_spi_io_ruleWrEn & _spi_io_ruleWrIdx[5:4] == 2'h2),
     .io_wrIdx      (_spi_io_ruleWrIdx[3:0]),
     .io_wrData     (_spi_io_ruleWrData),
@@ -3844,12 +3841,12 @@ module MatchWireTop(
     .clock         (clock),
     .reset         (reset),
     .io_liveKey
-      (gAll_1
+      (gAllReg
          ? _engines_0_io_liveKey
          : merge23 ? _engines_2_io_liveKey : _engines_3_io_liveKey),
     .io_hit        (_banks_3_io_hit),
     .io_action     (_banks_3_io_action),
-    .io_locked     (gAll ? runEn[0] : merge23 ? runEn[2] : runEn[3]),
+    .io_locked     (gAllReg ? runEn[0] : merge23 ? runEn[2] : runEn[3]),
     .io_wrEn       (_spi_io_ruleWrEn & (&(_spi_io_ruleWrIdx[5:4]))),
     .io_wrIdx      (_spi_io_ruleWrIdx[3:0]),
     .io_wrData     (_spi_io_ruleWrData),
@@ -3859,7 +3856,7 @@ module MatchWireTop(
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[0]),
-    .io_hit           (hit01 | gAll_1 & hit23),
+    .io_hit           (hit01 | gAllReg & hit23),
     .io_action
       (hit01 ? (_banks_0_io_hit ? _banks_0_io_action : _banks_1_io_action) : act23),
     .io_liveKey       (_engines_0_io_liveKey),
@@ -3952,7 +3949,7 @@ module MatchWireTop(
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[2]),
-    .io_hit           (~gAll_1 & hit23),
+    .io_hit           (~gAllReg & hit23),
     .io_action        (act23),
     .io_liveKey       (_engines_2_io_liveKey),
     .io_inA           (_crossbar_io_engInA_2),
@@ -3998,7 +3995,7 @@ module MatchWireTop(
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[3]),
-    .io_hit           (~gAll_1 & ~merge23 & _banks_3_io_hit),
+    .io_hit           (~gAllReg & ~merge23 & _banks_3_io_hit),
     .io_action        (_banks_3_io_action),
     .io_liveKey       (_engines_3_io_liveKey),
     .io_inA           (_crossbar_io_engInA_3),
