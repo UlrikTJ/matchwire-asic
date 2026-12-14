@@ -449,11 +449,11 @@ object Protocols {
   }
 
   /**
-   * 19-Rule Framed Packet TX + Hardware CRC-16 (requires 2x32 ganged banks, merge01 = 1).
+   * 19-Rule Framed Packet TX + Hardware CRC-16 (requires 2x24 ganged banks, merge01 = 1).
    * Sends [constCfg=SOF] [auxCfg+1 TX FIFO bytes w/ CRC-16] [CRC_HI] [CRC_LO] [constCfg=EOF] over SPI Mode 0,
    * then fires Host IRQ.
    */
-  def framedCrc16Tx2x32Rules(): Seq[Rule] = {
+  def framedCrc16Tx2x24Rules(): Seq[Rule] = {
     val IDLE     = 0
     val SOF_LO   = 1
     val SOF_HI   = 2
@@ -603,7 +603,7 @@ object Protocols {
    *                 read auxCfg bytes into RX FIFO with Master ACK/NACK -> STOP)
    * Separates every SCL-fall and SDA-change into distinct states (guaranteeing non-zero tHD;DAT and tSU;DAT),
    * uses glitch-free OutOp.HiZ open-drain releases alongside odMask[1:0] on SDA=outA/inA and SCL=outB/inB,
-   * respects 2-FF sync (T1 >= 4), supports slave clock stretching across every bit/ACK/RSTART/STOP, and fires IRQ on NACK.
+   * respects 2-FF sync (T1 >= 4), supports slave clock stretching across every data bit, slave ACK, RSTART, and STOP (Master ACK omits a stretch wait state to fit within the 32-state 5-bit FSM budget), and fires IRQ on NACK.
    */
   def i2cMasterBidir1x48Rules(): Seq[Rule] = {
     val IDLE               = 0

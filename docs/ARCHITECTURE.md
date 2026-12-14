@@ -71,7 +71,7 @@ Each engine has an independent `run_en[3:0]` bit. Active banks (`run_en == 1`, o
 ### Host Control Port (5 Dedicated Pins — Always Live)
 | Pin | Signal | Direction | Details |
 | :--- | :--- | :---: | :--- |
-| `ui_in[0]` | `host_sclk` | In | SPI Mode 0 Slave clock, 2-FF synced & edge-sampled by system `clk` (up to `clk/4`, zero CDC) |
+| `ui_in[0]` | `host_sclk` | In | SPI Mode 0 Slave clock, 2-FF synced & edge-sampled by system `clk` (full-duplex up to `clk/8`, zero CDC; 2-FF sync + edge detect shifts `miso` 3 `clk` cycles after `sclk` fall; CI tests run at `clk/10`) |
 | `ui_in[1]` | `host_cs_n` | In | Active-low chip select, 2-FF synced |
 | `ui_in[2]` | `host_mosi` | In | SPI data in, 2-FF synced |
 | `uo_out[0]` | `host_miso` | Out | SPI data out (registered) |
@@ -106,7 +106,7 @@ Instead of engines selecting pins (which would require runtime collision arbitra
 
 To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416-bit chip-wide scan chain (which slows Gate-Level Simulation boot, risks LibreLane hold-buffer bloat, and prevents live partial reconfiguration), TCAM programming uses a single **72-bit (9-byte) staging shift register** and a **64-bit 1-hot commit strobe**:
 
-* Loading a 5-rule protocol takes only **45 SPI bytes** (~1,440 system clocks at `clk/4`).
+* Loading a 5-rule protocol takes only **45 SPI bytes** (~2,880 system clocks at `clk/8`, or ~3,600 at `clk/10`).
 * `key_val[19:0]` (bits `19:0`), `key_mask[19:0]` (bits `39:20`), `valid` (bit `40`), and `action[27:0]` (bits `68:41`) pack into 69 bits (bits `71:69` ignored) inside the 9-byte staging register.
 * No parallel TCAM readback mux is included; verification against expected rule images is handled by the Scala golden model + SPI staging echo/status checks.
 
@@ -133,7 +133,7 @@ Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
 * **`sr[7:0]` + `CONST_cfg[7:0]` + `last_sampled_bit`:** 8-bit shift register (configurable `msb_first`) and 1-bit `same_bit = (inA == last_sampled_bit)` comparator for NRZI, Manchester, and bit-stuffing.
 * **`crc[15:0]`:** 16-bit programmable LFSR with shared `crc_poly[15:0]`, 1-bit `crc_init_ones` (seeds `0xFFFF` vs `0x0000` on `RESET`), and 1-bit `crc_xorout` (optional bitwise invert on `LOAD_CRC_LO/HI`).
 * **4-deep TX FIFO & 4-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
-* **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable over Host SPI (`0x08/0x09`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` for tear-free `LOAD_TIMER_HI`).
+* **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable over Host SPI (`0x08/0x09` via tear-free `hi -> lo -> hi` retry in `host/matchwire_sdk.py`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` in `tsHiLatch` for tear-free `LOAD_TIMER_HI`).
 * **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
 
 ---
@@ -200,7 +200,7 @@ Both the Chisel RTL and the Scala Golden Simulator must obey these exact orderin
 Before emitting a rule bitstream, the Scala compiler/verifier checks:
 * **Dead / shadowed rules:** Rule $j > i$ whose match space is a subset of higher-priority rule $i$.
 * **Priority overlap diagnostics:** Overlapping wildcard rules flagged for explicit designer sign-off.
-* **State-graph reachability & deadlock BFS:** Verifies no unintended sink states or unreachable states.
+* **State-graph reachability & deadlock BFS (control-state projection):** Over-approximates timer/counter/FIFO predicates as nondeterministic and verifies no unintended control-state sinks or unreachable rules.
 * **Open-drain contract check:** Ensures pins configured as open-drain never emit active `DRIVE_1` / `TOGGLE` unless masked by `od_mask`.
 * **3-cycle bidirectional pin self-readback hazard check:** Warns if a rule transitions from driving `out*` on a bidirectional pin to immediately sampling `inA`/`inB` on that same pin within `< 3` cycles (catching 2-FF synchronizer readback hazards on I²C clock-stretching).
 * **Exact cycle-latency / WCET bounds:** Computes guaranteed worst-case path latency in clock cycles for feed-forward and protocol loops.
@@ -223,12 +223,12 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 * **TCAM storage (48 rules × 69 FFs):** ~3,312 FFs
 * **4 datapaths + 4-deep TX/RX FIFOs + Host SPI + syncs + safety:** ~1,100 FFs
 * **Total Flip-Flops:** ~4,400–4,600 FFs (~220k µm² sequential area)
-* **Combinational logic + halo + PDN + CTS + hold buffers:** Calibrated from `4×4` (`35.6%`) and the `8×4` `4×16` depth-8 test (`71.2%` post-CTS, `104.61%` `Metal3` congestion in `49203431773`) → **`4×12` depth-4 (`PL_TARGET_DENSITY_PCT: 50`) targets ~50–55% post-CTS utilization** with clean single-layer `Metal3` horizontal routing.
+* **Combinational logic + halo + PDN + CTS + hold buffers:** Calibrated from `4×4` (`35.6%`) and the `8×4` `4×16` depth-8 test (`71.2%` post-CTS, `104.61%` `Metal3` congestion in `49203431773`) → **`4×12` depth-4 (`PL_TARGET_DENSITY_PCT: 68`) achieved `49.9%` post-CTS utilization and `56.74%` `Metal3` (`0` overflow, `0` DRC/LVS/Antenna/Hold)** in `49279736501` (`-48.3%` wirelength vs pre-tuning).
 
 ### Layered Verification Plan
 1. **Differential Fuzzing (`ChiselSim` + Verilator):** ~50-line Scala Golden Simulator vs. RTL over 100k+ cycles of randomized programs and pin waveforms, plus `verilator --lint-only -Wall` static checks.
 2. **Dual-Simulator Protocol Suites:** `cocotb` (running on both **Verilator** and **Icarus Verilog**) + `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (with ±3–5% baud drift, async pin edges between clocks, true open-drain pull-up modeling, NACKs, clock stretching, and mid-frame `rst_n`).
-3. **Formal Proofs (SymbiYosys + `smtbmc z3`):** Live CI proofs covering FIFO integrity, TCAM priority resolution, open-drain safety, and `2×32`/`1×64` bank-ganging equivalence.
+3. **Formal Verification (SymbiYosys + `smtbmc z3`/`bitwuzla`, 11 Tasks):** Live CI suite with **4 unbounded k-induction `prove` tasks** (FIFO pointer/count invariants, TCAM reset/write-lock/bounds, 4-engine pad-edge open-drain safety, and `2×24`/`1×48` ganging lock/mux/broadcast invariants), **3 bounded `bmc` tasks** (`sync_fifo` two-element ordering at depth 16, `tcam_bank` 12-rule priority at depth 5, `bank_ganging` 48-rule shadow equivalence at depth 5), and **4 `cover` tasks**.
 4. **Gate-Level Simulation (`GATES=yes`):** Full Tiny Tapeout post-synthesis/post-PnR netlist `cocotb` regression to verify zero `X`-propagation and reset cleanliness.
 
 ---
@@ -240,7 +240,7 @@ See [ROADMAP.md](ROADMAP.md) for the live milestone tracker and exit gates.
 | Week | Dates | Milestone & Status |
 | :---: | :--- | :--- |
 | **W1** | Dec 14–20 | ✅ **Done:** Repo + cloud CI setup, 1-engine (`1×16`) calibration RTL, 10k differential fuzzer, SymbiYosys formal proofs, and passing `4×4` LibreLane GDS (`58.74 MHz` worst corner, `35.6%` utilization, 0 DRC/LVS, `3/3` GLS). |
-| **W2** | Dec 21–27 | ✅ **Core Done (`8×4` `4×12` GDS Next):** `4×16` depth-8 (`49203431773`) hit `104.6%` `Metal3` horizontal congestion at `71.2%` post-CTS; pivoted to `4×12`/`2×24`/`1×48` with depth-4 FIFOs + `PL_TARGET_DENSITY_PCT: 50`, balanced-tree TCAM, atomic 16-bit timestamp, `MatchWireVerifier`, 13 protocols + 4-engine concurrent test, and Python Host SDK. |
+| **W2** | Dec 21–27 | ✅ **Core Done:** `4×16` depth-8 (`49203431773`) hit `104.6%` `Metal3` horizontal congestion at `71.2%` post-CTS; pivoted to `4×12`/`2×24`/`1×48` with depth-4 FIFOs + `PL_TARGET_DENSITY_PCT: 68` + balanced-tree TCAM (`56.74%` `Metal3` / `0` overflow / `0` DRC-LVS in `49279736501`), atomic 16-bit timestamp, `MatchWireVerifier`, 13 protocols + 4-engine concurrent test, and Python Host SDK. |
 | **W3** | Dec 28–Jan 3 | Formal ganging equivalence proof (`bank_ganging.sby`), `cocotbext-i2c`, `1×48` showcase protocol, RP2040 bring-up adapter. |
 | **W4** | Jan 4–10 | 100k-cycle differential fuzzing, expanded `GATES=yes` GLS regression, `tapeout-rc1` physical signoff. |
 | **W5** | Jan 11–18 | **RTL Freeze Jan 13.** Final report & `tapeout-v1.0` submission before Jan 18, 11:59 pm AoE. |

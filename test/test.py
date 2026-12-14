@@ -14,7 +14,6 @@ from cocotbext.uart import UartSource, UartSink
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from host.matchwire_sdk import (
     extract_protocol_rules,
-    i2c_master_bidir_1x48_rules,
     load_bitstream_bundle,
 )
 
@@ -120,6 +119,19 @@ async def read_status(spi, idx):
     return rx[-1]
 
 
+async def read_timestamp(spi, max_retries=4):
+    """Tear-free hi -> lo -> hi 16-bit host SPI timestamp read across rollover."""
+    hi = await read_status(spi, STAT_TS_HI)
+    lo = 0
+    for _ in range(max_retries):
+        lo = await read_status(spi, STAT_TS_LO)
+        hi2 = await read_status(spi, STAT_TS_HI)
+        if hi2 == hi:
+            break
+        hi = hi2
+    return (hi << 8) | lo
+
+
 async def commit_rule(spi, rule_idx, rule_bytes):
     await spi_xfer(spi, [CMD_WRITE_STAGING] + rule_bytes)
     await spi_xfer(spi, [CMD_COMMIT_RULE, rule_idx])
@@ -217,17 +229,7 @@ async def test_uart_tx_with_cocotbext(dut):
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # N_cfg = 7
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)  # LSB-first
 
-    # OutOp: 1=Drive0, 2=Drive1, 4=DriveSrBit; TimerOp: 1=LoadT0; CntOp: 1=Dec, 2=LoadNCfg; SrOp: 1=Shift, 2=LoadTx; FifoOp: 1=PopTx
-    uart_tx_rules = [
-        pack_rule(*make_key(state=0, tx_valid=1), True, next_state=1, out_a=1, timer=1, cnt=2, sr=2, fifo=1),
-        pack_rule(*make_key(state=0), True, next_state=0, out_a=2),
-        pack_rule(*make_key(state=1, timer_zero=1), True, next_state=2, out_a=4, timer=1),
-        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=0), True, next_state=2, out_a=4, timer=1, cnt=1, sr=1),
-        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=1), True, next_state=3, out_a=2, timer=1),
-        pack_rule(*make_key(state=3, timer_zero=1, tx_valid=1), True, next_state=1, out_a=1, timer=1, cnt=2, sr=2, fifo=1),
-        pack_rule(*make_key(state=3, timer_zero=1), True, next_state=0, out_a=2),
-    ]
-    await load_program(spi, uart_tx_rules)
+    await load_program(spi, load_verified_rules("uart_tx"))
 
     # Enable engine FIRST so uart_tx_idle_high drives uo_out[2] high before pushing TX bytes,
     # ensuring UartSink observes a clean 1 -> 0 falling edge on byte 0's start bit.
@@ -257,15 +259,7 @@ async def test_uart_rx_with_baud_drift(dut):
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x08)   # inA = ui_in[3] (uart_rx_pin)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)  # LSB-first
 
-    uart_rx_rules = [
-        pack_rule(*make_key(state=0, in_a_fall=1), True, next_state=1, timer=2, cnt=2),
-        pack_rule(*make_key(state=1, timer_zero=1, in_a=1), True, next_state=0),
-        pack_rule(*make_key(state=1, timer_zero=1, in_a=0), True, next_state=2, timer=1),
-        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=0), True, next_state=2, timer=1, cnt=1, sr=1),
-        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=1), True, next_state=3, timer=2, sr=1, fifo=2),
-        pack_rule(*make_key(state=3, timer_zero=1), True, next_state=0),
-    ]
-    await load_program(spi, uart_rx_rules)
+    await load_program(spi, load_verified_rules("uart_rx"))
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 5)
 
@@ -289,13 +283,9 @@ async def test_multi_engine_and_ganging(dut):
     spi = await setup_dut(dut)
 
     # 1. Verify 16-bit free-running timestamp advances cleanly across rollover
-    t0_lo = await read_status(spi, STAT_TS_LO)
-    t0_hi = await read_status(spi, STAT_TS_HI)
-    t0 = (t0_hi << 8) | t0_lo
+    t0 = await read_timestamp(spi)
     await ClockCycles(dut.clk, 300)
-    t1_lo = await read_status(spi, STAT_TS_LO)
-    t1_hi = await read_status(spi, STAT_TS_HI)
-    t1 = (t1_hi << 8) | t1_lo
+    t1 = await read_timestamp(spi)
     assert ((t1 - t0) & 0xFFFF) >= 300, f"Timestamp delta too small: t0={t0}, t1={t1}"
 
     # 2. Test 2x24 Bank 0+1 ganging (rule in Bank 1 index 16 drives E0!) + concurrent E2
@@ -349,7 +339,7 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)     # inA=uio[0], inB=uio[1]
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)    # msb_first=1
 
-    rules = i2c_master_bidir_1x48_rules()
+    rules = load_verified_rules("i2c_master_bidir_1x48")
     assert len(rules) == 42
     await load_program(spi, rules, rules_per_bank=12)
 

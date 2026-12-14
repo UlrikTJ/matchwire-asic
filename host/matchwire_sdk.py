@@ -363,12 +363,30 @@ class MatchWireHost:
     def whoami(self):
         return self.read_status(StatusIdx.WHOAMI)
 
-    def read_timestamp(self):
-        lo = self.read_status(StatusIdx.TIMESTAMP_LO)
-        hi = self.read_status(StatusIdx.TIMESTAMP_HI)
-        return ((hi & 0xFF) << 8) | (lo & 0xFF)
+    def read_timestamp(self, max_retries=4):
+        """Tear-free 16-bit timestamp read over two 8-bit status reads.
+
+        TIMESTAMP_LO/HI are sampled in separate SPI transactions, so a 0x..FF -> 0x..00
+        rollover between them would tear by 256 counts. Read hi -> lo -> hi and retry
+        until hi is stable (zero RTL cost).
+        """
+        hi = self.read_status(StatusIdx.TIMESTAMP_HI) & 0xFF
+        lo = 0
+        for _ in range(max_retries):
+            lo = self.read_status(StatusIdx.TIMESTAMP_LO) & 0xFF
+            hi2 = self.read_status(StatusIdx.TIMESTAMP_HI) & 0xFF
+            if hi2 == hi:
+                break
+            hi = hi2
+        return (hi << 8) | lo
 
     def set_run_merge(self, run_mask=0, merge_01=False, merge_23=False, merge_all=False):
+        """Write RUN_MERGE. Hardware only enables 1x48 when merge_01, merge_23 AND merge_all
+        are all set (BankGanging: gAll = mergeAll && merge01 && merge23), so merge_all=True
+        implies both pair merges."""
+        if merge_all:
+            merge_01 = True
+            merge_23 = True
         val = (
             (run_mask & 0x0F)
             | ((1 if merge_01 else 0) << 4)

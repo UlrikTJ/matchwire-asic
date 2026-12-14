@@ -20,13 +20,13 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
       ("Photonic Coincidence", Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
       ("WS2812B TX", Protocols.ws2812bTxRules(), VerifyConfig(12)),
       ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(12)),
-      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(12)),
+      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(12, bidirPinA = true, openDrainA = true, odMaskEnabled = true)),
       ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(12)),
       ("USB-LS NRZI+Stuff TX (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
       ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
-      ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
-      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-      ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+      ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
+      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+      ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
       ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12))
     )
 
@@ -103,5 +103,26 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     val r1 = MatchWireVerifier.verify(buggyI2c, VerifyConfig(16, bidirPinB = true, openDrainB = true, odMaskEnabled = false))
     r1.warnings.exists(_.contains("2-FF self-readback hazard")) should be (true)
     r1.warnings.exists(_.contains("Open-drain hazard")) should be (true)
+  }
+
+  it should "flag zero-length timer waits (t = Some(0)) before a bidirectional readback" in {
+    val rules = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.Drive1, timer = TimerOp.LoadT1), name = "release_sda"),
+      Rule(Key(state = Some(1), timerZero = Some(1), inA = Some(1)), Act(0, outA = OutOp.Drive0), name = "sample_sda")
+    )
+    val zeroWait = MatchWireVerifier.verify(rules, VerifyConfig(12, t1 = Some(0), bidirPinA = true))
+    zeroWait.warnings.exists(_.contains("Short setup delay (1 cycles")) should be (true)
+
+    val unchecked = MatchWireVerifier.verify(rules, VerifyConfig(12, bidirPinA = true))
+    unchecked.warnings.exists(_.contains("Short setup delay")) should be (false)
+  }
+
+  it should "treat datapath Shift of inA as a bidirectional readback" in {
+    val rules = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.Drive1), name = "release_bus"),
+      Rule(Key(state = Some(1)), Act(0, sr = SrOp.Shift, fifo = FifoOp.PushRx), name = "ungated_presence_sample")
+    )
+    val r = MatchWireVerifier.verify(rules, VerifyConfig(12, bidirPinA = true))
+    r.warnings.exists(w => w.contains("2-FF self-readback hazard on outA/inA") && w.contains("ungated_presence_sample")) should be (true)
   }
 }

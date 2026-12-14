@@ -18,7 +18,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete MatchWire v1.1 hardware 
 1. **Chisel 7 unit tests (`ChiselSim` + Verilator), Static Verifier & Verilog emission:** run `sbt --batch test "runMain matchwire.EmitVerilog"` inside `chisel/`.
 2. **Verilator lint & dual-simulator Cocotb (`SIM=verilator`, `SIM=icarus`, or `GATES=yes`):** run `make` inside `test/`.
 3. **SymbiYosys formal verification:** run `sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby && sby -f bank_ganging.sby` inside `formal/`.
-4. **Cloud CI:** GitHub Actions automatically runs Chisel unit + 75k-cycle fuzzing + 15-protocol + verifier tests, Verilator `-Wall` static lint, dual-simulator `cocotb` + `cocotbext-{uart,spi,i2c}` suites, and unbounded SymbiYosys formal proofs on every push, with on-demand / tag-triggered LibreLane `ihp-sg13cmos5l` GDS builds, precheck, and gate-level verification.
+4. **Cloud CI:** GitHub Actions automatically runs Chisel unit + 75k-cycle fuzzing + 15-protocol + verifier tests, Verilator `-Wall` static lint, dual-simulator `cocotb` + `cocotbext-{uart,spi,i2c}` suites, and SymbiYosys formal proofs (unbounded `prove` + bounded shadow BMC), with on-demand / tag-triggered LibreLane `ihp-sg13cmos5l` GDS builds, precheck, and gate-level verification.
 
 ## External hardware
 

@@ -127,11 +127,12 @@ object GoldenModel {
       e.wdogCnt   = 0
       e.tsHiLatch = 0
     } else if (wasWdogFault) {
-      e.state   = 0
-      e.outA    = PinOut()
-      e.outB    = PinOut()
-      e.outC    = PinOut()
-      e.wdogCnt = 0
+      e.state     = 0
+      e.outA      = PinOut()
+      e.outB      = PinOut()
+      e.outC      = PinOut()
+      e.wdogCnt   = 0
+      e.tsHiLatch = 0 // matches EngineDatapath elsewhen(wdogFaultReg) branch
     } else if (e.wdogLimit != 0 && e.state != 0 && e.wdogCnt >= e.wdogLimit) {
       e.wdogFault = true
       e.state     = 0

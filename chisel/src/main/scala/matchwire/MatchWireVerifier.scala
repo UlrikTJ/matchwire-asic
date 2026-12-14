@@ -22,8 +22,9 @@ object MatchWireVerifier {
   case class VerifyConfig(
     bankCapacity:        Int = 12,
     requireReturnToIdle: Boolean = true,
-    t0:                  Int = 0,
-    t1:                  Int = 0,
+    // Timer reload values in cycles; None = timing not checked (Some(0) is a real zero-wait config)
+    t0:                  Option[Int] = None,
+    t1:                  Option[Int] = None,
     wdogLimit:           Int = 0,
     pinSafetyChecked:    Boolean = true,
     bidirPinA:           Boolean = false,
@@ -254,9 +255,12 @@ object MatchWireVerifier {
 
     // Watchdog sanity vs timer period
     if (cfg.wdogLimit > 0) {
-      val maxBitTimer = math.max(cfg.t0, cfg.t1)
-      if (cfg.wdogLimit <= maxBitTimer + 1) {
-        warnings += s"Watchdog limit (${cfg.wdogLimit}) <= max(T0,T1)+1 (${maxBitTimer + 1}); single bit wait could trip watchdog!"
+      val timers = Seq(cfg.t0, cfg.t1).flatten
+      if (timers.nonEmpty) {
+        val maxBitTimer = timers.max
+        if (cfg.wdogLimit <= maxBitTimer + 1) {
+          warnings += s"Watchdog limit (${cfg.wdogLimit}) <= max(T0,T1)+1 (${maxBitTimer + 1}); single bit wait could trip watchdog!"
+        }
       }
     }
 
@@ -269,23 +273,27 @@ object MatchWireVerifier {
       ((m >> 11) & 1) != 0 && ((v >> 11) & 1) == 1
     }
 
-    def checkBidirChannel(chName: String, getOutOp: Act => Int, levelBit: Int, riseBit: Int, fallBit: Int): Unit = {
+    // Datapath consumers of the synchronized inA level (not visible in the match key)
+    def readsInADatapath(a: Act): Boolean =
+      a.sr == SrOp.Shift || a.crc == CrcOp.StepInA || a.outA == OutOp.DriveInA || a.outB == OutOp.DriveInA
+
+    def checkBidirChannel(chName: String, getOutOp: Act => Int, levelBit: Int, riseBit: Int, fallBit: Int, datapathReads: Act => Boolean): Unit = {
       for (pr <- parsed if reachable.contains(pr.rule.act.nextState) && getOutOp(pr.rule.act) != OutOp.Hold) {
         val ns = pr.rule.act.nextState
         val timerWaitOpt: Option[Int] = pr.rule.act.timer match {
-          case TimerOp.LoadT0 => Some(cfg.t0 + 1)
-          case TimerOp.LoadT1 => Some(cfg.t1 + 1)
+          case TimerOp.LoadT0 => cfg.t0.map(_ + 1)
+          case TimerOp.LoadT1 => cfg.t1.map(_ + 1)
           case _              => None
         }
         for (nr <- parsed if nr.cubeOpt.exists(_.matchesState(ns))) {
           nr.cubeOpt.foreach { nc =>
-            if (hasChannelCheck(nc.m, levelBit, riseBit, fallBit)) {
+            if (hasChannelCheck(nc.m, levelBit, riseBit, fallBit) || datapathReads(nr.rule.act)) {
               val gated = requiresTimerZero(nc.v, nc.m)
               if (!gated) {
                 warnings += s"Bidirectional 2-FF self-readback hazard on $chName: ${labelRule(pr.origIdx, pr.rule)} modifies $chName and enters state $ns where ${labelRule(nr.origIdx, nr.rule)} reads $chName without waiting on timerZero=1."
               } else {
                 timerWaitOpt.foreach { cycles =>
-                  if (cycles > 1 && cycles < 4) {
+                  if (cycles < 4) {
                     warnings += s"Short setup delay ($cycles cycles < 4) after modifying $chName in ${labelRule(pr.origIdx, pr.rule)} before ${labelRule(nr.origIdx, nr.rule)} reads $chName."
                   }
                 }
@@ -297,10 +305,10 @@ object MatchWireVerifier {
     }
 
     if (cfg.bidirPinA) {
-      checkBidirChannel("outA/inA", _.outA, BitInA, BitInARise, BitInAFall)
+      checkBidirChannel("outA/inA", _.outA, BitInA, BitInARise, BitInAFall, readsInADatapath)
     }
     if (cfg.bidirPinB) {
-      checkBidirChannel("outB/inB", _.outB, BitInB, BitInBRise, BitInBFall)
+      checkBidirChannel("outB/inB", _.outB, BitInB, BitInBRise, BitInBFall, _ => false)
     }
 
     // Open-drain protection check when driving push-pull HIGH/TOGGLE without od_mask
@@ -354,22 +362,22 @@ object ProtocolCatalog {
       "I2C Master TX (2x24 Open-Drain)",
       2,
       Protocols.i2cMasterTxRules(),
-      VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
     ),
     ProtocolEntry("photonic_coincidence", "Photonic Coincidence Strobe", 1, Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
     ProtocolEntry("ws2812b_tx", "WS2812B PWM TX", 1, Protocols.ws2812bTxRules(), VerifyConfig(12)),
     ProtocolEntry("manchester_tx", "IEEE 802.3 Manchester TX", 1, Protocols.manchesterTxRules(), VerifyConfig(12)),
-    ProtocolEntry("onewire_master_tx", "1-Wire Open-Drain Master", 1, Protocols.oneWireMasterTxRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
+    ProtocolEntry("onewire_master_tx", "1-Wire Open-Drain Master", 1, Protocols.oneWireMasterTxRules(), VerifyConfig(12, bidirPinA = true, openDrainA = true, odMaskEnabled = true)),
     ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12)),
     ProtocolEntry("usb_nrzi_stuff_tx", "USB-LS NRZI + Bit-Stuff (2x24)", 2, Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
     ProtocolEntry("photonic_timestamp", "Photonic Coincidence + Timestamp", 1, Protocols.photonicTimestampRules(), VerifyConfig(12)),
-    ProtocolEntry("framed_crc16_tx", "Framed CRC-16 Packet TX (2x24)", 2, Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
+    ProtocolEntry("framed_crc16_tx", "Framed CRC-16 Packet TX (2x24)", 2, Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
     ProtocolEntry(
       "i2c_master_bidir_1x48",
       "I2C Bidir Master W/R+RS (1x48)",
       4,
       Protocols.i2cMasterBidir1x48Rules(),
-      VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
     ),
     ProtocolEntry("i2s_stereo_tx", "I2S Stereo Audio TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12))
   )

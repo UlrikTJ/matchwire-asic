@@ -29,7 +29,7 @@
   - Built dependency-free Python / MicroPython **Host SDK** (`host/matchwire_sdk.py` + `pytest` suite).
 - **Silicon-Driven Architecture Pivot (`49203431773` → `4×12` depth-4):**
   - First `8×4` run (`49203431773`, `4×16` depth-8 FIFOs) closed pre-PnR timing at `124.18 MHz` but synthesized `50,743` stdcells (`71.2%` post-CTS utilization) and saturated `Metal3` (`104.61%`, `35,572` overflow tracks) — the sole horizontal metal layer in `ihp-sg13cmos5l` — timing out at 6 hours in Detailed Routing.
-  - Pivoted to **`4×12 ↔ 2×24 ↔ 1×48`** (`48` total rules, depth-4 FIFOs) with `"PL_TARGET_DENSITY_PCT": 50` in `src/config.json` to trim ~25% of CAM area and clear `Metal3` congestion while keeping all 4 concurrent engines.
+  - Pivoted to **`4×12 ↔ 2×24 ↔ 1×48`** (`48` total rules, depth-4 FIFOs) with `PL_TARGET_DENSITY_PCT: 68`, `MAX_FANOUT_CONSTRAINT: 20`, and `DESIGN_REPAIR_REMOVE_BUFFERS: true` (`61af7c7`) in `src/config.json`: cleared `Metal3` (`56.74%`, `0` overflow, `-48.3%` wirelength) and passed Magic DRC, LVS, Antennas, and Hold in `49279736501`; commit `19c589e` adds timing-driven placement and stronger post-CTS setup resizer margins (`49308955618` running) to close `50 MHz` in `nom_slow`.
 - **Remaining Week 2 Exit Gate:**
   - Verify the fresh `8×4` `4×12` LibreLane run closes Detailed Routing quickly with `0` DRC/LVS/Antenna errors, `>= 50 MHz` post-PnR worst-corner Fmax, `precheck` green, and `gl_test` passing.
 
@@ -38,7 +38,7 @@
 ## Week 3 (Dec 28, 2026 – Jan 3, 2027 — Accelerated) — Deep Formal Equivalence, `cocotbext-i2c`, & `1×48` Protocols
 
 - **Completed Early (While `8×4` `4×12` GDS Routes):**
-  - **4th SymbiYosys Proof (`bank_ganging.sby`):** Extracted shared `BankGanging.connect` helper and formally proved `4×12`, `2×24` (`merge01` / `merge23`), and `1×48` (`mergeAll`) equivalence against a monolithic 48-rule shadow TCAM model, plus unbounded write-lock propagation and frozen-partner isolation (`prove`, `bmc_equiv`, `cover`).
+  - **4th SymbiYosys Suite (`bank_ganging.sby`):** Extracted shared `BankGanging.connect` helper with **unbounded `prove`** (write-lock propagation, `liveKey` broadcast, frozen-partner isolation, and 2-level bank priority muxing), **depth-5 `bmc_equiv`** (equivalence against a monolithic 48-rule shadow TCAM model across `4×12`/`2×24`/`1×48`), and `cover` witnesses.
   - **`1×48` & `1×12` Protocol Additions (15 Verified Protocols):** Added 42-rule `1×48` Bidirectional I²C Master (multi-byte Write → Repeated-START → Read w/ Master ACK/NACK & clock stretching across all 4 banks / 32 states) and 10-rule Left-Justified I²S Stereo Audio TX, both strictly verified by `MatchWireVerifier` and simulated end-to-end.
   - **`cocotbext-i2c` Independent Slave Test:** Added `I2cMemory` EEPROM transaction verification with 20-cycle slave clock stretching (`test_i2c_bidir_with_cocotbext_memory`) across both Verilator and Icarus `cocotb` suites (plus `host/matchwire_sdk.py` 4-bank loader test).
   - **75,000-Cycle Differential Fuzzing:** Scaled `MatchWireUnitSpec` differential fuzzing to `50,000` single-bank cycles (randomized CRC polys, MSB/LSB, watchdog faults, FIFO pressure) + `25,000` 4-bank ganged cluster cycles (`evBus`, FIFOs, timestamps, all 5 merge configurations).

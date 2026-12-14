@@ -143,10 +143,11 @@ def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_0
     polls = 0
     while idx < len(message):
         _, tx_ready = host.read_fifo_flags()
+        # tx_ready only guarantees >= 1 free slot (SyncFifo: ready = count != depth),
+        # so push exactly one byte per ready check to never overflow the 4-deep FIFO.
         if tx_ready & 0x01:
-            chunk = list(message[idx : idx + 4])
-            host.push_tx(0, chunk)
-            idx += len(chunk)
+            host.push_tx(0, [message[idx]])
+            idx += 1
         else:
             polls += 1
             if polls >= max_polls:
@@ -194,7 +195,7 @@ def demo_i2c_bidir_read(
         in_b_sel=1,  # uio_in[1]
         msb_first=True,
     )
-    host.set_run_merge(run_mask=0x01, merge_all=True)
+    host.set_run_merge(run_mask=0x01, merge_01=True, merge_23=True, merge_all=True)  # 0x71 -> 1x48
     host.push_tx(0, [(dev_addr_7bit & 0x7F) << 1, reg_addr & 0xFF])
 
     rx_bytes = []

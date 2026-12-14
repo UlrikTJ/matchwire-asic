@@ -69,6 +69,23 @@ def test_builtin_python_rule_tables():
     assert ((act0 >> 20) & 0x3) == FifoOp.POP_TX
 
 
+def test_read_timestamp_is_tear_free_across_rollover():
+    # Live counter sequence seen by successive status reads: hi=0x00, lo=0xFF (old epoch),
+    # then hi=0x01 after rollover -> must retry and return a consistent 0x01xx value.
+    reads = {
+        StatusIdx.TIMESTAMP_HI: [0x00, 0x01, 0x01],
+        StatusIdx.TIMESTAMP_LO: [0xFF, 0x02],
+    }
+
+    def fake_xfer(data):
+        if data[0] == SpiCmd.READ_STATUS and data[1] in reads:
+            return [0, 0, reads[data[1]].pop(0)]
+        return [0] * len(data)
+
+    ts = MatchWireHost(fake_xfer).read_timestamp()
+    assert ts == 0x0102  # naive lo-then-hi read would have returned torn 0x01FF
+
+
 def test_host_spi_command_serialization():
     frames = []
 
@@ -93,6 +110,10 @@ def test_host_spi_command_serialization():
 
     host.set_run_merge(run_mask=0x05, merge_01=True)
     assert frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x15]
+
+    # merge_all must imply merge_01 + merge_23 (hardware gAll = mergeAll && merge01 && merge23)
+    host.set_run_merge(run_mask=0x01, merge_all=True)
+    assert frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x71]
 
     host.push_tx(1, [0xAA, 0x55])
     assert frames[-1] == [SpiCmd.PUSH_TX, 0x01, 0xAA, 0x55]
@@ -410,13 +431,15 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     assert transport.read_irq() == 0
 
     demo_uart_tx(host, message=b"OK", baud=1_000_000, clock_hz=10_000_000)
-    assert [SpiCmd.PUSH_TX, 0x00, ord("O"), ord("K")] in tt.transactions
+    # One byte per tx_ready poll (never overflow the 4-deep TX FIFO)
+    assert [SpiCmd.PUSH_TX, 0x00, ord("O")] in tt.transactions
+    assert [SpiCmd.PUSH_TX, 0x00, ord("K")] in tt.transactions
 
     tt._rx_queue = [0xDE, 0xAD]
     got = demo_i2c_bidir_read(host, dev_addr_7bit=0x50, reg_addr=0x0A, read_len=2, clock_hz=10_000_000)
     assert got == [0xDE, 0xAD]
     assert [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03] in tt.transactions
-    assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x41] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x71] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, 0xA0, 0x0A] in tt.transactions
     assert len(set(tt.upper_history)) == 1 and tt.upper_history[0] == 0xA8
 

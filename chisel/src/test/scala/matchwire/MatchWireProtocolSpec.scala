@@ -697,10 +697,10 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffConstCfg, 0x7e)  // SOF/EOF flag
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first = 1
 
-      val rules = Protocols.framedCrc16Tx2x32Rules()
+      val rules = Protocols.framedCrc16Tx2x24Rules()
       rules.length should be (19) // Proves rule table genuinely spills into Bank 1!
       spi.loadProgram(0, rules)
-      spi.writeCfg(CfgAddr.RunMerge, 0x11) // merge01 = 1, run_en[0] = 1 (2x32 ganged!)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // merge01 = 1, run_en[0] = 1 (2x24 ganged!)
 
       val rxBytes = ArrayBuffer[Int]()
       var curByte = 0
