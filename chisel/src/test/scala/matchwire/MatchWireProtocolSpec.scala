@@ -1659,17 +1659,20 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.readStatus(StatusIdx.TimestampLo) // now refreshes latch to new page
       spi.readStatus(StatusIdx.TimestampHi) should be >= 0x02
 
-      // Start E0 streaming "HI!" continuously (UART TX, 16 cycles/bit) on uo_out[2]
+      // Start E0 streaming "HI!" continuously (UART TX, 32 cycles/bit = 960-cycle frame) on uo_out[2]
       spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x06) // uo_out[2]=E0.outA, uo_out[3]=E2.outA (MOSI)
       spi.writeCfg(CfgAddr.UoOutSel0 + 2, 0x07, 0x08) // uo_out[4]=E2.outB (SCLK), uo_out[5]=E2.outC (CS_N)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 15, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 31, 0)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
       spi.loadProgram(0, Protocols.uartTxRules())
-      spi.pushTx(0, Seq('H'.toInt, 'I'.toInt, '!'.toInt))
+
+      // Enable E0 first so UART TX line settles to mark-HIGH=1 before recording
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
 
       val uoLog = ArrayBuffer[Int]()
       spi.onCycle = () => { uoLog += dut.io.uo_out.peek().litValue.toInt }
-      spi.writeCfg(CfgAddr.RunMerge, 0x01) // ONLY E0 running
+      spi.pushTx(0, Seq('H'.toInt, 'I'.toInt, '!'.toInt))
 
       // Live hot-swap SPI Master Mode 0 into halted Bank 2 while E0 is actively transmitting!
       val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
@@ -1685,15 +1688,16 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       // Decode UART "HI!" from uo_out[2]
       val rxBytes = ArrayBuffer[Int]()
       val txLine  = uoLog.map(v => (v >> 2) & 1)
+      txLine.head should be (1)
       var idx     = txLine.indexOf(0)
       for (_ <- 0 until 3) {
-        idx should be >= 0
+        idx should be > 0
         var b = 0
         for (bit <- 0 until 8) {
-          b |= (txLine(idx + 16 * (bit + 1) + 8) << bit)
+          b |= (txLine(idx + 32 * (bit + 1) + 16) << bit)
         }
         rxBytes += b
-        val nextOffset = idx + 16 * 10 - 2
+        val nextOffset = idx + 32 * 10 - 2
         idx = txLine.indexWhere(_ == 0, nextOffset)
       }
       rxBytes.toSeq should be (Seq('H'.toInt, 'I'.toInt, '!'.toInt))

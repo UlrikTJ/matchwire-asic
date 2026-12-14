@@ -465,6 +465,131 @@
         "004442070181F01802",
         "080020010081F00803"
       ]
+    },
+    "i2c_target_slave": {
+      "name": "I2C Bidir Target/Slave (2x24 Open-Drain)",
+      "banks_required": 2,
+      "bank_capacity": 24,
+      "rule_count": 24,
+      "reachable_states": 13,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": true,
+      "open_drain_b": false,
+      "rules_hex": [
+        "0102C0030039F00180",
+        "0002C0030039F00181",
+        "0005C0030121F00201",
+        "0004C0050123F01201",
+        "0004C0070123F01221",
+        "0002C0490441F04402",
+        "000000010041F00402",
+        "01AAC0490641F06403",
+        "000000010041F00403",
+        "0000C00B0021F00204",
+        "000040CD2041F20405",
+        "0000C1112041F00405",
+        "0000C00F0081F00806",
+        "0002C0030039F00187",
+        "180000010035F00147",
+        "0005C00F0121F00207",
+        "0044C0130121F01207",
+        "0002C0490041F00409",
+        "0001C0150121F00208",
+        "0000C0170121F01208",
+        "0004C1110041F0040A",
+        "000040D90041F0040B",
+        "002AC00B02A3F02A0C",
+        "1900000100A1F00A0C"
+      ]
+    },
+    "spi_snoop_trigger": {
+      "name": "SPI Bus Snooper + Match Trigger",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 10,
+      "reachable_states": 5,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "000640030021F00200",
+        "000140050041F00401",
+        "0000000100C1F00801",
+        "000040050041F00404",
+        "0000000100C1F00804",
+        "000540090121F00202",
+        "004640070121F01202",
+        "0000000100A1F00802",
+        "080040090401F04003",
+        "000040090001F00003"
+      ]
+    },
+    "fault_injector": {
+      "name": "Event-Triggered Fault Injector",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 4,
+      "reachable_states": 3,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": true,
+      "open_drain_b": false,
+      "rules_hex": [
+        "000044C3C001F40000",
+        "000002C10001F00000",
+        "000082450081F00801",
+        "180002C10081F00802"
+      ]
+    },
+    "manchester_rx": {
+      "name": "IEEE 802.3 Manchester RX",
+      "banks_required": 1,
+      "bank_capacity": 12,
+      "rule_count": 8,
+      "reachable_states": 4,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "000640030005F00040",
+        "000180070081F00801",
+        "000080070081F00802",
+        "000540050105F00043",
+        "000540050109F00083",
+        "004640050105F01043",
+        "004640050109F01083",
+        "18000001008DF00803"
+      ]
+    },
+    "usb_nrzi_unstuff_rx": {
+      "name": "USB-LS NRZI + Bit-Unstuff RX (2x24)",
+      "banks_required": 2,
+      "bank_capacity": 24,
+      "rule_count": 14,
+      "reachable_states": 6,
+      "max_latency_cycles": 3,
+      "verified_strict": true,
+      "open_drain_a": false,
+      "open_drain_b": false,
+      "rules_hex": [
+        "000280030009F00080",
+        "0100C0010003F00020",
+        "000540050081F00801",
+        "008200090501F05002",
+        "000000070001F00002",
+        "000540050081F00803",
+        "010540091181F00804",
+        "014640091181F01804",
+        "008540093181F10804",
+        "00C640093181F11804",
+        "0005400B3181F30804",
+        "0046400B3181F31804",
+        "010040091081F00805",
+        "180000011081F10805"
+      ]
     }
   }
 }

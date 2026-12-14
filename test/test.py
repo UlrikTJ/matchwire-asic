@@ -714,7 +714,7 @@ async def test_i2c_target_with_cocotbext_master(dut):
     dut.i2c_sda_slave_o.value = 1
     dut.i2c_scl_slave_o.value = 1
     dut.i2c_bus_en.value = 1
-    await ClockCycles(dut.clk, 2)
+    await ClockCycles(dut.clk, 5)
 
     i2c_master = I2cMaster(
         sda=dut.i2c_sda_bus,
@@ -732,11 +732,11 @@ async def test_i2c_target_with_cocotbext_master(dut):
     od_guard = cocotb.start_soon(monitor_open_drain())
 
     try:
-        # 1. Wrong 7-bit address 0x33 must NACK
+        # 1. Wrong 7-bit address 0x33 must NACK (cocotbext-i2c send_byte returns SDA=1 on NACK, 0 on ACK)
         await i2c_master.send_start()
-        ack_wrong = await i2c_master.send_byte((0x33 << 1) | 0)
+        nack_wrong = await i2c_master.send_byte((0x33 << 1) | 0)
         await i2c_master.send_stop()
-        assert not ack_wrong, "Expected NACK for non-matching I2C address 0x33"
+        assert nack_wrong, "Expected NACK (True) for non-matching I2C address 0x33"
         assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0
 
         # 2. Matching Write [0xDE, 0xAD], STOP, then Read [0xCA, 0xFE]
@@ -746,7 +746,7 @@ async def test_i2c_target_with_cocotbext_master(dut):
 
         got = await i2c_master.read(0x42, 2)
         await i2c_master.send_stop()
-        assert got == b"\xca\xfe", f"Expected I2C Target TX [0xCA, 0xFE], got {got!r}"
+        assert bytes(got) == b"\xca\xfe", f"Expected I2C Target TX [0xCA, 0xFE], got {got!r}"
 
         b0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
         b1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
