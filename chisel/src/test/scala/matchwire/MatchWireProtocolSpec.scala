@@ -866,4 +866,3 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 }
-}
