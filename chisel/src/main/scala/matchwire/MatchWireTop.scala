@@ -33,14 +33,20 @@ class MatchWireTop extends Module {
 }
 
 object EmitVerilog extends App {
-  val sv = ChiselStage.emitSystemVerilog(
+  val rawSv = ChiselStage.emitSystemVerilog(
     gen = new MatchWireTop,
     firtoolOpts = Array(
       "--disable-all-randomization",
       "--strip-debug-info",
+      "--default-layer-specialization=disable",
       "--lowering-options=disallowLocalVariables,disallowPackedArrays,locationInfoStyle=wrapInAtSquareBracket"
     )
   )
+  val marker = "// ----- 8< ----- FILE"
+  val sv = rawSv.indexOf(marker) match {
+    case idx if idx >= 0 => rawSv.substring(0, idx)
+    case _               => rawSv
+  }
 
   val outPath = Paths.get("..", "src", "MatchWireTop.v")
   Files.writeString(outPath, sv, StandardCharsets.UTF_8)
