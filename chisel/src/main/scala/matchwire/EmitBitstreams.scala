@@ -1,0 +1,70 @@
+package matchwire
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Paths}
+
+/**
+ * Verified Scala -> JSON Bitstream Exporter.
+ *
+ * Verifies every entry in ProtocolCatalog with MatchWireVerifier before emitting
+ * packed 69-bit (9-byte big-endian) Host SPI staging payloads for the Python / RP2040 SDK.
+ */
+object EmitBitstreams extends App {
+  private val DefaultOutPath = "../host/verified_bitstreams.json"
+
+  private def escapeJson(s: String): String = {
+    val sb = new StringBuilder(s.length)
+    s.foreach {
+      case '\\' => sb.append("\\\\")
+      case '"'  => sb.append("\\\"")
+      case '\n' => sb.append("\\n")
+      case '\r' => sb.append("\\r")
+      case '\t' => sb.append("\\t")
+      case c if c < ' ' => sb.append(f"\\u${c.toInt}%04x")
+      case c => sb.append(c)
+    }
+    sb.toString()
+  }
+
+  def renderJson(rulesPerBank: Int = 12): String = {
+    val entriesJson = ProtocolCatalog.all.map { entry =>
+      val report = MatchWireVerifier.verify(entry.rules, entry.verifyCfg)
+      if (!report.isStrictClean) {
+        val issues = (report.errors.map("ERR: " + _) ++ report.warnings.map("WARN: " + _)).mkString("; ")
+        sys.error(s"Refusing to emit unverified protocol '${entry.id}' (${entry.name}): $issues")
+      }
+      val hexRules = entry.rules
+        .map(r => "\"" + r.stagingBytes.map(b => f"$b%02X").mkString + "\"")
+        .mkString(",\n        ")
+      s"""    "${escapeJson(entry.id)}": {
+         |      "name": "${escapeJson(entry.name)}",
+         |      "banks_required": ${entry.banksRequired},
+         |      "bank_capacity": ${entry.verifyCfg.bankCapacity},
+         |      "rule_count": ${entry.rules.length},
+         |      "reachable_states": ${report.reachableStates.size},
+         |      "max_latency_cycles": ${report.maxLatencyCycles},
+         |      "verified_strict": ${report.isStrictClean},
+         |      "open_drain_a": ${entry.verifyCfg.openDrainA},
+         |      "open_drain_b": ${entry.verifyCfg.openDrainB},
+         |      "rules_hex": [
+         |        $hexRules
+         |      ]
+         |    }""".stripMargin
+    }.mkString(",\n")
+
+    s"""{
+       |  "schema_version": 1,
+       |  "architecture": "MatchWire v1.1 (4x12 <-> 2x24 <-> 1x48)",
+       |  "rules_per_bank": $rulesPerBank,
+       |  "protocols": {
+       |$entriesJson
+       |  }
+       |}
+       |""".stripMargin
+  }
+
+  val outPath = Paths.get(args.headOption.getOrElse(DefaultOutPath))
+  Option(outPath.getParent).foreach(p => Files.createDirectories(p))
+  Files.writeString(outPath, renderJson(), StandardCharsets.UTF_8)
+  println(s"Emitted ${ProtocolCatalog.all.size} strict-verified protocol bitstreams to $outPath")
+}

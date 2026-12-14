@@ -333,33 +333,55 @@ object MatchWireVerifier {
   }
 }
 
-object VerifyAllProtocols extends App {
-  import MatchWireVerifier._
+case class ProtocolEntry(
+  id:            String,
+  name:          String,
+  banksRequired: Int,
+  rules:         Seq[MatchWireDsl.Rule],
+  verifyCfg:     MatchWireVerifier.VerifyConfig
+)
 
-  private val protocols = Seq(
-    ("UART TX (8N1)", Protocols.uartTxRules(), VerifyConfig(12)),
-    ("UART RX (8N1 + Glitch Filter)", Protocols.uartRxRules(), VerifyConfig(12)),
-    ("SPI Master Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
-    ("SPI Master Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
-    ("I2C Master TX (2x24 Open-Drain)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-    ("Photonic Coincidence Strobe", Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
-    ("WS2812B PWM TX", Protocols.ws2812bTxRules(), VerifyConfig(12)),
-    ("IEEE 802.3 Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(12)),
-    ("1-Wire Open-Drain Master", Protocols.oneWireMasterTxRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
-    ("PS/2 Async External-Clock RX", Protocols.ps2RxRules(), VerifyConfig(12)),
-    ("USB-LS NRZI + Bit-Stuff (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
-    ("Photonic Coincidence + Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
-    ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
-    ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-    ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12))
+object ProtocolCatalog {
+  import MatchWireVerifier.VerifyConfig
+
+  val all: Seq[ProtocolEntry] = Seq(
+    ProtocolEntry("uart_tx", "UART TX (8N1)", 1, Protocols.uartTxRules(), VerifyConfig(12)),
+    ProtocolEntry("uart_rx", "UART RX (8N1 + Glitch Filter)", 1, Protocols.uartRxRules(), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode0", "SPI Master Mode 0", 1, Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode3", "SPI Master Mode 3", 1, Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
+    ProtocolEntry(
+      "i2c_master_tx",
+      "I2C Master TX (2x24 Open-Drain)",
+      2,
+      Protocols.i2cMasterTxRules(),
+      VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+    ),
+    ProtocolEntry("photonic_coincidence", "Photonic Coincidence Strobe", 1, Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
+    ProtocolEntry("ws2812b_tx", "WS2812B PWM TX", 1, Protocols.ws2812bTxRules(), VerifyConfig(12)),
+    ProtocolEntry("manchester_tx", "IEEE 802.3 Manchester TX", 1, Protocols.manchesterTxRules(), VerifyConfig(12)),
+    ProtocolEntry("onewire_master_tx", "1-Wire Open-Drain Master", 1, Protocols.oneWireMasterTxRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
+    ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12)),
+    ProtocolEntry("usb_nrzi_stuff_tx", "USB-LS NRZI + Bit-Stuff (2x24)", 2, Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
+    ProtocolEntry("photonic_timestamp", "Photonic Coincidence + Timestamp", 1, Protocols.photonicTimestampRules(), VerifyConfig(12)),
+    ProtocolEntry("framed_crc16_tx", "Framed CRC-16 Packet TX (2x24)", 2, Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
+    ProtocolEntry(
+      "i2c_master_bidir_1x48",
+      "I2C Bidir Master W/R+RS (1x48)",
+      4,
+      Protocols.i2cMasterBidir1x48Rules(),
+      VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+    ),
+    ProtocolEntry("i2s_stereo_tx", "I2S Stereo Audio TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12))
   )
+}
 
+object VerifyAllProtocols extends App {
   var anyFailure = false
   println("=== MatchWire Static Rule Verification Certificate ===")
-  for ((name, rules, cfg) <- protocols) {
-    val report = MatchWireVerifier.verify(rules, cfg)
+  for (entry <- ProtocolCatalog.all) {
+    val report = MatchWireVerifier.verify(entry.rules, entry.verifyCfg)
     val status = if (report.isStrictClean) "PASS (STRICT)" else if (report.isClean) "WARN" else "FAIL"
-    println(f"[$status%-13s] $name%-38s | rules=${rules.length}%2d/${cfg.bankCapacity}%2d | states=${report.reachableStates.size}%2d | latency=${report.maxLatencyCycles} cyc")
+    println(f"[$status%-13s] ${entry.name}%-38s | rules=${entry.rules.length}%2d/${entry.verifyCfg.bankCapacity}%2d | states=${report.reachableStates.size}%2d | latency=${report.maxLatencyCycles} cyc")
     report.warnings.foreach(w => println(s"  [WARN] $w"))
     report.errors.foreach { e =>
       anyFailure = true

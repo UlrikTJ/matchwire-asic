@@ -40,9 +40,9 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
-      - name: Run Chisel tests (ChiselSim + Verilator), Verifier CLI, and emit Verilog
+      - name: Run Chisel tests (ChiselSim + Verilator), Verifier CLI, emit bitstreams & Verilog
         working-directory: chisel
-        run: sbt --batch test "runMain matchwire.VerifyAllProtocols" "runMain matchwire.EmitVerilog"
+        run: sbt --batch test "runMain matchwire.VerifyAllProtocols" "runMain matchwire.EmitBitstreams" "runMain matchwire.EmitVerilog"
 
       - name: Verilator static lint
         run: |
@@ -90,12 +90,12 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
-      - name: Generate Verilog from Chisel
+      - name: Generate Verilog and verified bitstreams from Chisel
         working-directory: chisel
-        run: sbt --batch "runMain matchwire.EmitVerilog"
+        run: sbt --batch "runMain matchwire.EmitVerilog" "runMain matchwire.EmitBitstreams"
 
-      - name: Run Host Python SDK unit tests
-        run: python -m pytest host/test_sdk.py
+      - name: Run Host Python SDK & bring-up unit tests
+        run: python -m pytest -v host/test_sdk.py
 
       - name: Run cocotb tests (Icarus Verilog)
         run: |
@@ -118,5 +118,6 @@ jobs:
           name: test-results
           path: |
             test/tb.fst
+            host/verified_bitstreams.json
             test/results.xml
             test/output/*

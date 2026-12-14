@@ -3,9 +3,12 @@
 """
 MatchWire v1.1 Python / MicroPython Host SDK.
 
-Provides dependency-free bit-exact rule packing, SPI host command helpers,
-and reference protocol rule tables matching MatchWireSpec / MatchWireDsl.
+Provides dependency-free bit-exact rule packing, verified JSON bitstream
+loading, SPI host command helpers, and reference protocol rule tables matching
+MatchWireSpec / MatchWireDsl.
 """
+
+import json
 
 
 class SpiCmd:
@@ -226,6 +229,36 @@ def pack_rule(key_val=0, key_mask=0, valid=True, **action_kwargs):
     return [(packed >> (b * 8)) & 0xFF for b in range(8, -1, -1)]
 
 
+def decode_rule_hex(hex_str):
+    """Decode an 18-hex-char rule string into 9 big-endian Host SPI staging bytes."""
+    if not isinstance(hex_str, str) or len(hex_str) != 18:
+        raise ValueError("Rule hex string must be exactly 18 characters (9 bytes)")
+    return [int(hex_str[i : i + 2], 16) for i in range(0, 18, 2)]
+
+
+def load_bitstream_bundle(path="host/verified_bitstreams.json"):
+    """Load and validate a verified bitstream bundle emitted by EmitBitstreams."""
+    with open(path, "r") as fh:
+        bundle = json.load(fh)
+    if bundle.get("schema_version") != 1 or "protocols" not in bundle:
+        raise ValueError("Unsupported or malformed MatchWire bitstream bundle")
+    return bundle
+
+
+def extract_protocol_rules(bundle, protocol_id, allow_unverified=False):
+    """Return (rules_bytes_list, metadata_dict) for a protocol in a loaded bundle."""
+    protocols = bundle.get("protocols", {})
+    if protocol_id not in protocols:
+        raise KeyError(f"Protocol '{protocol_id}' not found in bitstream bundle")
+    meta = protocols[protocol_id]
+    if not allow_unverified and not meta.get("verified_strict", False):
+        raise ValueError(f"Refusing to load unverified protocol '{protocol_id}'")
+    rules = [decode_rule_hex(h) for h in meta["rules_hex"]]
+    if len(rules) != meta.get("rule_count"):
+        raise ValueError(f"Rule count mismatch for '{protocol_id}'")
+    return rules, meta
+
+
 def uart_tx_rules():
     """7-rule 8N1 UART TX table matching Protocols.uartTxRules()."""
     IDLE, START, DATA, STOP = 0, 1, 2, 3
@@ -361,6 +394,79 @@ class MatchWireHost:
             target_bank = (bank & 0x3) + (i // rules_per_bank)
             slot = i % rules_per_bank
             self.commit_rule(((target_bank & 0x3) << 4) | slot, blank)
+
+    def load_verified_protocol(self, bank, bundle, protocol_id, rules_per_bank=12):
+        """Load a strict-verified protocol bitstream with bank-ganging alignment checks."""
+        rules, meta = extract_protocol_rules(bundle, protocol_id)
+        banks_req = meta["banks_required"]
+        if banks_req == 1 and bank not in (0, 1, 2, 3):
+            raise ValueError("1-bank protocol requires starting bank in {0, 1, 2, 3}")
+        if banks_req == 2 and bank not in (0, 2):
+            raise ValueError("2-bank ganged protocol requires starting bank 0 or 2")
+        if banks_req == 4 and bank != 0:
+            raise ValueError("4-bank ganged protocol requires starting bank 0")
+        self.load_program(bank, rules, rules_per_bank=rules_per_bank)
+        return meta
+
+    def configure_engine(
+        self,
+        engine_idx,
+        t0=0,
+        t1=0,
+        n_cfg=7,
+        aux_cfg=0,
+        const_cfg=0,
+        in_a_sel=13,
+        in_b_sel=13,
+        ev_in0=0,
+        ev_in1=0,
+        ts_capture=False,
+        msb_first=False,
+        wdog_limit=0,
+    ):
+        """Burst-write all 10 configuration bytes for an engine (OFF_T0_LO..OFF_WDOG_HI)."""
+        payload = [
+            t0 & 0xFF,
+            (t0 >> 8) & 0xFF,
+            t1 & 0xFF,
+            (t1 >> 8) & 0xFF,
+            (n_cfg & 0x0F) | ((aux_cfg & 0x0F) << 4),
+            const_cfg & 0xFF,
+            (in_a_sel & 0x0F) | ((in_b_sel & 0x0F) << 4),
+            (ev_in0 & 0x07)
+            | ((ev_in1 & 0x07) << 3)
+            | ((1 if ts_capture else 0) << 6)
+            | ((1 if msb_first else 0) << 7),
+            wdog_limit & 0xFF,
+            (wdog_limit >> 8) & 0xFF,
+        ]
+        self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_T0_LO), *payload)
+
+    def route_uio_out(self, pin_idx, src_sel):
+        if not (0 <= pin_idx < 8):
+            raise ValueError("uio pin_idx must be 0..7")
+        self.write_cfg(CfgAddr.UIO_OUT_SEL0 + pin_idx, src_sel & 0x0F)
+
+    def route_uo_out(self, pin_idx, src_sel):
+        if not (0 <= pin_idx < 6):
+            raise ValueError("uo_out pin_idx must be 0..5 (physical uo_out[2..7])")
+        self.write_cfg(CfgAddr.UO_OUT_SEL0 + pin_idx, src_sel & 0x0F)
+
+    def set_open_drain_mask(self, mask):
+        self.write_cfg(CfgAddr.OD_MASK, mask & 0xFF)
+
+    def clear_sticky(self):
+        self.write_cfg(CfgAddr.CLEAR_STICKY, 1)
+
+    def read_fifo_flags(self):
+        val = self.read_status(StatusIdx.FIFO_FLAGS)
+        return (val >> 4) & 0x0F, val & 0x0F
+
+    def read_sticky_err(self):
+        return self.read_status(StatusIdx.STICKY_ERR)
+
+    def read_run_wdog(self):
+        return self.read_status(StatusIdx.RUN_WDOG)
 
     def push_tx(self, engine_idx, payload):
         self._xfer([SpiCmd.PUSH_TX, engine_idx & 0x03] + [b & 0xFF for b in payload])

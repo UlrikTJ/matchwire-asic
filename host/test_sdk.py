@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import os
+import pytest
+
 from host.matchwire_sdk import (
     CfgAddr,
     CntOp,
@@ -12,11 +16,21 @@ from host.matchwire_sdk import (
     StatusIdx,
     TimerOp,
     WHOAMI_MAGIC,
+    decode_rule_hex,
+    extract_protocol_rules,
     i2c_master_bidir_1x48_rules,
+    load_bitstream_bundle,
     pack_key,
     pack_rule,
     spi_mode0_rules,
     uart_tx_rules,
+)
+from host.tt_rp2040_bringup import (
+    DemoBoardSpiTransport,
+    bringup_check,
+    demo_i2c_bidir_read,
+    demo_photonic_coincidence,
+    demo_uart_tx,
 )
 
 
@@ -124,3 +138,301 @@ def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
         + list(range(48, 60))
     )
     assert committed_indices == expected
+
+
+def test_bitstream_loader_and_alignment_checks(tmp_path):
+    r0 = pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.DRIVE_0)
+    r1 = pack_rule(*pack_key(state=1, timer_zero=1), next_state=0, out_a=OutOp.DRIVE_1)
+    sample_bundle = {
+        "schema_version": 1,
+        "rules_per_bank": 12,
+        "protocols": {
+            "tiny_1x12": {
+                "name": "Tiny 1x12",
+                "banks_required": 1,
+                "bank_capacity": 12,
+                "rule_count": 2,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in r) for r in (r0, r1)],
+            },
+            "gang_2x24": {
+                "name": "Gang 2x24",
+                "banks_required": 2,
+                "bank_capacity": 24,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in r0)],
+            },
+            "gang_1x48": {
+                "name": "Gang 1x48",
+                "banks_required": 4,
+                "bank_capacity": 48,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in r0)],
+            },
+            "unverified_proto": {
+                "name": "Bad Proto",
+                "banks_required": 1,
+                "bank_capacity": 12,
+                "rule_count": 1,
+                "verified_strict": False,
+                "rules_hex": ["".join(f"{b:02X}" for b in r0)],
+            },
+        },
+    }
+    bundle_path = tmp_path / "bitstreams.json"
+    bundle_path.write_text(json.dumps(sample_bundle))
+    loaded = load_bitstream_bundle(str(bundle_path))
+
+    assert decode_rule_hex(sample_bundle["protocols"]["tiny_1x12"]["rules_hex"][0]) == r0
+    with pytest.raises(ValueError):
+        decode_rule_hex("ABCD")
+    with pytest.raises(ValueError):
+        extract_protocol_rules(loaded, "unverified_proto")
+
+    rules, _ = extract_protocol_rules(loaded, "unverified_proto", allow_unverified=True)
+    assert rules == [r0]
+
+    frames = []
+    host = MatchWireHost(lambda data: frames.append(list(data)) or [0] * len(data))
+
+    with pytest.raises(ValueError):
+        host.load_verified_protocol(1, loaded, "gang_2x24")
+    with pytest.raises(ValueError):
+        host.load_verified_protocol(2, loaded, "gang_1x48")
+
+    host.load_verified_protocol(3, loaded, "tiny_1x12")
+    committed = [f[1] for f in frames if f[0] == SpiCmd.COMMIT_RULE]
+    assert committed == list(range(48, 60))
+
+    frames.clear()
+    host.configure_engine(
+        2,
+        t0=0x1234,
+        t1=0x5678,
+        n_cfg=7,
+        aux_cfg=3,
+        const_cfg=0xA1,
+        in_a_sel=0,
+        in_b_sel=9,
+        ev_in0=2,
+        ev_in1=5,
+        ts_capture=True,
+        msb_first=True,
+        wdog_limit=0x0400,
+    )
+    host.route_uio_out(0, 1)
+    host.route_uo_out(0, 2)
+    host.set_open_drain_mask(0x03)
+    host.clear_sticky()
+
+    assert frames[0] == [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(2, CfgAddr.OFF_T0_LO),
+        0x34, 0x12, 0x78, 0x56,
+        0x37, 0xA1, 0x90, 0xEA, 0x00, 0x04,
+    ]
+    assert frames[1] == [SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 1]
+    assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 2]
+    assert frames[3] == [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03]
+    assert frames[4] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_STICKY, 1]
+
+
+def test_ci_emitted_verified_bitstreams_bit_exact():
+    bundle_path = os.path.join(os.path.dirname(__file__), "verified_bitstreams.json")
+    if not os.path.exists(bundle_path):
+        if os.environ.get("CI"):
+            pytest.fail(f"Expected {bundle_path} to be emitted in CI before pytest")
+        pytest.skip("host/verified_bitstreams.json not emitted locally (emitted by sbt in CI)")
+
+    bundle = load_bitstream_bundle(bundle_path)
+    assert bundle["rules_per_bank"] == 12
+
+    expected_counts = {
+        "uart_tx": 7,
+        "uart_rx": 9,
+        "spi_master_mode0": 6,
+        "spi_master_mode3": 6,
+        "i2c_master_tx": 13,
+        "photonic_coincidence": 4,
+        "ws2812b_tx": 8,
+        "manchester_tx": 9,
+        "onewire_master_tx": 9,
+        "ps2_rx": 6,
+        "usb_nrzi_stuff_tx": 15,
+        "photonic_timestamp": 7,
+        "framed_crc16_tx": 19,
+        "i2c_master_bidir_1x48": 42,
+        "i2s_stereo_tx": 10,
+    }
+    assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
+
+    for pid, expected_len in expected_counts.items():
+        rules, meta = extract_protocol_rules(bundle, pid)
+        assert meta["verified_strict"] is True
+        assert meta["rule_count"] == expected_len
+        assert len(rules) == expected_len
+
+    # Cross-language bit-exact check across 55 rules shared with Python SDK
+    assert extract_protocol_rules(bundle, "uart_tx")[0] == uart_tx_rules()
+    assert extract_protocol_rules(bundle, "spi_master_mode0")[0] == spi_mode0_rules()
+    assert extract_protocol_rules(bundle, "i2c_master_bidir_1x48")[0] == i2c_master_bidir_1x48_rules()
+
+
+def test_rp2040_demoboard_spi_transport_and_bringup():
+    class _PinVal:
+        def __init__(self, initial=0, on_write=None):
+            self._v = initial
+            self._on_write = on_write
+
+        @property
+        def value(self):
+            return self._v
+
+        @value.setter
+        def value(self, val):
+            self._v = val & 0xFF
+            if self._on_write is not None:
+                self._on_write(self._v)
+
+        def __int__(self):
+            return self._v
+
+    class _MockProject:
+        def __init__(self):
+            self.enabled = False
+
+        def enable(self):
+            self.enabled = True
+
+    class _MockShuttle:
+        def __init__(self):
+            self.tt_um_matchwire = _MockProject()
+
+    class _MockDemoBoard:
+        def __init__(self):
+            self.shuttle = _MockShuttle()
+            self.clock_hz = 0
+            self.resets = []
+            self.upper_history = []
+            self.transactions = []
+
+            self._prev_sclk = 0
+            self._prev_cs_n = 1
+            self._tx_bits = []
+            self._rx_queue = []
+            self._resp_bytes = []
+            self._bit_pos = 0
+            self._cur_miso = 0
+
+            self.uo_out = _PinVal(0)
+            self.ui_in = _PinVal(0xA8 | 0x02, on_write=self._on_ui_in)
+
+        def clock_project_PWM(self, hz):
+            self.clock_hz = hz
+
+        def reset_project(self, asserted):
+            self.resets.append(asserted)
+
+        def _on_ui_in(self, val):
+            self.upper_history.append(val & 0xF8)
+            sclk = val & 1
+            cs_n = (val >> 1) & 1
+            mosi = (val >> 2) & 1
+
+            if cs_n == 1:
+                if self._prev_cs_n == 0 and self._tx_bits:
+                    frame = []
+                    for i in range(0, len(self._tx_bits), 8):
+                        b = 0
+                        for bit in self._tx_bits[i : i + 8]:
+                            b = (b << 1) | bit
+                        frame.append(b)
+                    self.transactions.append(frame)
+                self._tx_bits = []
+                self._bit_pos = 0
+                self._cur_miso = 0
+                self.uo_out.value = 0
+            else:
+                if self._prev_cs_n == 1:
+                    self._tx_bits = []
+                    self._bit_pos = 0
+                    self._resp_bytes = []
+                if sclk == 1 and self._prev_sclk == 0:
+                    self._tx_bits.append(mosi)
+                    if len(self._tx_bits) == 16:
+                        cmd = 0
+                        addr = 0
+                        for bit in self._tx_bits[0:8]:
+                            cmd = (cmd << 1) | bit
+                        for bit in self._tx_bits[8:16]:
+                            addr = (addr << 1) | bit
+                        if cmd == SpiCmd.READ_STATUS:
+                            if addr == StatusIdx.WHOAMI:
+                                resp = WHOAMI_MAGIC
+                            elif addr == StatusIdx.STICKY_ERR:
+                                resp = 0x00
+                            elif addr == StatusIdx.RUN_WDOG:
+                                resp = 0x00
+                            elif addr == StatusIdx.TIMESTAMP_LO:
+                                resp = 0x10 + len(self.transactions)
+                            elif addr == StatusIdx.TIMESTAMP_HI:
+                                resp = 0x00
+                            elif addr == StatusIdx.FIFO_FLAGS:
+                                resp = 0x11  # rx_valid[0]=1, tx_ready[0]=1
+                            else:
+                                resp = 0x00
+                            self._resp_bytes = [0, 0, resp]
+                        elif cmd == SpiCmd.POP_RX:
+                            resp = self._rx_queue.pop(0) if self._rx_queue else 0x5A
+                            self._resp_bytes = [0, 0, resp]
+                        else:
+                            self._resp_bytes = [0, 0, 0]
+                if sclk == 0 and self._prev_sclk == 1:
+                    self._bit_pos += 1
+                byte_i = self._bit_pos // 8
+                bit_i = 7 - (self._bit_pos % 8)
+                if byte_i < len(self._resp_bytes):
+                    self._cur_miso = (self._resp_bytes[byte_i] >> bit_i) & 1
+                else:
+                    self._cur_miso = 0
+                self.uo_out.value = self._cur_miso
+
+            self._prev_sclk = sclk
+            self._prev_cs_n = cs_n
+
+    tt = _MockDemoBoard()
+    host, transport = bringup_check(tt, clock_hz=10_000_000)
+    assert tt.shuttle.tt_um_matchwire.enabled is True
+    assert tt.clock_hz == 10_000_000
+    assert tt.resets == [True, False]
+    assert transport.read_irq() == 0
+
+    demo_uart_tx(host, message=b"OK", baud=1_000_000, clock_hz=10_000_000)
+    assert [SpiCmd.PUSH_TX, 0x00, ord("O"), ord("K")] in tt.transactions
+
+    tt._rx_queue = [0xDE, 0xAD]
+    got = demo_i2c_bidir_read(host, dev_addr_7bit=0x50, reg_addr=0x0A, read_len=2, clock_hz=10_000_000)
+    assert got == [0xDE, 0xAD]
+    assert [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x41] in tt.transactions
+    assert [SpiCmd.PUSH_TX, 0x00, 0xA0, 0x0A] in tt.transactions
+    assert len(set(tt.upper_history)) == 1 and tt.upper_history[0] == 0xA8
+
+    # Also test DemoBoardSpiTransport on photonic_coincidence with minimal bundle
+    bundle = {
+        "schema_version": 1,
+        "protocols": {
+            "photonic_coincidence": {
+                "name": "Photonic Coincidence Strobe",
+                "banks_required": 1,
+                "bank_capacity": 12,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
+            }
+        },
+    }
+    demo_photonic_coincidence(host, bundle)
+    assert [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 0x00] in tt.transactions

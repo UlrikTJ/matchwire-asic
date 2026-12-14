@@ -42,16 +42,16 @@
   - **`1×48` & `1×12` Protocol Additions (15 Verified Protocols):** Added 42-rule `1×48` Bidirectional I²C Master (multi-byte Write → Repeated-START → Read w/ Master ACK/NACK & clock stretching across all 4 banks / 32 states) and 10-rule Left-Justified I²S Stereo Audio TX, both strictly verified by `MatchWireVerifier` and simulated end-to-end.
   - **`cocotbext-i2c` Independent Slave Test:** Added `I2cMemory` EEPROM transaction verification with 20-cycle slave clock stretching (`test_i2c_bidir_with_cocotbext_memory`) across both Verilator and Icarus `cocotb` suites (plus `host/matchwire_sdk.py` 4-bank loader test).
   - **75,000-Cycle Differential Fuzzing:** Scaled `MatchWireUnitSpec` differential fuzzing to `50,000` single-bank cycles (randomized CRC polys, MSB/LSB, watchdog faults, FIFO pressure) + `25,000` 4-bank ganged cluster cycles (`evBus`, FIFOs, timestamps, all 5 merge configurations).
-- **Remaining Week 3 Target:**
-  - **MicroPython / RP2040 Tiny Tapeout Bring-Up Script:** Wrap `host/matchwire_sdk.py` with TT demo board RP2040 `machine.SPI` adapter for Day-1 lab bring-up when chips return.
+  - **Verified Scala → JSON Bitstream Exporter (`EmitBitstreams`):** Refactored a single `ProtocolCatalog` backing both `VerifyAllProtocols` and `EmitBitstreams`, enforcing strict-clean `MatchWireVerifier` certificates before emitting canonical 69-bit SPI staging bitstreams (`host/verified_bitstreams.json`) cross-checked bit-for-bit against `host/matchwire_sdk.py`.
+  - **MicroPython / RP2040 Tiny Tapeout Bring-Up Script:** Added `host/tt_rp2040_bringup.py` with `DemoBoardSpiTransport` (bit-banged Mode 0 on `ui_in[2:0]`/`uo_out[0]` preserving `ui_in[7:3]`), `MachineSpiTransport`, `bringup_check`, and `uart_tx` / `photonic_coincidence` / `i2c_master_bidir_1x48` demo helpers.
 
 ---
 
-## Week 4 (Jan 4–10, 2027) — Full GLS Coverage, Host Bitstream Export & Pre-Freeze Calibration
+## Week 4 (Jan 4–10, 2027) — Full GLS Coverage, Signoff Tuning & Pre-Freeze Calibration
 
 - **Targets:**
-  - **Verified Scala → SDK Bitstream Exporter:** Export verified `MatchWireDsl` rule tables directly to JSON/Python payloads so host scripts and verified Scala rules remain single-source-of-truth.
   - **Expanded `GATES=yes` GLS Regression:** Run multi-protocol Gate-Level Simulation (including the `cocotbext-i2c`, `cocotbext-spi`, `cocotbext-uart`, and `1×48` ganging suites) on the routed `8×4` netlist.
+  - **Competition Report (`docs/REPORT.md`):** Draft full Jane Street write-up integrating final `8×4` LibreLane metrics, GDS renders, formal proofs, and protocol benchmarks.
   - **Physical Signoff Check:** Run a clean `tapeout-rc1` tagged GDS build (`gds.yaml`) after any timing/RTL refinements and verify 0 DRC/LVS/Antenna/Timing violations.
 
 ---
