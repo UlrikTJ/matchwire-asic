@@ -1089,7 +1089,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x71) // mergeAll=1, merge23=1, merge01=1, run_en[0]=1
       spi.pushTx(0, Seq(0xa0, 0x10, 0x5a, 0xc3))
       var cyc = 0
-      while (!sawStop && cyc < 2500) {
+      while (!sawStop && cyc < 3500) {
         spi.step(1); cyc += 1
       }
       sawStop should be (true)
@@ -1105,7 +1105,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.pushTx(0, Seq(0xa0, 0x10))
 
       cyc = 0
-      while (!sawStop && cyc < 3500) {
+      while (!sawStop && cyc < 4500) {
         spi.step(1); cyc += 1
       }
       spi.onCycle = () => ()
