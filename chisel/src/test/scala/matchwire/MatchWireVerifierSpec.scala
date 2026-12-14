@@ -153,10 +153,10 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     rI2cRace.isStrictClean should be (false)
     rI2cRace.warnings.exists(_.contains("2-FF self-readback hazard on outB/inB")) should be (true)
 
-    // 3. Mutate I2C 1x48 by disabling odMaskEnabled -> open-drain guard warning
+    // 3. Disable odMaskEnabled on open-drain Drive1 protocol -> open-drain guard warning
     val rI2cOd = MatchWireVerifier.verify(
-      i2c,
-      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = false)
+      Protocols.i2cMasterTxRules(),
+      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = false)
     )
     rI2cOd.warnings.exists(_.contains("Open-drain hazard")) should be (true)
 

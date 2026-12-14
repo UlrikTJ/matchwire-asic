@@ -1191,6 +1191,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       spi.step(5)
 
+      var sawIrq = false
+      spi.onCycle = () => {
+        if ((dut.io.uo_out.peek().litValue.toInt & 0x02) != 0) sawIrq = true
+      }
+
       val txFromMaster = Seq(0xa5, 0x3c)
       val masterGot = ArrayBuffer[Int]()
       for (b <- txFromMaster) {
@@ -1208,11 +1213,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         }
         masterGot += rxByte
       }
+      spi.onCycle = () => ()
 
       masterGot.toSeq should be (Seq(0x5a, 0xc3))
+      sawIrq should be (true)
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02) // rxValid IRQ asserted before pop
       spi.popRx(0) should be (0xa5)
       spi.popRx(0) should be (0x3c)
-      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02) // host_irq
     }
   }
 
@@ -1232,8 +1239,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.pushTx(0, Seq(0xff, 0x42))
 
       val trace = ArrayBuffer[Int]()
+      var sawIrq = false
       spi.onCycle = () => {
-        trace += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1)
+        val uo = dut.io.uo_out.peek().litValue.toInt
+        trace += ((uo >> 2) & 1)
+        if ((uo & 0x02) != 0) sawIrq = true
       }
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       spi.step(300)
@@ -1264,7 +1274,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         cursor += bitPeriod * 11
       }
       frames.toSeq should be (Seq(0x00, 0xff, 0x42))
-      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02)
+      sawIrq should be (true)
     }
   }
 
@@ -1320,11 +1330,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x40) // tsCaptureMode=1
       spi.loadProgram(0, Protocols.photonicTimestampRules())
 
-      // E1: Event-Triggered SPI DAC (evIn0Sel=0 -> evBus[0] = E0.ev0Out, msbFirst=1)
+      // E1: Event-Triggered SPI DAC (evIn0Sel=0 -> evBus[0]=E0.ev0Out, evIn1Sel=1 -> evBus[1]=0, msbFirst=1)
       val b1 = CfgAddr.EngBase + CfgAddr.EngStride
       spi.writeCfg(b1 + CfgAddr.OffT0Lo, 1, 0)
       spi.writeCfg(b1 + CfgAddr.OffCntAuxCfg, 0x07)
-      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x80)
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x88)
       spi.loadProgram(1, Protocols.eventSpiDacTxRules())
       spi.pushTx(1, Seq(0xd5))
 

@@ -137,14 +137,14 @@ async def commit_rule(spi, rule_idx, rule_bytes):
     await spi_xfer(spi, [CMD_COMMIT_RULE, rule_idx])
 
 
-async def load_program(spi, rules, rules_per_bank=12):
+async def load_program(spi, rules, rules_per_bank=12, bank=0):
     for i, r in enumerate(rules):
-        rule_idx = ((i // rules_per_bank) << 4) | (i % rules_per_bank)
+        rule_idx = ((bank + (i // rules_per_bank)) << 4) | (i % rules_per_bank)
         await commit_rule(spi, rule_idx, r)
     blank = pack_rule(valid=False)
     num_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
     for i in range(len(rules), num_banks * rules_per_bank):
-        rule_idx = ((i // rules_per_bank) << 4) | (i % rules_per_bank)
+        rule_idx = ((bank + (i // rules_per_bank)) << 4) | (i % rules_per_bank)
         await commit_rule(spi, rule_idx, blank)
 
 
@@ -589,11 +589,11 @@ async def test_photonic_router_and_spi_slave(dut):
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0xA9)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x40)
 
-    # E1: Event-triggered SPI DAC (evIn0Sel=0 -> evBus[0], msbFirst=1)
+    # E1: Event-triggered SPI DAC (evIn0Sel=0 -> evBus[0], evIn1Sel=1 -> evBus[1]=0, msbFirst=1)
     b1 = 0x50
     await write_cfg(spi, b1 + 0x00, 1, 0)
     await write_cfg(spi, b1 + 0x04, 0x07)
-    await write_cfg(spi, b1 + 0x07, 0x80)
+    await write_cfg(spi, b1 + 0x07, 0x88)
     await spi_xfer(spi, [CMD_PUSH_TX, 0x01, 0xD5])
 
     # E2: Concurrent UART TX
