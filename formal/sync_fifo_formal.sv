@@ -38,10 +38,12 @@ module sync_fifo_formal (
   always @(*) begin
     if (!f_past_valid) assume (reset);
 
-    // Structural invariants (proved unboundedly via k-induction)
-    assert (io_count <= 3'd4);
-    assert (io_valid == (io_count != 3'd0));
-    assert (io_ready == (io_count != 3'd4));
+    // Structural invariants (proved unboundedly via k-induction once initial sync reset has taken effect)
+    if (f_past_valid) begin
+      assert (io_count <= 3'd4);
+      assert (io_valid == (io_count != 3'd0));
+      assert (io_ready == (io_count != 3'd4));
+    end
   end
 
   // Reset invariant
