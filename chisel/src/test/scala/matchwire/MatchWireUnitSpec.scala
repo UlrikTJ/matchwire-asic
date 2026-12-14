@@ -231,6 +231,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       def loadRandomProgram(): Unit = {
         dut.io.runEn.poke(false.B)
+        dut.io.hostTxPush.poke(false.B)
+        dut.io.hostRxPop.poke(false.B)
+        dut.io.clearSticky.poke(false.B)
         for (i <- 0 until 16) {
           val stateV = rng.nextInt(4)
           val stateM = if (rng.nextBoolean()) 0x1f else 0x00

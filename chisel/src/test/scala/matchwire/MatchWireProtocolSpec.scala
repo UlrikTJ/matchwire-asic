@@ -235,6 +235,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         var slaveRx  = 0
         var txBitIdx = 7
         var prevSclk = if (mode3) 1 else 0
+        var prevCsn  = 1
         var sawCsLow = false
         var done     = false
         var cyc      = 0
@@ -248,22 +249,25 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
           if (csn == 0) {
             sawCsLow = true
-            if (!mode3) {
-              if (prevSclk == 0 && sclk == 1) { slaveRx = ((slaveRx << 1) | mosi) & 0xff }
-              if (prevSclk == 1 && sclk == 0 && txBitIdx > 0) {
-                txBitIdx -= 1; spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
-              }
-            } else {
-              if (prevSclk == 1 && sclk == 0) {
-                spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
-              }
-              if (prevSclk == 0 && sclk == 1) {
-                slaveRx = ((slaveRx << 1) | mosi) & 0xff
-                if (txBitIdx > 0) txBitIdx -= 1
+            if (prevCsn == 0) {
+              if (!mode3) {
+                if (prevSclk == 0 && sclk == 1) { slaveRx = ((slaveRx << 1) | mosi) & 0xff }
+                if (prevSclk == 1 && sclk == 0 && txBitIdx > 0) {
+                  txBitIdx -= 1; spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
+                }
+              } else {
+                if (prevSclk == 1 && sclk == 0) {
+                  spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
+                }
+                if (prevSclk == 0 && sclk == 1) {
+                  slaveRx = ((slaveRx << 1) | mosi) & 0xff
+                  if (txBitIdx > 0) txBitIdx -= 1
+                }
               }
             }
           }
           prevSclk = sclk
+          prevCsn = csn
         }
 
         spi.writeCfg(CfgAddr.RunMerge, 0x01)
@@ -304,6 +308,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       var bitCount = 0
       var rxByte = 0
       var stretchArmed = false
+      var ackArmed = false
       var stretchCycles = 0
       var sawStretch = false
       var sawStop = false
@@ -323,9 +328,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         if (bitCount == 4 && masterSclLow) {
           stretchArmed = true
         }
+        if (bitCount == 8 && masterSclLow) {
+          ackArmed = true
+        }
+        if (bitCount == 9 && masterSclLow) {
+          ackArmed = false
+        }
 
         // Slave stretches SCL low for 18 cycles on bit 4 release, and pulls SDA low on ACK bit (bitCount == 8)
-        val slaveAckLow = (bitCount == 8) && !masterSdaLow
+        val slaveAckLow = ackArmed && !masterSdaLow
         val slaveSclLow = if (stretchArmed && !masterSclLow && stretchCycles < 18) {
           stretchCycles += 1; sawStretch = true; true
         } else false

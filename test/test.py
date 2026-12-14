@@ -124,6 +124,7 @@ async def setup_dut(dut):
         cpha=False,
         msb_first=True,
         cs_active_low=True,
+        frame_spacing_ns=100,
     )
     spi = SpiMaster(spi_bus, spi_cfg)
 
