@@ -528,4 +528,71 @@ object Protocols {
            name = "pkt_done_irq")
     )
   }
+
+  /**
+   * USB-LS NRZI + 6-Consecutive-1s Bit-Stuffing TX (outA = D+, T0 = bit_cell - 2, auxCfg = 5, N_cfg = 7).
+   * Idle = 1 (J). NRZI: '0' = toggle, '1' = hold. After 6 consecutive '1's, inserts a stuffed '0' (toggle)
+   * with identical (T0 + 2)-cycle cell width before continuing, ending with a 1-cell Drive0 EOP -> Idle(1).
+   */
+  def usbNrziStuffTxRules(): Seq[Rule] = {
+    val IDLE            = 0
+    val PREP_BIT        = 1
+    val BIT_WAIT        = 2
+    val BIT_WAIT_6TH    = 3
+    val STUFF_PREP      = 4
+    val BIT_WAIT_STUFF  = 5
+    val STUFF_LAST      = 6
+    val LAST_STUFF_WAIT = 7
+    val EOP_WAIT        = 8
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(PREP_BIT, outA = OutOp.Drive1, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "usb_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "usb_idle_j"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(0)),
+           Act(BIT_WAIT, outA = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "usb_tx_zero"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(1), auxZero = Some(0)),
+           Act(BIT_WAIT, outA = OutOp.Hold, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "usb_tx_one"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(1), auxZero = Some(1)),
+           Act(BIT_WAIT_6TH, outA = OutOp.Hold, timer = TimerOp.LoadT0),
+           name = "usb_tx_sixth_one"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(0)),
+           Act(PREP_BIT, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "usb_next_bit"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(PREP_BIT, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "usb_next_byte"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(1)),
+           Act(EOP_WAIT, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "usb_eop"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(0)),
+           Act(STUFF_PREP, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "usb_stuff_mid"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(STUFF_PREP, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "usb_stuff_byte_end"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(1)),
+           Act(STUFF_LAST, timer = TimerOp.Pause),
+           name = "usb_stuff_pkt_end"),
+      Rule(Key(state = Some(STUFF_PREP)),
+           Act(BIT_WAIT_STUFF, outA = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "usb_emit_stuff"),
+      Rule(Key(state = Some(BIT_WAIT_STUFF), timerZero = Some(1)),
+           Act(PREP_BIT, timer = TimerOp.Pause),
+           name = "usb_resume_after_stuff"),
+      Rule(Key(state = Some(STUFF_LAST)),
+           Act(LAST_STUFF_WAIT, outA = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "usb_emit_last_stuff"),
+      Rule(Key(state = Some(LAST_STUFF_WAIT), timerZero = Some(1)),
+           Act(EOP_WAIT, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "usb_last_stuff_eop"),
+      Rule(Key(state = Some(EOP_WAIT), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "usb_eop_done")
+    )
+  }
 }

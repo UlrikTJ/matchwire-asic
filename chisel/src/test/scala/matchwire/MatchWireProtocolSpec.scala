@@ -872,4 +872,77 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       ((tB - tA) & 0xffff) should be (16)
     }
   }
+
+  it should "emulate USB-LS NRZI + 6-consecutive-1s bit-stuffing TX cleanly" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // T0 = 8 -> (T0 + 2) = 10 cycles per NRZI bit cell; auxCfg = 5 -> stuff 0 after 6 consecutive 1s
+      val cellCycles = 10
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] = E0.outA
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, cellCycles - 2, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x57) // auxCfg=5, N_cfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first = 1
+      spi.loadProgram(0, Protocols.usbNrziStuffTxRules())
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      dut.clock.step(5)
+
+      // 0x7f, 0xff = 0 followed by 15 ones -> triggers 2 stuffed '0' transitions across byte boundary (18 total cells + EOP)
+      val txBytes    = Seq(0x7f, 0xff)
+      val rawSamples = ArrayBuffer[Int]()
+      var started    = false
+      var prevPin    = 1
+      spi.onCycle = () => {
+        val pin = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        if (!started && prevPin == 1 && pin == 0) started = true
+        if (started) rawSamples += pin
+        prevPin = pin
+      }
+      spi.pushTx(0, txBytes)
+
+      val expectedCells = 18 // 16 payload bits + 2 stuffed zeros
+      var cyc = 0
+      while (rawSamples.length < expectedCells * cellCycles && cyc < 500) {
+        spi.step(1); cyc += 1
+      }
+      spi.onCycle = () => ()
+
+      rawSamples.length should be >= (expectedCells * cellCycles)
+
+      // Decode NRZI relative to Idle-High (1), then remove stuffed '0' after every 6 consecutive '1's
+      var prevLevel = 1
+      val nrziBits = (0 until expectedCells).map { idx =>
+        val lvl = rawSamples(idx * cellCycles + cellCycles / 2)
+        val b   = if (lvl == prevLevel) 1 else 0
+        prevLevel = lvl
+        b
+      }
+
+      val unstuffed = ArrayBuffer[Int]()
+      var onesRun   = 0
+      var skipNext  = false
+      for (b <- nrziBits) {
+        if (skipNext) {
+          b should be (0) // Stuffed bit MUST be 0!
+          onesRun = 0
+          skipNext = false
+        } else {
+          unstuffed += b
+          if (b == 1) {
+            onesRun += 1
+            if (onesRun == 6) skipNext = true
+          } else {
+            onesRun = 0
+          }
+        }
+      }
+
+      unstuffed.length should be (16)
+      val decoded = (0 until 2).map { byteIdx =>
+        (0 until 8).foldLeft(0) { (acc, i) => (acc << 1) | unstuffed(byteIdx * 8 + i) }
+      }
+      decoded should be (txBytes)
+    }
+  }
 }

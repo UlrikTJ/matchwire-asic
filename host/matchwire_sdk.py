@@ -1,0 +1,304 @@
+# SPDX-FileCopyrightText: © 2026 Ulrik
+# SPDX-License-Identifier: Apache-2.0
+"""
+MatchWire v1.1 Python / MicroPython Host SDK.
+
+Provides dependency-free bit-exact rule packing, SPI host command helpers,
+and reference protocol rule tables matching MatchWireSpec / MatchWireDsl.
+"""
+
+
+class SpiCmd:
+    WRITE_STAGING = 0x01
+    COMMIT_RULE   = 0x02
+    WRITE_CFG     = 0x03
+    READ_STATUS   = 0x04
+    PUSH_TX       = 0x05
+    POP_RX        = 0x06
+
+
+class CfgAddr:
+    RUN_MERGE    = 0x00  # [3:0]=run_en, [4]=merge_01, [5]=merge_23, [6]=merge_all
+    OD_MASK      = 0x01  # [7:0]=od_mask
+    CRC_POLY_LO  = 0x02
+    CRC_POLY_HI  = 0x03
+    CRC_CTRL     = 0x04  # [0]=crc_init_ones, [1]=crc_xorout
+    IRQ_EN       = 0x05  # [0]=rx_irq_en, [1]=eng_irq_en, [2]=wdog_irq_en
+    CLEAR_STICKY = 0x06
+    UIO_OUT_SEL0 = 0x10  # 0x10..0x17: uio[0..7] source select
+    UO_OUT_SEL0  = 0x18  # 0x18..0x1D: uo_out[2..7] source select
+    ENG_BASE     = 0x40
+    ENG_STRIDE   = 0x10
+
+    OFF_T0_LO       = 0x00
+    OFF_T0_HI       = 0x01
+    OFF_T1_LO       = 0x02
+    OFF_T1_HI       = 0x03
+    OFF_CNT_AUX_CFG = 0x04  # [3:0]=N_cfg, [7:4]=AUX_cfg
+    OFF_CONST_CFG   = 0x05
+    OFF_IN_MUX      = 0x06  # [3:0]=inA_sel, [7:4]=inB_sel
+    OFF_CTRL_EV     = 0x07  # [2:0]=ev_in0, [5:3]=ev_in1, [6]=ts_capture_mode, [7]=msb_first
+    OFF_WDOG_LO     = 0x08
+    OFF_WDOG_HI     = 0x09
+
+    @staticmethod
+    def eng(engine_idx, offset):
+        if not (0 <= engine_idx < 4):
+            raise ValueError("engine_idx must be 0..3")
+        return CfgAddr.ENG_BASE + engine_idx * CfgAddr.ENG_STRIDE + offset
+
+
+class StatusIdx:
+    RUN_WDOG     = 0x00  # {wdog_fault[3:0], run_en[3:0]}
+    FIFO_FLAGS   = 0x01  # {rx_valid[3:0], tx_ready[3:0]}
+    STICKY_ERR   = 0x02  # {write_locked_err, 3'b0, fifo_err[3:0]}
+    ENG0_STATE   = 0x03
+    WHOAMI       = 0x04  # 0xA5
+    ENG1_STATE   = 0x05
+    ENG2_STATE   = 0x06
+    ENG3_STATE   = 0x07
+    TIMESTAMP_LO = 0x08
+    TIMESTAMP_HI = 0x09
+
+
+class OutOp:
+    HOLD         = 0
+    DRIVE_0      = 1
+    DRIVE_1      = 2
+    HI_Z         = 3
+    DRIVE_SR_BIT = 4
+    DRIVE_INV_SR = 5
+    TOGGLE       = 6
+    DRIVE_IN_A   = 7
+
+
+class OutCOp:
+    HOLD    = 0
+    DRIVE_0 = 1
+    DRIVE_1 = 2
+    HI_Z    = 3
+
+
+class TimerOp:
+    AUTO_DEC = 0
+    LOAD_T0  = 1
+    LOAD_T1  = 2
+    PAUSE    = 3
+
+
+class CntOp:
+    HOLD       = 0
+    DEC        = 1
+    LOAD_N_CFG = 2
+    CLEAR      = 3
+
+
+class SrOp:
+    HOLD          = 0
+    SHIFT         = 1
+    LOAD_TX       = 2
+    LOAD_CONST    = 3
+    LOAD_TIMER_LO = 4
+    LOAD_TIMER_HI = 5
+    LOAD_CRC_LO   = 6
+    LOAD_CRC_HI   = 7
+
+
+class FifoOp:
+    NONE         = 0
+    POP_TX       = 1
+    PUSH_RX      = 2
+    POP_AND_PUSH = 3
+
+
+class AuxOp:
+    HOLD         = 0
+    DEC          = 1
+    LOAD_AUX_CFG = 2
+    INC          = 3
+
+
+class CrcOp:
+    HOLD        = 0
+    STEP_IN_A   = 1
+    STEP_SR_BIT = 2
+    RESET       = 3
+
+
+class EvOutOp:
+    NONE          = 0
+    FIRE_EV0      = 1
+    FIRE_EV1      = 2
+    FIRE_HOST_IRQ = 3
+
+
+WHOAMI_MAGIC = 0xA5
+
+
+def pack_key(
+    state=None,
+    in_a=None,
+    in_a_rise=None,
+    in_a_fall=None,
+    in_b=None,
+    in_b_rise=None,
+    in_b_fall=None,
+    timer_zero=None,
+    cnt_zero=None,
+    tx_valid=None,
+    rx_ready=None,
+    sr_bit=None,
+    same_bit=None,
+    aux_zero=None,
+    ev_in=None,
+):
+    """Return (key_val, key_mask) matching MatchWireDsl.Key.encode."""
+    fields = (
+        (0, 5, state),
+        (5, 1, in_a),
+        (6, 1, in_a_rise),
+        (7, 1, in_a_fall),
+        (8, 1, in_b),
+        (9, 1, in_b_rise),
+        (10, 1, in_b_fall),
+        (11, 1, timer_zero),
+        (12, 1, cnt_zero),
+        (13, 1, tx_valid),
+        (14, 1, rx_ready),
+        (15, 1, sr_bit),
+        (16, 1, same_bit),
+        (17, 1, aux_zero),
+        (18, 2, ev_in),
+    )
+    key_val = 0
+    key_mask = 0
+    for shift, width, val in fields:
+        if val is not None:
+            mask = (1 << width) - 1
+            if val & ~mask:
+                raise ValueError(f"Field at bit {shift} value {val} out of range for {width} bits")
+            key_val |= (val & mask) << shift
+            key_mask |= mask << shift
+    return key_val, key_mask
+
+
+def pack_action(
+    next_state,
+    out_a=OutOp.HOLD,
+    out_b=OutOp.HOLD,
+    out_c=OutCOp.HOLD,
+    timer=TimerOp.AUTO_DEC,
+    cnt=CntOp.HOLD,
+    sr=SrOp.HOLD,
+    fifo=FifoOp.NONE,
+    aux=AuxOp.HOLD,
+    crc=CrcOp.HOLD,
+    ev_out=EvOutOp.NONE,
+):
+    """Return 28-bit integer action vector matching MatchWireDsl.Act.encode."""
+    if not (0 <= next_state < 32):
+        raise ValueError("next_state must be 0..31")
+    return (
+        (next_state & 0x1F)
+        | ((out_a & 0x7) << 5)
+        | ((out_b & 0x7) << 8)
+        | ((out_c & 0x3) << 11)
+        | ((timer & 0x3) << 13)
+        | ((cnt & 0x3) << 15)
+        | ((sr & 0x7) << 17)
+        | ((fifo & 0x3) << 20)
+        | ((aux & 0x3) << 22)
+        | ((crc & 0x3) << 24)
+        | ((ev_out & 0x3) << 26)
+    )
+
+
+def pack_rule(key_val=0, key_mask=0, valid=True, **action_kwargs):
+    """Return 9 big-endian staging bytes for Host SPI 0x01 WRITE_STAGING."""
+    act = pack_action(**action_kwargs)
+    v_bit = 1 if valid else 0
+    packed = (
+        (key_val & 0xFFFFF)
+        | ((key_mask & 0xFFFFF) << 20)
+        | (v_bit << 40)
+        | ((act & 0xFFFFFFF) << 41)
+    )
+    return [(packed >> (b * 8)) & 0xFF for b in range(8, -1, -1)]
+
+
+def uart_tx_rules():
+    """7-rule 8N1 UART TX table matching Protocols.uartTxRules()."""
+    IDLE, START, DATA, STOP = 0, 1, 2, 3
+    return [
+        pack_rule(*pack_key(state=IDLE, tx_valid=1), next_state=START, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, cnt=CntOp.LOAD_N_CFG),
+        pack_rule(*pack_key(state=IDLE), next_state=IDLE, out_a=OutOp.DRIVE_1),
+        pack_rule(*pack_key(state=START, timer_zero=1), next_state=DATA, out_a=OutOp.DRIVE_SR_BIT, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=DATA, timer_zero=1, cnt_zero=0), next_state=DATA, out_a=OutOp.DRIVE_SR_BIT, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
+        pack_rule(*pack_key(state=DATA, timer_zero=1, cnt_zero=1), next_state=STOP, out_a=OutOp.DRIVE_1, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=STOP, timer_zero=1, tx_valid=1), next_state=START, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, cnt=CntOp.LOAD_N_CFG),
+        pack_rule(*pack_key(state=STOP, timer_zero=1), next_state=IDLE, out_a=OutOp.DRIVE_1),
+    ]
+
+
+def spi_mode0_rules():
+    """6-rule SPI Mode 0 Master table matching Protocols.spiMasterRules(false)."""
+    IDLE, SCLK_LO, SCLK_HI, CS_HOLD = 0, 1, 2, 3
+    return [
+        pack_rule(*pack_key(state=IDLE, tx_valid=1), next_state=SCLK_LO, out_a=OutOp.DRIVE_SR_BIT, out_b=OutOp.DRIVE_0, out_c=OutCOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX),
+        pack_rule(*pack_key(state=IDLE), next_state=IDLE, out_b=OutOp.DRIVE_0, out_c=OutCOp.DRIVE_1),
+        pack_rule(*pack_key(state=SCLK_LO, timer_zero=1), next_state=SCLK_HI, out_b=OutOp.DRIVE_1, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=SCLK_HI, timer_zero=1, cnt_zero=0), next_state=SCLK_LO, out_a=OutOp.DRIVE_SR_BIT, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
+        pack_rule(*pack_key(state=SCLK_HI, timer_zero=1, cnt_zero=1), next_state=CS_HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.SHIFT, fifo=FifoOp.PUSH_RX),
+        pack_rule(*pack_key(state=CS_HOLD, timer_zero=1), next_state=IDLE, out_c=OutCOp.DRIVE_1),
+    ]
+
+
+class MatchWireHost:
+    """Thin synchronous Host SPI controller wrapper for RP2040 / FT232H / mock tests."""
+
+    def __init__(self, spi_xfer):
+        self._xfer = spi_xfer
+
+    def write_cfg(self, addr, *values):
+        return self._xfer([SpiCmd.WRITE_CFG, addr & 0xFF] + [v & 0xFF for v in values])
+
+    def read_status(self, idx):
+        return self._xfer([SpiCmd.READ_STATUS, idx & 0xFF, 0x00])[-1]
+
+    def whoami(self):
+        return self.read_status(StatusIdx.WHOAMI)
+
+    def read_timestamp(self):
+        lo = self.read_status(StatusIdx.TIMESTAMP_LO)
+        hi = self.read_status(StatusIdx.TIMESTAMP_HI)
+        return ((hi & 0xFF) << 8) | (lo & 0xFF)
+
+    def set_run_merge(self, run_mask=0, merge_01=False, merge_23=False, merge_all=False):
+        val = (
+            (run_mask & 0x0F)
+            | ((1 if merge_01 else 0) << 4)
+            | ((1 if merge_23 else 0) << 5)
+            | ((1 if merge_all else 0) << 6)
+        )
+        self.write_cfg(CfgAddr.RUN_MERGE, val)
+
+    def commit_rule(self, rule_idx, rule_bytes):
+        if len(rule_bytes) != 9:
+            raise ValueError("rule_bytes must be 9 bytes")
+        self._xfer([SpiCmd.WRITE_STAGING] + list(rule_bytes))
+        self._xfer([SpiCmd.COMMIT_RULE, rule_idx & 0x3F])
+
+    def load_program(self, bank, rules):
+        base = (bank & 0x3) << 4
+        for i, r in enumerate(rules):
+            self.commit_rule(base + i, r)
+        blank = pack_rule(valid=False, next_state=0)
+        total_slots = ((max(1, len(rules)) + 15) // 16) * 16
+        for i in range(len(rules), total_slots):
+            self.commit_rule(base + i, blank)
+
+    def push_tx(self, engine_idx, payload):
+        self._xfer([SpiCmd.PUSH_TX, engine_idx & 0x03] + [b & 0xFF for b in payload])
+
+    def pop_rx(self, engine_idx):
+        return self._xfer([SpiCmd.POP_RX, engine_idx & 0x03, 0x00])[-1]

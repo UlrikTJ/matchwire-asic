@@ -1,47 +1,38 @@
-# Sample testbench for a Tiny Tapeout project
+# MatchWire Verification & Simulation Suite
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+This directory hosts the `cocotb` + `cocotbext-{spi,uart,i2c}` verification harness ([test.py](test.py) and [tb.v](tb.v)) that tests MatchWire as a black-box Tiny Tapeout peripheral (`tt_um_matchwire`) across **Verilator**, **Icarus Verilog**, and **Post-PnR Gate-Level Simulation (`GATES=yes`)**.
 
-## Setting up
+## Running Tests
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
-
-## How to run
-
-To run the RTL simulation:
+First emit fresh Verilog from the Chisel 7 source (requires JDK 21 + sbt):
 
 ```sh
-make -B
+cd ../chisel && sbt --batch "runMain matchwire.EmitVerilog" && cd ../test
 ```
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
+Then run `cocotb` on either simulator:
 
 ```sh
+# Fast Verilator RTL simulation + FST waveform
+make -B SIM=verilator
+
+# Event-driven 4-state Icarus Verilog simulation
+make -B SIM=icarus
+
+# Gate-level simulation (after copying the routed netlist to test/gate_level_netlist.v)
 make -B GATES=yes
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
+Inspect waveforms (`tb.fst`):
 
 ```sh
 gtkwave tb.fst tb.gtkw
+# or: surfer tb.fst
 ```
 
-Using Surfer
+## Full Chisel, Static Verifier & Formal Suite
 
-```sh
-surfer tb.fst
-```
+- **ChiselSim + Differential Fuzzers + Protocol Specs + Verifier Tests:** `cd ../chisel && sbt --batch test`
+- **Protocol Verification Certificate CLI:** `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
+- **Host Python SDK Tests:** `pytest ../host/test_sdk.py`
+- **SymbiYosys Unbounded Formal Proofs:** `cd ../chisel && sbt --batch "runMain matchwire.EmitFormal" && cd ../formal && sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby`

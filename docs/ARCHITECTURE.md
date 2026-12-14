@@ -235,10 +235,12 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 
 ## 8. Five-Week Execution Plan (Dec 14, 2026 → Jan 18, 2027)
 
-| Week | Dates | Milestone & Exit Gate |
+See [ROADMAP.md](ROADMAP.md) for the live milestone tracker and exit gates.
+
+| Week | Dates | Milestone & Status |
 | :---: | :--- | :--- |
-| **W1** | Dec 14–20 | Repo setup (`ttihp-verilog-template` + `chisel/` + `tt-gds-action`). Build **1 Engine (16 rules) + Host SPI + Safety Interlocks + Scala Golden Sim**. **Gate:** 10k-cycle differential fuzzer green + **first cloud LibreLane GDS passes** (calibrate area/timing). |
-| **W2** | Dec 21–27 | Scale to **4 gangable banks (`4×16`/`2×32`/`1×64`) + `ev_bus[7:0]` + FIFOs + programmable CRC**. Implement **UART, SPI (4 modes), I²C (clock stretching)**. **Gate:** Pass `cocotbext-uart/spi/i2c` suites + full-chip LibreLane GDS closes timing. |
-| **W3** | Dec 28–Jan 3 | Build **Scala Static Rule Verifier**. Add concurrent multi-protocol demo + stretch protocols (**1-Wire / WS2812**, **Manchester/PPM + CRC**, **Photonic Coincidence → SPI + UART feed-forward**). |
-| **W4** | Jan 4–10 | **SymbiYosys formal proofs** + full **Gate-Level Simulation (`GATES=yes`)** on all protocols + 100k-cycle differential fuzzing + final STA/DRC/LVS clean sign-off. |
-| **W5** | Jan 11–18 | **RTL Freeze Jan 13.** Complete architecture/verification write-up (AI usage disclosure, area/timing plots, DSL walkthrough). **Submit before Jan 18, 11:59 pm AoE.** |
+| **W1** | Dec 14–20 | ✅ **Done:** Repo + cloud CI setup, 1-engine (`1×16`) calibration RTL, 10k differential fuzzer, SymbiYosys formal proofs, and passing `4×4` LibreLane GDS (`58.74 MHz` worst corner, `35.6%` utilization, 0 DRC/LVS, `3/3` GLS). |
+| **W2** | Dec 21–27 | ✅ **Core Done (`8×4` GDS Running):** Scaled to `4×16`/`2×32`/`1×64` on `8×4` tiles, balanced-tree TCAM, 8-deep FIFOs, atomic 16-bit timestamp, `MatchWireVerifier`, 13 protocols + 4-engine concurrent test, Python Host SDK, and fast-iteration CI. |
+| **W3** | Dec 28–Jan 3 | Formal ganging equivalence proof (`bank_ganging.sby`), `cocotbext-i2c`, `1×64` showcase protocol, RP2040 bring-up adapter. |
+| **W4** | Jan 4–10 | 100k-cycle differential fuzzing, expanded `GATES=yes` GLS regression, `tapeout-rc1` physical signoff. |
+| **W5** | Jan 11–18 | **RTL Freeze Jan 13.** Final report & `tapeout-v1.0` submission before Jan 18, 11:59 pm AoE. |

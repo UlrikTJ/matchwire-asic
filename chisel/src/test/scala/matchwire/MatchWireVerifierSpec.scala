@@ -22,8 +22,10 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
       ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(16)),
       ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(16)),
       ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(16)),
+      ("USB-LS NRZI+Stuff TX", Protocols.usbNrziStuffTxRules(), VerifyConfig(16)),
       ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(16)),
-      ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32))
+      ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32)),
+      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(16, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true))
     )
 
     for ((label, rules, cfg) <- checks) {
@@ -89,5 +91,15 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     report.isClean should be (false)
     report.errors.exists(_.contains("deadlock/sink")) should be (true)
     report.errors.exists(_.contains("unreachable_rule")) should be (true)
+  }
+
+  it should "flag 2-FF bidirectional self-readback hazards and unmasked open-drain Drive1" in {
+    val buggyI2c = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outB = OutOp.Drive1), name = "release_scl"),
+      Rule(Key(state = Some(1), inB = Some(1)), Act(0, outB = OutOp.Drive0), name = "immediate_sample")
+    )
+    val r1 = MatchWireVerifier.verify(buggyI2c, VerifyConfig(16, bidirPinB = true, openDrainB = true, odMaskEnabled = false))
+    r1.warnings.exists(_.contains("2-FF self-readback hazard")) should be (true)
+    r1.warnings.exists(_.contains("Open-drain hazard")) should be (true)
   }
 }

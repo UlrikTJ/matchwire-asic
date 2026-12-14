@@ -17,13 +17,20 @@ import scala.collection.mutable
 object MatchWireVerifier {
   import MatchWireDsl._
 
+  import MatchWireSpec._
+
   case class VerifyConfig(
     bankCapacity:        Int = 16,
     requireReturnToIdle: Boolean = true,
     t0:                  Int = 0,
     t1:                  Int = 0,
     wdogLimit:           Int = 0,
-    pinSafetyChecked:    Boolean = true
+    pinSafetyChecked:    Boolean = true,
+    bidirPinA:           Boolean = false,
+    bidirPinB:           Boolean = false,
+    openDrainA:          Boolean = false,
+    openDrainB:          Boolean = false,
+    odMaskEnabled:       Boolean = false
   )
 
   case class VerifyReport(
@@ -253,6 +260,63 @@ object MatchWireVerifier {
       }
     }
 
+    // Bidirectional 2-FF self-readback hazard check (3-cycle pad round-trip)
+    def hasChannelCheck(mask: Int, levelBit: Int, riseBit: Int, fallBit: Int): Boolean = {
+      val chMask = (1 << levelBit) | (1 << riseBit) | (1 << fallBit)
+      (mask & chMask) != 0
+    }
+    def requiresTimerZero(v: Int, m: Int): Boolean = {
+      ((m >> 11) & 1) != 0 && ((v >> 11) & 1) == 1
+    }
+
+    def checkBidirChannel(chName: String, getOutOp: Act => Int, levelBit: Int, riseBit: Int, fallBit: Int): Unit = {
+      for (pr <- parsed if reachable.contains(pr.rule.act.nextState) && getOutOp(pr.rule.act) != OutOp.Hold) {
+        val ns = pr.rule.act.nextState
+        val timerWaitOpt: Option[Int] = pr.rule.act.timer match {
+          case TimerOp.LoadT0 => Some(cfg.t0 + 1)
+          case TimerOp.LoadT1 => Some(cfg.t1 + 1)
+          case _              => None
+        }
+        for (nr <- parsed if nr.cubeOpt.exists(_.matchesState(ns))) {
+          nr.cubeOpt.foreach { nc =>
+            if (hasChannelCheck(nc.m, levelBit, riseBit, fallBit)) {
+              val gated = requiresTimerZero(nc.v, nc.m)
+              if (!gated) {
+                warnings += s"Bidirectional 2-FF self-readback hazard on $chName: ${labelRule(pr.origIdx, pr.rule)} modifies $chName and enters state $ns where ${labelRule(nr.origIdx, nr.rule)} reads $chName without waiting on timerZero=1."
+              } else {
+                timerWaitOpt.foreach { cycles =>
+                  if (cycles > 1 && cycles < 4) {
+                    warnings += s"Short setup delay ($cycles cycles < 4) after modifying $chName in ${labelRule(pr.origIdx, pr.rule)} before ${labelRule(nr.origIdx, nr.rule)} reads $chName."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (cfg.bidirPinA) {
+      checkBidirChannel("outA/inA", _.outA, BitInA, BitInARise, BitInAFall)
+    }
+    if (cfg.bidirPinB) {
+      checkBidirChannel("outB/inB", _.outB, BitInB, BitInBRise, BitInBFall)
+    }
+
+    // Open-drain protection check when driving push-pull HIGH/TOGGLE without od_mask
+    def checkOpenDrainChannel(chName: String, getOutOp: Act => Int): Unit = {
+      if (!cfg.odMaskEnabled) {
+        for (pr <- parsed) {
+          val op = getOutOp(pr.rule.act)
+          if (op == OutOp.Drive1 || op == OutOp.Toggle) {
+            warnings += s"Open-drain hazard on $chName: ${labelRule(pr.origIdx, pr.rule)} emits active HIGH/TOGGLE ($op) with odMaskEnabled=false."
+          }
+        }
+      }
+    }
+    if (cfg.openDrainA) checkOpenDrainChannel("outA", _.outA)
+    if (cfg.openDrainB) checkOpenDrainChannel("outB", _.outB)
+
     info += s"Checked ${rules.length} rule slot(s) (${parsed.length} valid) across ${reachable.size} reachable state(s)."
     info += s"Bounded reaction latency: 1 cycle internal (20 ns @ 50 MHz), 3 cycles synchronized pin-to-pin (60 ns @ 50 MHz)."
     if (cfg.pinSafetyChecked) {
@@ -267,4 +331,38 @@ object MatchWireVerifier {
       maxLatencyCycles = 3
     )
   }
+}
+
+object VerifyAllProtocols extends App {
+  import MatchWireVerifier._
+
+  private val protocols = Seq(
+    ("UART TX (8N1)", Protocols.uartTxRules(), VerifyConfig(16)),
+    ("UART RX (8N1 + Glitch Filter)", Protocols.uartRxRules(), VerifyConfig(16)),
+    ("SPI Master Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(16)),
+    ("SPI Master Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(16)),
+    ("I2C Master TX (Open-Drain + Stretch)", Protocols.i2cMasterTxRules(), VerifyConfig(16, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+    ("Photonic Coincidence Strobe", Protocols.photonicCoincidenceRules(), VerifyConfig(16)),
+    ("WS2812B PWM TX", Protocols.ws2812bTxRules(), VerifyConfig(16)),
+    ("IEEE 802.3 Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(16)),
+    ("1-Wire Open-Drain Master", Protocols.oneWireMasterTxRules(), VerifyConfig(16, openDrainA = true, odMaskEnabled = true)),
+    ("PS/2 Async External-Clock RX", Protocols.ps2RxRules(), VerifyConfig(16)),
+    ("USB-LS NRZI + Bit-Stuffing TX", Protocols.usbNrziStuffTxRules(), VerifyConfig(16)),
+    ("Photonic Coincidence + Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(16)),
+    ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32))
+  )
+
+  var anyFailure = false
+  println("=== MatchWire Static Rule Verification Certificate ===")
+  for ((name, rules, cfg) <- protocols) {
+    val report = MatchWireVerifier.verify(rules, cfg)
+    val status = if (report.isStrictClean) "PASS (STRICT)" else if (report.isClean) "WARN" else "FAIL"
+    println(f"[$status%-13s] $name%-38s | rules=${rules.length}%2d/${cfg.bankCapacity}%2d | states=${report.reachableStates.size}%2d | latency=${report.maxLatencyCycles} cyc")
+    report.warnings.foreach(w => println(s"  [WARN] $w"))
+    report.errors.foreach { e =>
+      anyFailure = true
+      println(s"  [ERR]  $e")
+    }
+  }
+  if (anyFailure) sys.exit(1)
 }
