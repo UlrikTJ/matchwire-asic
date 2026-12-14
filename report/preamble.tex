@@ -1,0 +1,53 @@
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{microtype}
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,noabbrev]{cleveref}
+
+\graphicspath{{figures/}}
+
+\DeclareSIUnit{\MHz}{MHz}
+\DeclareSIUnit{\ns}{ns}
+\DeclareSIUnit{\um}{\micro\meter}
+\DeclareSIUnit{\pF}{pF}
+
+% Code and signal formatting helpers
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\sig}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+
+% Listing styles for Scala / Verilog / Python snippets
+\definecolor{codebg}{rgb}{0.97,0.97,0.98}
+\definecolor{codeframe}{rgb}{0.82,0.84,0.88}
+\definecolor{codekw}{rgb}{0.10,0.32,0.68}
+\definecolor{codecmt}{rgb}{0.38,0.45,0.40}
+\definecolor{codestr}{rgb}{0.58,0.18,0.18}
+
+\lstdefinestyle{mwcode}{
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecmt}\itshape,
+  stringstyle=\color{codestr},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  numbers=left,
+  numberstyle=\tiny\color{codecmt},
+  numbersep=6pt
+}
+\lstset{style=mwcode}

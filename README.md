@@ -71,7 +71,7 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 ### Measured LibreLane Hardening & `sg13cmos5l` Congestion Calibration
 - **Week 1 `4×4` (`1×16` depth-4, Run `49194292759`):** Passed full OpenROAD PnR, precheck, Magic DRC, Netgen LVS, and GLS — `11,356` cells (`1,630` FFs), **`35.6%`** post-CTS utilization, **`58.74 MHz`** worst-corner Fmax (`140.50 MHz` best corner), `0` DRC/LVS/Antenna/Setup/Hold/Lint errors, and `3/3 PASS` `gl_test`.
 - **Week 2 `8×4` `4×16` depth-8 Experiment (Run `49203431773`):** Synthesized to `50,743` stdcells (`124.18 MHz` pre-PnR worst corner), confirming balanced-tree TCAM timing headroom, but hit `71.2%` post-CTS utilization and **`104.61%` congestion on `Metal3`** (the sole horizontal routing layer in `ihp-sg13cmos5l`), timing out at 6 hours in Detailed Routing.
-- **Current `8×4` Architecture (`4×12 ↔ 2×24 ↔ 1×48`, depth-4 FIFOs, `PL_TARGET_DENSITY_PCT: 50`):** Trims ~25% of CAM cells/nets to target ~53% post-CTS utilization and clean `Metal3` routing while preserving all 4 concurrent engines and full `2×24` / `1×48` protocol ganging.
+- **Current `8×4` Architecture (`4×12 ↔ 2×24 ↔ 1×48`, depth-4 FIFOs):** Trimmed ~25% of CAM cells/nets (`PL_TARGET_DENSITY_PCT: 68`, `MAX_FANOUT_CONSTRAINT: 20`, `DESIGN_REPAIR_REMOVE_BUFFERS: true`). In run [`49279736501`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49279736501), this cut total wirelength by 48.3% (`2,577,686 µm`), dropped `Metal3` utilization from `104.61%` to **`56.74%` (`0` overflow)**, and passed Detailed Routing, Antennas (`0`), Magic DRC (`0`), Netgen LVS (`0`), and Hold (`0`), plus `nom_fast` (`89.15 MHz`) and `nom_typ` (`58.07 MHz`). Commit `19c589e` adds timing-driven placement and stronger pre-CTS resizer margins (`49308955618` running) to close `50 MHz` in `nom_slow_1p08V_125C`.
 
 ### Verification Stack
 1. **Static Rule Verification (`MatchWireVerifier`):** Algebraic cube solver checking every built-in protocol before execution.
@@ -88,7 +88,8 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 ├── chisel/src/main/scala/matchwire/   # Chisel 7 RTL, BankGanging, MatchWireDsl, Protocols, GoldenModel, Verifier
 ├── chisel/src/test/scala/matchwire/   # Unit + 75k Fuzzing, Protocol, and Static Verifier test suites
 ├── formal/                            # SymbiYosys formal harnesses (SyncFifo, TcamBank, SafetyInterlock, BankGanging)
-├── host/                              # Python / MicroPython host SDK (matchwire_sdk.py + pytest suite)
+├── host/                              # Python / MicroPython SDK (matchwire_sdk.py), RP2040 bring-up, verified_bitstreams.json
+├── report/                            # LaTeX competition report scaffold (main.tex, sections/, figures/)
 ├── src/                               # Generated Verilog (MatchWireTop.v), TT wrapper (project.v), LibreLane config
 ├── test/                              # Dual-simulator cocotb / cocotbext tests + Gate-Level Simulation harness
 ├── docs/                              # ARCHITECTURE.md spec, ROADMAP.md tracker, and Tiny Tapeout info.md

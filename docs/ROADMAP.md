@@ -51,7 +51,7 @@
 
 - **Targets:**
   - **Expanded `GATES=yes` GLS Regression (`7/7` `cocotb` / `gl_test`):** Added SPI Mode 0/3 master (`cocotb` + verified bitstreams) and Photonic Coincidence + 20 ns Timestamp (`11`-rule `photonic_timestamp` + anti-coincidence window rejection) to `test/test.py` alongside `cocotbext-{spi,uart,i2c}` so all core buses and the photonic trigger run in both RTL dual-sim CI and Tiny Tapeout `gl_test`.
-  - **Competition Report (`docs/REPORT.md`):** Draft full Jane Street write-up integrating final `8×4` LibreLane metrics, GDS renders, formal proofs, and protocol benchmarks.
+  - **Competition Report ([report/main.tex](../report/main.tex)):** Draft full Jane Street write-up integrating final `8×4` LibreLane metrics, GDS renders, formal proofs, and protocol benchmarks.
   - **Physical Signoff Check:** Run a clean `tapeout-rc1` tagged GDS build (`gds.yaml`) after any timing/RTL refinements and verify 0 DRC/LVS/Antenna/Timing violations.
 
 ---
