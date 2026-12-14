@@ -2,11 +2,11 @@ package matchwire
 
 case class MatchWireParams(
   numBanks: Int = 4,
-  rulesPerBank: Int = 16,
-  fifoDepth: Int = 8
+  rulesPerBank: Int = 12,
+  fifoDepth: Int = 4
 ) {
   require(numBanks == 1 || numBanks == 2 || numBanks == 4, "numBanks must be 1, 2, or 4")
-  require(rulesPerBank == 16, "rulesPerBank must be 16")
+  require(rulesPerBank >= 2 && rulesPerBank <= 16, "rulesPerBank must be between 2 and 16")
   require(fifoDepth >= 2 && (fifoDepth & (fifoDepth - 1)) == 0, "fifoDepth must be power of 2")
 }
 

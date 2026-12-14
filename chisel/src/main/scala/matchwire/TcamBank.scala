@@ -3,9 +3,9 @@ package matchwire
 import chisel3._
 import chisel3.util._
 
-class TcamBank(val rules: Int = 16) extends Module {
-  require(rules >= 2 && isPow2(rules), "TCAM rules must be a power of 2 >= 2")
-  private val idxWidth = log2Ceil(rules)
+class TcamBank(val rules: Int = 12) extends Module {
+  require(rules >= 2 && rules <= 16, "TCAM rules must be between 2 and 16")
+  private val idxWidth = 4
 
   val io = IO(new Bundle {
     val liveKey    = Input(UInt(MatchWireSpec.KeyWidth.W))
@@ -53,12 +53,15 @@ class TcamBank(val rules: Int = 16) extends Module {
   io.matchedIdx := winner.idx
   io.action     := Mux(winner.hit, winner.act, 0.U(MatchWireSpec.ActionWidth.W))
 
-  io.wrRejected := io.wrEn && io.locked
+  private val idxOutOfRange = if (rules < 16) (io.wrIdx >= rules.U) else false.B
+  io.wrRejected := io.wrEn && (io.locked || idxOutOfRange)
 
-  when(io.wrEn && !io.locked) {
-    keyVal(io.wrIdx)  := io.wrData(19, 0)
-    keyMask(io.wrIdx) := io.wrData(39, 20)
-    valid(io.wrIdx)   := io.wrData(40)
-    actReg(io.wrIdx)  := io.wrData(68, 41)
+  for (i <- 0 until rules) {
+    when(io.wrEn && !io.locked && (io.wrIdx === i.U)) {
+      keyVal(i)  := io.wrData(19, 0)
+      keyMask(i) := io.wrData(39, 20)
+      valid(i)   := io.wrData(40)
+      actReg(i)  := io.wrData(68, 41)
+    }
   }
 }

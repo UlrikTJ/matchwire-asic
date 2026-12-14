@@ -76,14 +76,18 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       xfer(Seq(SpiCmd.CommitRule, ruleIdx))
     }
 
-    def loadProgram(bank: Int, rules: Seq[Rule]): Unit = {
+    def loadProgram(bank: Int, rules: Seq[Rule], rulesPerBank: Int = 12): Unit = {
       rules.zipWithIndex.foreach { case (r, i) =>
-        commitRule((bank << 4) | i, r)
+        val targetBank = bank + (i / rulesPerBank)
+        val slot       = i % rulesPerBank
+        commitRule((targetBank << 4) | slot, r)
       }
-      // Clear remaining rules through the end of the occupied bank(s)
-      val totalSlots = ((math.max(1, rules.length) + 15) / 16) * 16
-      for (i <- rules.length until totalSlots) {
-        commitRule((bank << 4) | i, Rule(Key(), Act(0), valid = false))
+      // Clear remaining slots in each occupied bank cleanly (never address slots >= rulesPerBank)
+      val numBanksUsed = (math.max(1, rules.length) + rulesPerBank - 1) / rulesPerBank
+      for (i <- rules.length until (numBanksUsed * rulesPerBank)) {
+        val targetBank = bank + (i / rulesPerBank)
+        val slot       = i % rulesPerBank
+        commitRule((targetBank << 4) | slot, Rule(Key(), Act(0), valid = false))
       }
     }
 
@@ -360,7 +364,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         prevScl = sclWire
       }
 
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // 2x24 ganged (14 rules span Bank 0 + Bank 1)
       while (!sawStop && cyc < 700) {
         spi.step(1); cyc += 1
       }
@@ -741,7 +745,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "run 4 independent protocols concurrently (UART + SPI + I2C + Photonic Timestamp)" in {
+  it should "run 4 independent protocols concurrently (UART + SPI + 1-Wire + Photonic Timestamp)" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -760,15 +764,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + 1 * CfgAddr.EngStride + CfgAddr.OffCtrlEv, 0x80)
       spi.loadProgram(1, Protocols.spiMasterRules(mode3 = false))
 
-      // E2 (I2C Master open-drain: SDA=uio[0], SCL=uio[1]): T0=4, T1=4, MSB-first
-      spi.writeCfg(CfgAddr.OdMask, 0x03)
-      spi.writeCfg(CfgAddr.UioOutSel0, 0x06, 0x07) // E2.outA, E2.outB
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT0Lo, 4, 0)
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT1Lo, 4, 0)
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCntAuxCfg, 0x07)
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffInMux, 0x10) // inA=uio[0], inB=uio[1]
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCtrlEv, 0x80)
-      spi.loadProgram(2, Protocols.i2cMasterTxRules())
+      // E2 (1-Wire Open-Drain Master on uio[0]): T0=19, T1=5, auxCfg=1, LSB-first
+      spi.writeCfg(CfgAddr.OdMask, 0x01)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x06) // uio[0] = E2.outA
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT0Lo, 19, 0)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT1Lo, 5, 0)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCntAuxCfg, 0x17)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffInMux, 0x00) // inA=uio[0]
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCtrlEv, 0x00) // LSB-first
+      spi.loadProgram(2, Protocols.oneWireMasterTxRules())
 
       // E3 (Photonic Timestamp: DetA=ui_in[4], DetB=ui_in[5], Strobe=uo[6]): tsCaptureMode=1
       spi.writeCfg(CfgAddr.UoOutSel0 + 4, 0x09) // uo_out[6] = E3.outA
@@ -782,15 +786,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x0f)
       (spi.readStatus(StatusIdx.RunWdog) & 0x0f) should be (0x0f)
 
-      // Concurrent external responders for UART RX, SPI Slave, I2C Slave
+      // Concurrent external responders for UART RX, SPI Slave, 1-Wire Slave
       var uartRxBytes = ArrayBuffer[Int]()
       var uState = 0; var uTimer = 0; var uBits = 0; var uByte = 0; var prevUart = 1
 
       val spiSlaveTx = 0x5c; var spiSlaveRx = 0; var spiBitIdx = 7
       var prevSpiSclk = 0; var prevSpiCsn = 1
 
-      var i2cPrevSda = 1; var i2cPrevScl = 1; var i2cBits = 0; var i2cRx = 0
-      var i2cAckArmed = false; var i2cDone = false
+      var owPhase = 0; var owLowCyc = 0; var owPres = 0; var owAge = -1
+      var owRx = 0; var owBits = 0; var owPrevLine = 1
 
       var photonicDetMask = 0
       def driveProtoUiIn(): Unit = {
@@ -799,12 +803,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       }
 
       driveProtoUiIn()
-      spi.setUioIn(0x03)
+      spi.setUioIn(0x01)
       spi.onCycle = () => {
         val uo = dut.io.uo_out.peek().litValue.toInt
         val uioOut = dut.io.uio_out.peek().litValue.toInt
         val uioOe  = dut.io.uio_oe.peek().litValue.toInt
-        ((uioOe & uioOut) & 0x03) should be (0)
+        ((uioOe & uioOut) & 0x01) should be (0) // E2 true open-drain invariant
 
         // UART sampler (uo_out[2])
         val uPin = (uo >> 2) & 1
@@ -829,41 +833,46 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         }
         prevSpiSclk = sclk; prevSpiCsn = csn
 
-        // I2C responder (E2)
-        val mSdaLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
-        val mSclLow = (uioOe & 2) != 0 && (uioOut & 2) == 0
-        if (i2cBits == 8 && mSclLow) i2cAckArmed = true
-        if (i2cBits == 9 && mSclLow) i2cAckArmed = false
-        val sdaW = if (mSdaLow || (i2cAckArmed && !mSdaLow)) 0 else 1
-        val sclW = if (mSclLow) 0 else 1
-        spi.setUioIn((sclW << 1) | sdaW)
-        if (i2cPrevScl == 0 && sclW == 1) {
-          if (i2cBits < 8) i2cRx = ((i2cRx << 1) | sdaW) & 0xff
-          i2cBits += 1
+        // 1-Wire slave responder (E2 on uio[0])
+        val mOwLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
+        val sOwLow = owPres > 0
+        if (owPres > 0) owPres -= 1
+        val owLine = if (mOwLow || sOwLow) 0 else 1
+        spi.setUioIn(owLine)
+        if (owPhase < 2) {
+          if (mOwLow) { owLowCyc += 1; if (owLowCyc >= 25) owPhase = 1 }
+          else if (owPhase == 1) { owPhase = 2; owPres = 15 }
+        } else if (owPhase == 2 && !sOwLow && owLine == 1) {
+          owPhase = 3
+        } else if (owPhase == 3 && owBits < 8) {
+          if (owPrevLine == 1 && owLine == 0) owAge = 0
+          else if (owAge >= 0) {
+            owAge += 1
+            if (owAge == 12) { owRx |= (owLine << owBits); owBits += 1; owAge = -1 }
+          }
         }
-        if (sclW == 1 && i2cPrevSda == 0 && sdaW == 1 && i2cBits >= 9) i2cDone = true
-        i2cPrevSda = sdaW; i2cPrevScl = sclW
+        owPrevLine = owLine
       }
 
       // Push transactions to all 3 serial engines simultaneously
       spi.pushTx(0, Seq(0xd5))
       spi.pushTx(1, Seq(0x9d))
-      spi.pushTx(2, Seq(0xa4))
+      spi.pushTx(2, Seq(0xcc))
 
-      // Trigger E3 photonic coincidence pulses right in the middle of active UART/SPI/I2C traffic!
+      // Trigger E3 photonic coincidence pulses right in the middle of active UART/SPI/1-Wire traffic!
       spi.step(30)
       photonicDetMask = 0x01; driveProtoUiIn(); spi.step(2); photonicDetMask = 0x00; driveProtoUiIn()
       spi.step(14)
       photonicDetMask = 0x02; driveProtoUiIn(); spi.step(2); photonicDetMask = 0x00; driveProtoUiIn()
-      spi.step(250)
+      spi.step(350)
       spi.onCycle = () => ()
 
       uartRxBytes.toSeq should be (Seq(0xd5))
       spiSlaveRx should be (0x9d)
       spi.popRx(1) should be (spiSlaveTx)
-      i2cDone should be (true)
-      i2cRx should be (0xa4)
-      (spi.popRx(2) & 1) should be (0)
+      owBits should be (8)
+      owRx should be (0xcc)
+      (spi.popRx(2) & 0x80) should be (0)
 
       val tALo = spi.popRx(3); val tAHi = spi.popRx(3)
       val tBLo = spi.popRx(3); val tBHi = spi.popRx(3)
@@ -885,7 +894,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x57) // auxCfg=5, N_cfg=7
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first = 1
       spi.loadProgram(0, Protocols.usbNrziStuffTxRules())
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // 2x24 ganged (16 rules span Bank 0 + Bank 1)
       dut.clock.step(5)
 
       // 0x7f, 0xff = 0 followed by 15 ones -> triggers 2 stuffed '0' transitions across byte boundary (18 total cells + EOP)

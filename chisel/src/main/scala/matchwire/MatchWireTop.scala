@@ -316,13 +316,13 @@ object VerilogEmitter {
 
 object EmitVerilog extends App {
   VerilogEmitter.emitTo(
-    new MatchWireTop(MatchWireParams(numBanks = 4, rulesPerBank = 16, fifoDepth = 8)),
+    new MatchWireTop(MatchWireParams(numBanks = 4, rulesPerBank = 12, fifoDepth = 4)),
     "../src/MatchWireTop.v"
   )
 }
 
 object EmitFormal extends App {
-  VerilogEmitter.emitTo(new SyncFifo(8, 8), "../formal/SyncFifo.v")
-  VerilogEmitter.emitTo(new TcamBank(16), "../formal/TcamBank.v")
+  VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
+  VerilogEmitter.emitTo(new TcamBank(12), "../formal/TcamBank.v")
   VerilogEmitter.emitTo(new PinCrossbarSafety(4), "../formal/PinCrossbarSafety.v")
 }

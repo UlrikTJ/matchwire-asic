@@ -8,7 +8,7 @@ class PinDrive extends Bundle {
   val oe = Bool()
 }
 
-class EngineDatapath(val fifoDepth: Int = 8) extends Module {
+class EngineDatapath(val fifoDepth: Int = 4) extends Module {
   import MatchWireSpec._
 
   val io = IO(new Bundle {

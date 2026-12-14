@@ -9,7 +9,7 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-**MatchWire** is a tiled, gangable TCAM match-action programmable protocol emulator ASIC built in Chisel for IHP 130nm (`ihp-sg13cmos5l`) on `8×4` Tiny Tapeout tiles. Instead of hardcoding fixed UART/SPI/I2C blocks or building a conventional pipelined CPU, MatchWire evaluates ternary (`0`/`1`/`X`) rule tables in 1 clock cycle through balanced-tree priority encoders across 4 dynamically gangable 16-rule banks (`4×16 ↔ 2×32 ↔ 1×64`) with 8-byte TX/RX FIFOs, an atomic 16-bit cycle timestamp counter, compile-time static verification (`MatchWireVerifier`), and pad-edge open-drain & watchdog safety interlocks.
+**MatchWire** is a tiled, gangable TCAM match-action programmable protocol emulator ASIC built in Chisel for IHP 130nm (`ihp-sg13cmos5l`) on `8×4` Tiny Tapeout tiles. Instead of hardcoding fixed UART/SPI/I2C blocks or building a conventional pipelined CPU, MatchWire evaluates ternary (`0`/`1`/`X`) rule tables in 1 clock cycle through balanced-tree priority encoders across 4 dynamically gangable 12-rule banks (`4×12 ↔ 2×24 ↔ 1×48`) with 4-byte TX/RX FIFOs, an atomic 16-bit cycle timestamp counter, compile-time static verification (`MatchWireVerifier`), and pad-edge open-drain & watchdog safety interlocks.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete MatchWire v1.1 hardware specification, bit formats, and verification plan.
 

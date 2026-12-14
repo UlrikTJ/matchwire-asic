@@ -12,30 +12,30 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "SyncFifo"
 
-  it should "handle push, pop, simultaneous push+pop when full, and sticky flags (depth 8)" in {
-    simulate(new SyncFifo(8, 8)) { dut =>
+  it should "handle push, pop, simultaneous push+pop when full, and sticky flags (depth 4)" in {
+    simulate(new SyncFifo(8, 4)) { dut =>
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       dut.io.valid.expect(false.B)
       dut.io.ready.expect(true.B)
 
-      // Fill 8 items
-      for (i <- 1 to 8) {
+      // Fill 4 items
+      for (i <- 1 to 4) {
         dut.io.push.poke(true.B); dut.io.pushData.poke((i * 10).U); dut.io.pop.poke(false.B)
         dut.clock.step(1)
       }
       dut.io.push.poke(false.B)
       dut.io.valid.expect(true.B)
       dut.io.ready.expect(false.B)
-      dut.io.count.expect(8.U)
+      dut.io.count.expect(4.U)
       dut.io.popData.expect(10.U)
 
       // Simultaneous push+pop while full should succeed without overflow
-      dut.io.push.poke(true.B); dut.io.pushData.poke(90.U); dut.io.pop.poke(true.B)
+      dut.io.push.poke(true.B); dut.io.pushData.poke(50.U); dut.io.pop.poke(true.B)
       dut.clock.step(1)
       dut.io.push.poke(false.B); dut.io.pop.poke(false.B)
       dut.io.overflow.expect(false.B)
       dut.io.underflow.expect(false.B)
-      dut.io.count.expect(8.U)
+      dut.io.count.expect(4.U)
       dut.io.popData.expect(20.U)
 
       // Overflow when pushing full without pop
@@ -52,8 +52,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "TcamBank"
 
-  it should "resolve lowest-index wildcard match in 1 cycle and enforce write lock" in {
-    simulate(new TcamBank(16)) { dut =>
+  it should "resolve lowest-index wildcard match in 1 cycle and enforce write lock and index bounds" in {
+    simulate(new TcamBank(12)) { dut =>
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
 
       val r0 = Rule(Key(state = Some(3), inA = Some(1)), Act(7, outA = OutOp.Drive1))
@@ -79,6 +79,13 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.matchedIdx.expect(5.U)
       dut.io.action.expect(r1.act.encode.U)
 
+      // Out-of-bounds slot index (>= 12) rejected even when unlocked
+      dut.io.locked.poke(false.B)
+      dut.io.wrEn.poke(true.B); dut.io.wrIdx.poke(12.U); dut.io.wrData.poke(0.U)
+      dut.io.wrRejected.expect(true.B)
+      dut.clock.step(1)
+      dut.io.wrEn.poke(false.B)
+
       // Locked write rejected
       dut.io.locked.poke(true.B)
       dut.io.wrEn.poke(true.B); dut.io.wrIdx.poke(2.U); dut.io.wrData.poke(0.U)
@@ -94,7 +101,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
   behavior of "EngineDatapath CRC-16/CCITT"
 
   it should "compute CRC-16/CCITT-FALSE = 0x29B1 for ASCII '123456789'" in {
-    simulate(new EngineDatapath(8)) { dut =>
+    simulate(new EngineDatapath(4)) { dut =>
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
       dut.io.runEn.poke(true.B)
       dut.io.crcPoly.poke(0x1021.U)
@@ -132,7 +139,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
   behavior of "Differential Fuzzing vs GoldenModel"
 
-  it should "match GoldenModel cycle-by-cycle over 10,000 randomized cycles (1x16, depth-8, timestamp)" in {
+  it should "match GoldenModel cycle-by-cycle over 10,000 randomized cycles (1x12, depth-4, timestamp)" in {
     class BankPlusEngine extends Module {
       val io = IO(new Bundle {
         val runEn         = Input(Bool())
@@ -177,8 +184,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val stateOut  = Output(UInt(5.W))
       })
 
-      val bank = Module(new TcamBank(16))
-      val eng  = Module(new EngineDatapath(8))
+      val bank = Module(new TcamBank(12))
+      val eng  = Module(new EngineDatapath(4))
 
       bank.io.liveKey := eng.io.liveKey
       bank.io.locked  := io.runEn
@@ -229,9 +236,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
     simulate(new BankPlusEngine) { dut =>
       val rng = new Random(0x1337beefL)
-      val rulesArr = Array.fill(16)((0, 0, false, 0))
+      val rulesArr = Array.fill(12)((0, 0, false, 0))
       val gs = new GoldenModel.EngineState
-      val gCfg = GoldenModel.GlobalCfg(fifoDepth = 8, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
+      val gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
       var simTimestamp = 0x00fa
 
       def loadRandomProgram(): Unit = {
@@ -242,7 +249,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val tsMode = rng.nextBoolean()
         gs.tsCaptureMode = tsMode
         dut.io.tsCaptureMode.poke(tsMode.B)
-        for (i <- 0 until 16) {
+        for (i <- 0 until 12) {
           val stateV = rng.nextInt(4)
           val stateM = if (rng.nextBoolean()) 0x1f else 0x00
           val kv = stateV | (rng.nextInt(1 << 15) << 5)
@@ -313,7 +320,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.ev0Out.expect(gs.ev0Out.B)
         dut.io.ev1Out.expect(gs.ev1Out.B)
         dut.io.irqOut.expect(gs.irqOut.B)
-        dut.io.txReady.expect((gs.txFifo.size < 8).B)
+        dut.io.txReady.expect((gs.txFifo.size < 4).B)
         dut.io.rxValid.expect(gs.rxFifo.nonEmpty.B)
         dut.io.fifoErr.expect(gs.fifoErr.B)
         dut.io.wdogFault.expect(gs.wdogFault.B)
@@ -348,7 +355,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "match GoldenModel across 4x16, 2x32, and 1x64 ganged topologies over 5,000 cycles" in {
+  it should "match GoldenModel across 4x12, 2x24, and 1x48 ganged topologies over 5,000 cycles" in {
     class GangCluster extends Module {
       val io = IO(new Bundle {
         val runEn    = Input(UInt(4.W))
@@ -365,8 +372,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val outA     = Output(Vec(4, new PinDrive))
       })
 
-      val banks   = Seq.fill(4)(Module(new TcamBank(16)))
-      val engines = Seq.fill(4)(Module(new EngineDatapath(8)))
+      val banks   = Seq.fill(4)(Module(new TcamBank(12)))
+      val engines = Seq.fill(4)(Module(new EngineDatapath(4)))
 
       val gAll = io.mergeAll && io.merge01 && io.merge23
       val key0 = engines(0).io.liveKey
@@ -438,9 +445,9 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
     simulate(new GangCluster) { dut =>
       val rng    = new Random(0xdeadcafeL)
-      val banks  = Array.fill(4, 16)((0, 0, false, 0))
+      val banks  = Array.fill(4, 12)((0, 0, false, 0))
       val states = Array.fill(4)(new GoldenModel.EngineState)
-      val gCfg   = GoldenModel.GlobalCfg(fifoDepth = 8)
+      val gCfg   = GoldenModel.GlobalCfg(fifoDepth = 4)
       states.foreach { e => e.t0 = 2; e.t1 = 1; e.nCfg = 7; e.auxCfg = 3 }
 
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
@@ -459,8 +466,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
           modeIdx += 1
           dut.io.merge01.poke(m01.B); dut.io.merge23.poke(m23.B); dut.io.mergeAll.poke(mAll.B)
 
-          // Load 64 sparse wildcard rules across all 4 banks
-          for (b <- 0 until 4; r <- 0 until 16) {
+          // Load 48 sparse wildcard rules across all 4 banks
+          for (b <- 0 until 4; r <- 0 until 12) {
             val kv    = rng.nextInt(4) | (rng.nextInt(2) << 5)
             val km    = 0x1f | (if (rng.nextBoolean()) 0x20 else 0)
             val valid = rng.nextInt(3) == 0

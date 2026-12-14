@@ -288,14 +288,17 @@ class MatchWireHost:
         self._xfer([SpiCmd.WRITE_STAGING] + list(rule_bytes))
         self._xfer([SpiCmd.COMMIT_RULE, rule_idx & 0x3F])
 
-    def load_program(self, bank, rules):
-        base = (bank & 0x3) << 4
+    def load_program(self, bank, rules, rules_per_bank=12):
         for i, r in enumerate(rules):
-            self.commit_rule(base + i, r)
+            target_bank = (bank & 0x3) + (i // rules_per_bank)
+            slot = i % rules_per_bank
+            self.commit_rule(((target_bank & 0x3) << 4) | slot, r)
         blank = pack_rule(valid=False, next_state=0)
-        total_slots = ((max(1, len(rules)) + 15) // 16) * 16
-        for i in range(len(rules), total_slots):
-            self.commit_rule(base + i, blank)
+        num_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+        for i in range(len(rules), num_banks * rules_per_bank):
+            target_bank = (bank & 0x3) + (i // rules_per_bank)
+            slot = i % rules_per_bank
+            self.commit_rule(((target_bank & 0x3) << 4) | slot, blank)
 
     def push_tx(self, engine_idx, payload):
         self._xfer([SpiCmd.PUSH_TX, engine_idx & 0x03] + [b & 0xFF for b in payload])

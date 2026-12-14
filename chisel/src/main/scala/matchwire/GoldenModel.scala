@@ -45,7 +45,7 @@ object GoldenModel {
   }
 
   case class GlobalCfg(
-    fifoDepth:   Int = 8,
+    fifoDepth:   Int = 4,
     crcPoly:     Int = 0x1021,
     crcInitOnes: Boolean = false,
     crcXorout:   Boolean = false

@@ -36,8 +36,8 @@ module tcam_bank_formal (
   always @(*) begin
     if (!f_past_valid) assume (reset);
 
-    // Combinational write-lock reject invariant (unbounded)
-    assert (io_wrRejected == (io_wrEn && io_locked));
+    // Combinational write-lock & bounds reject invariant (unbounded)
+    assert (io_wrRejected == (io_wrEn && (io_locked || (io_wrIdx >= 4'd12))));
     if (!io_hit) assert (io_action == 28'd0);
   end
 
@@ -56,23 +56,23 @@ module tcam_bank_formal (
     end
   end
 
-  // Shadow model in BMC verifying lowest-index priority resolution across all 16 wildcard rules
+  // Shadow model in BMC verifying lowest-index priority resolution across all 12 wildcard rules
 `ifdef BMC_PRIO
-  reg [19:0] f_kv    [0:15];
-  reg [19:0] f_km    [0:15];
-  reg        f_valid [0:15];
-  reg [27:0] f_act   [0:15];
+  reg [19:0] f_kv    [0:11];
+  reg [19:0] f_km    [0:11];
+  reg        f_valid [0:11];
+  reg [27:0] f_act   [0:11];
 
   integer k;
   always @(posedge clock) begin
     if (reset) begin
-      for (k = 0; k < 16; k = k + 1) begin
+      for (k = 0; k < 12; k = k + 1) begin
         f_kv[k]    <= 20'd0;
         f_km[k]    <= 20'd0;
         f_valid[k] <= 1'b0;
         f_act[k]   <= 28'd0;
       end
-    end else if (io_wrEn && !io_locked) begin
+    end else if (io_wrEn && !io_locked && (io_wrIdx < 4'd12)) begin
       f_kv[io_wrIdx]    <= io_wrData[19:0];
       f_km[io_wrIdx]    <= io_wrData[39:20];
       f_valid[io_wrIdx] <= io_wrData[40];
@@ -88,7 +88,7 @@ module tcam_bank_formal (
     f_exp_hit = 1'b0;
     f_exp_idx = 4'd0;
     f_exp_act = 28'd0;
-    for (j = 15; j >= 0; j = j - 1) begin
+    for (j = 11; j >= 0; j = j - 1) begin
       if (f_valid[j] && (((io_liveKey ^ f_kv[j]) & f_km[j]) == 20'd0)) begin
         f_exp_hit = 1'b1;
         f_exp_idx = j[3:0];
@@ -106,9 +106,10 @@ module tcam_bank_formal (
   end
 `endif
 
-  // Cover hitting a non-zero rule index while rule 0 doesn't match
+  // Cover hitting non-zero rule indices including last slot 11 while lower rules don't match
   always @(posedge clock) begin
     cover (f_past_valid && !reset && io_hit && (io_matchedIdx == 4'd5));
+    cover (f_past_valid && !reset && io_hit && (io_matchedIdx == 4'd11));
   end
 `endif
 

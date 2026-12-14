@@ -20,7 +20,7 @@ object MatchWireVerifier {
   import MatchWireSpec._
 
   case class VerifyConfig(
-    bankCapacity:        Int = 16,
+    bankCapacity:        Int = 12,
     requireReturnToIdle: Boolean = true,
     t0:                  Int = 0,
     t1:                  Int = 0,
@@ -337,19 +337,19 @@ object VerifyAllProtocols extends App {
   import MatchWireVerifier._
 
   private val protocols = Seq(
-    ("UART TX (8N1)", Protocols.uartTxRules(), VerifyConfig(16)),
-    ("UART RX (8N1 + Glitch Filter)", Protocols.uartRxRules(), VerifyConfig(16)),
-    ("SPI Master Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(16)),
-    ("SPI Master Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(16)),
-    ("I2C Master TX (Open-Drain + Stretch)", Protocols.i2cMasterTxRules(), VerifyConfig(16, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-    ("Photonic Coincidence Strobe", Protocols.photonicCoincidenceRules(), VerifyConfig(16)),
-    ("WS2812B PWM TX", Protocols.ws2812bTxRules(), VerifyConfig(16)),
-    ("IEEE 802.3 Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(16)),
-    ("1-Wire Open-Drain Master", Protocols.oneWireMasterTxRules(), VerifyConfig(16, openDrainA = true, odMaskEnabled = true)),
-    ("PS/2 Async External-Clock RX", Protocols.ps2RxRules(), VerifyConfig(16)),
-    ("USB-LS NRZI + Bit-Stuffing TX", Protocols.usbNrziStuffTxRules(), VerifyConfig(16)),
-    ("Photonic Coincidence + Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(16)),
-    ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32))
+    ("UART TX (8N1)", Protocols.uartTxRules(), VerifyConfig(12)),
+    ("UART RX (8N1 + Glitch Filter)", Protocols.uartRxRules(), VerifyConfig(12)),
+    ("SPI Master Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
+    ("SPI Master Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
+    ("I2C Master TX (2x24 Open-Drain)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+    ("Photonic Coincidence Strobe", Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
+    ("WS2812B PWM TX", Protocols.ws2812bTxRules(), VerifyConfig(12)),
+    ("IEEE 802.3 Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(12)),
+    ("1-Wire Open-Drain Master", Protocols.oneWireMasterTxRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
+    ("PS/2 Async External-Clock RX", Protocols.ps2RxRules(), VerifyConfig(12)),
+    ("USB-LS NRZI + Bit-Stuff (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
+    ("Photonic Coincidence + Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
+    ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24))
   )
 
   var anyFailure = false

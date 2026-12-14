@@ -11,9 +11,9 @@
 
 ---
 
-## 1. High-Level Topology: Decoupled & Gangable `4×16 ↔ 2×32 ↔ 1×64` Architecture
+## 1. High-Level Topology: Decoupled & Gangable `4×12 ↔ 2×24 ↔ 1×48` Architecture
 
-Instead of a monolithic 64-rule CAM with wide routing and a 64-to-1 priority encoder on `sg13cmos5l`'s 4 thin metal layers, MatchWire tiles **4 identical 16-rule `TcamBank` blocks** decoupled from **4 identical `EngineDatapath` blocks (`E0..E3`)**, connected through a dynamic ganging network:
+Instead of a monolithic 48-rule CAM with wide routing and a 48-to-1 priority encoder on `sg13cmos5l`'s 4 thin metal layers, MatchWire tiles **4 identical 12-rule `TcamBank` blocks** decoupled from **4 identical `EngineDatapath` blocks (`E0..E3`)**, connected through a dynamic ganging network:
 
 ```text
                        ┌──────────────────────────────┐
@@ -23,15 +23,15 @@ Instead of a monolithic 64-rule CAM with wide routing and a 64-to-1 priority enc
                        └──┬───────┬───────┬───────┬───┘
                           ▼       ▼       ▼       ▼
                       ┌───────┐┌───────┐┌───────┐┌───────┐
-   Match Key Muxes ──►│Bank 0 ││Bank 1 ││Bank 2 ││Bank 3 │  ◄─ 4 × 16 ternary rules (0/1/X)
-   (merge_01/23/all)  │16 rul ││16 rul ││16 rul ││16 rul │     1-cycle parallel match
+   Match Key Muxes ──►│Bank 0 ││Bank 1 ││Bank 2 ││Bank 3 │  ◄─ 4 × 12 ternary rules (0/1/X)
+   (merge_01/23/all)  │12 rul ││12 rul ││12 rul ││12 rul │     1-cycle parallel match
                       └───┬───┘└───┬───┘└───┬───┘└───┬───┘
                           └───┬────┘        └───┬────┘       ◄─ 2-level priority mux tree:
-                              ▼                 ▼               4×16 | 2×32 | 1×32+2×16 | 1×64
+                              ▼                 ▼               4×12 | 2×24 | 1×24+2×12 | 1×48
                       ┌──────────────────────────────────┐
                       │  EngineDatapath E0, E1, E2, E3   │
                       │  (state, timer, sr, aux, crc,    │
-                      │   8-deep TX/RX FIFOs, timestamp) │
+                      │   4-deep TX/RX FIFOs, timestamp) │
                       └───────────────┬──────────────────┘
                                       │
           ┌───────────────────────────┴───────────────────────────┐
@@ -51,13 +51,13 @@ Instead of a monolithic 64-rule CAM with wide routing and a 64-to-1 priority enc
 ### Dynamic Bank Ganging (`merge_01`, `merge_23`, `merge_all`)
 Because `TcamBank` (pure combinational matcher + rule storage) is decoupled in Chisel from `EngineDatapath`, ganging routes **both** the 20-bit Match Key inputs and the resolved 28-bit Action Vector outputs:
 
-* **`4×16` (`merge_01 = 0, merge_23 = 0, merge_all = 0`):** `Bank i` receives `E i`'s 20-bit Match Key and drives `E i` independently. Four concurrent protocols run in parallel.
-* **`2×32` or `1×32 + 2×16` (`merge_01 = 1` and/or `merge_23 = 1`):**
+* **`4×12` (`merge_01 = 0, merge_23 = 0, merge_all = 0`):** `Bank i` receives `E i`'s 20-bit Match Key and drives `E i` independently. Four concurrent protocols run in parallel.
+* **`2×24` or `1×24 + 2×12` (`merge_01 = 1` and/or `merge_23 = 1`):**
   * When `merge_01 = 1`, `Bank 1` receives **`E0`'s** live 20-bit Match Key (not `E1`'s).
   * `E0` receives `bank0_hit ? bank0_act : (bank1_hit ? bank1_act : NOP)` (`Bank 0` has priority over `Bank 1`).
   * `E1` receives `hit = 0` (datapath stays frozen).
   * `merge_23 = 1` works symmetrically for `E2` + `Bank 3` (`E3` frozen).
-* **`1×64` (`merge_all = 1`, requires `merge_01 = 1, merge_23 = 1`):**
+* **`1×48` (`merge_all = 1`, requires `merge_01 = 1, merge_23 = 1`):**
   * `Bank 1..3` all receive `E0`'s live 20-bit Match Key.
   * Resolved actions merge through a 2-level priority tree `(Bank0 | Bank1) | (Bank2 | Bank3)` into `E0`; `E1..E3` stay frozen.
 
@@ -132,7 +132,7 @@ Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
 * **`aux[3:0]` + `AUX_cfg[3:0]`:** Separate 4-bit auxiliary counter with its own dedicated reload preset `AUX_cfg` (e.g., bit-stuffing run-length tracking independent of `bitcnt`).
 * **`sr[7:0]` + `CONST_cfg[7:0]` + `last_sampled_bit`:** 8-bit shift register (configurable `msb_first`) and 1-bit `same_bit = (inA == last_sampled_bit)` comparator for NRZI, Manchester, and bit-stuffing.
 * **`crc[15:0]`:** 16-bit programmable LFSR with shared `crc_poly[15:0]`, 1-bit `crc_init_ones` (seeds `0xFFFF` vs `0x0000` on `RESET`), and 1-bit `crc_xorout` (optional bitwise invert on `LOAD_CRC_LO/HI`).
-* **8-deep TX FIFO & 8-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
+* **4-deep TX FIFO & 4-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
 * **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable over Host SPI (`0x08/0x09`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` for tear-free `LOAD_TIMER_HI`).
 * **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
 
@@ -212,18 +212,18 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 ### Estimated Rule Counts
 | Protocol / Demo | Rules | Bank Config | Notes |
 | :--- | :---: | :---: | :--- |
-| SPI Master (any CPOL/CPHA) | ~5 | 1×16 | Single `SHIFT` handles full-duplex TX/RX |
-| UART TX | ~5 | 1×16 | `T0` baud timer, `LOAD_TX`, start/data/stop |
-| UART RX (with glitch filter) | ~7 | 1×16 | `T1 = 0.5T` start-bit center sample + `T0 = 1.0T` |
-| I²C Master (open-drain + clock stretch + ACK/NACK) | ~13 | 1×16 | Full TX+RX+Repeated START ~20–24 rules in `2×32` bank |
-| Photonic Coincidence Window + 1-Cycle Switch Strobe | ~7 | 1×16 | Cross-engine `ev_bus` triggers SPI DAC + UART log |
-| **Stretch:** WS2812B, Manchester TX, 1-Wire Master, PS/2 RX, Photonic Timestamp, Framed CRC-16 Packet | 5–19 | `1×16` / `2×32` | Uses `same_bit`, `aux`, `crc_poly`, and atomic 16-bit `timestamp` |
+| SPI Master (any CPOL/CPHA) | 6 | 1×12 | Single `SHIFT` handles full-duplex TX/RX |
+| UART TX | 7 | 1×12 | `T0` baud timer, `LOAD_TX`, start/data/stop |
+| UART RX (with glitch filter) | 6 | 1×12 | `T1 = 0.5T` start-bit center sample + `T0 = 1.0T` |
+| I²C Master (open-drain + clock stretch + ACK) | 14 | 2×24 | Full TX+RX+Repeated START fits cleanly in `2×24` |
+| Photonic Coincidence Window + 1-Cycle Switch Strobe | 8 | 1×12 | Cross-engine `ev_bus` triggers SPI DAC + UART log |
+| **Stretch:** WS2812B, Manchester TX, 1-Wire Master, PS/2 RX, USB-LS NRZI+Stuff, Photonic Timestamp, Framed CRC-16 Packet | 5–19 | `1×12` / `2×24` | Uses `same_bit`, `aux`, `crc_poly`, and atomic 16-bit `timestamp` |
 
-### Realistic Area Budget (`ihp-sg13cmos5l`, `8×4` Tiles ≈ 1.1–1.22 mm²)
-* **TCAM storage (64 rules × 69 FFs):** ~4,416 FFs
+### Realistic Area Budget (`ihp-sg13cmos5l`, `8×4` Tiles ≈ 1.21 mm² Core)
+* **TCAM storage (48 rules × 69 FFs):** ~3,312 FFs
 * **4 datapaths + 4-deep TX/RX FIFOs + Host SPI + syncs + safety:** ~1,100 FFs
-* **Total Flip-Flops:** ~5,500–5,600 FFs (~290k µm² at ~52 µm²/FF)
-* **Combinational logic + halo + PDN + CTS + hold buffers:** Expected **~50–60% post-PnR utilization**, empirically calibrated via a 1-engine LibreLane CI build in Week 1.
+* **Total Flip-Flops:** ~4,400–4,600 FFs (~220k µm² sequential area)
+* **Combinational logic + halo + PDN + CTS + hold buffers:** Calibrated from `4×4` (`35.6%`) and the `8×4` `4×16` depth-8 test (`71.2%` post-CTS, `104.61%` `Metal3` congestion in `49203431773`) → **`4×12` depth-4 (`PL_TARGET_DENSITY_PCT: 50`) targets ~50–55% post-CTS utilization** with clean single-layer `Metal3` horizontal routing.
 
 ### Layered Verification Plan
 1. **Differential Fuzzing (`ChiselSim` + Verilator):** ~50-line Scala Golden Simulator vs. RTL over 100k+ cycles of randomized programs and pin waveforms, plus `verilator --lint-only -Wall` static checks.
@@ -240,7 +240,7 @@ See [ROADMAP.md](ROADMAP.md) for the live milestone tracker and exit gates.
 | Week | Dates | Milestone & Status |
 | :---: | :--- | :--- |
 | **W1** | Dec 14–20 | ✅ **Done:** Repo + cloud CI setup, 1-engine (`1×16`) calibration RTL, 10k differential fuzzer, SymbiYosys formal proofs, and passing `4×4` LibreLane GDS (`58.74 MHz` worst corner, `35.6%` utilization, 0 DRC/LVS, `3/3` GLS). |
-| **W2** | Dec 21–27 | ✅ **Core Done (`8×4` GDS Running):** Scaled to `4×16`/`2×32`/`1×64` on `8×4` tiles, balanced-tree TCAM, 8-deep FIFOs, atomic 16-bit timestamp, `MatchWireVerifier`, 13 protocols + 4-engine concurrent test, Python Host SDK, and fast-iteration CI. |
-| **W3** | Dec 28–Jan 3 | Formal ganging equivalence proof (`bank_ganging.sby`), `cocotbext-i2c`, `1×64` showcase protocol, RP2040 bring-up adapter. |
+| **W2** | Dec 21–27 | ✅ **Core Done (`8×4` `4×12` GDS Next):** `4×16` depth-8 (`49203431773`) hit `104.6%` `Metal3` horizontal congestion at `71.2%` post-CTS; pivoted to `4×12`/`2×24`/`1×48` with depth-4 FIFOs + `PL_TARGET_DENSITY_PCT: 50`, balanced-tree TCAM, atomic 16-bit timestamp, `MatchWireVerifier`, 13 protocols + 4-engine concurrent test, and Python Host SDK. |
+| **W3** | Dec 28–Jan 3 | Formal ganging equivalence proof (`bank_ganging.sby`), `cocotbext-i2c`, `1×48` showcase protocol, RP2040 bring-up adapter. |
 | **W4** | Jan 4–10 | 100k-cycle differential fuzzing, expanded `GATES=yes` GLS regression, `tapeout-rc1` physical signoff. |
 | **W5** | Jan 11–18 | **RTL Freeze Jan 13.** Final report & `tapeout-v1.0` submission before Jan 18, 11:59 pm AoE. |

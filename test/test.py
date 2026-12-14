@@ -104,12 +104,15 @@ async def commit_rule(spi, rule_idx, rule_bytes):
     await spi_xfer(spi, [CMD_COMMIT_RULE, rule_idx])
 
 
-async def load_program(spi, rules):
+async def load_program(spi, rules, rules_per_bank=12):
     for i, r in enumerate(rules):
-        await commit_rule(spi, i, r)
+        rule_idx = ((i // rules_per_bank) << 4) | (i % rules_per_bank)
+        await commit_rule(spi, rule_idx, r)
     blank = pack_rule(valid=False)
-    for i in range(len(rules), 16):
-        await commit_rule(spi, i, blank)
+    num_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+    for i in range(len(rules), num_banks * rules_per_bank):
+        rule_idx = ((i // rules_per_bank) << 4) | (i % rules_per_bank)
+        await commit_rule(spi, rule_idx, blank)
 
 
 async def setup_dut(dut):
@@ -271,9 +274,9 @@ async def test_multi_engine_and_ganging(dut):
     t1 = (t1_hi << 8) | t1_lo
     assert ((t1 - t0) & 0xFFFF) >= 300, f"Timestamp delta too small: t0={t0}, t1={t1}"
 
-    # 2. Test 2x32 Bank 0+1 ganging (rule in Bank 1 index 16 drives E0!) + concurrent E2
+    # 2. Test 2x24 Bank 0+1 ganging (rule in Bank 1 index 16 drives E0!) + concurrent E2
     blank = pack_rule(valid=False)
-    for i in range(16):
+    for i in range(12):
         await commit_rule(spi, i, blank)
     await commit_rule(spi, 16, pack_rule(*make_key(state=0), True, next_state=2, out_a=2))
     await commit_rule(spi, 17, pack_rule(*make_key(state=2), True, next_state=2, out_a=2))

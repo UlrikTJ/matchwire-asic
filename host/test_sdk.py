@@ -84,3 +84,19 @@ def test_host_spi_command_serialization():
 
     assert host.pop_rx(3) == 0x5A
     assert frames[-1] == [SpiCmd.POP_RX, 0x03, 0x00]
+
+
+def test_ganged_load_program_4x12_bank_mapping():
+    committed_indices = []
+
+    def fake_xfer(data):
+        if data[0] == SpiCmd.COMMIT_RULE:
+            committed_indices.append(data[1])
+        return [0] * len(data)
+
+    host = MatchWireHost(fake_xfer)
+    sample_rules = [pack_rule(valid=True, next_state=i % 4) for i in range(15)]
+    host.load_program(0, sample_rules, rules_per_bank=12)
+
+    # Bank 0 uses 0..11, Bank 1 uses 16..27 (cleared tail 19..27); slots 12..15 never touched!
+    assert committed_indices == list(range(0, 12)) + list(range(16, 28))

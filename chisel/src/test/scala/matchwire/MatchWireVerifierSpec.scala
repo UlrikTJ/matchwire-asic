@@ -12,20 +12,20 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
 
   it should "prove every built-in protocol cleanly passes without errors or warnings" in {
     val checks = Seq(
-      ("UART TX", Protocols.uartTxRules(), VerifyConfig(16)),
-      ("UART RX", Protocols.uartRxRules(), VerifyConfig(16)),
-      ("SPI Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(16)),
-      ("SPI Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(16)),
-      ("I2C Master TX", Protocols.i2cMasterTxRules(), VerifyConfig(16)),
-      ("Photonic Coincidence", Protocols.photonicCoincidenceRules(), VerifyConfig(16)),
-      ("WS2812B TX", Protocols.ws2812bTxRules(), VerifyConfig(16)),
-      ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(16)),
-      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(16)),
-      ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(16)),
-      ("USB-LS NRZI+Stuff TX", Protocols.usbNrziStuffTxRules(), VerifyConfig(16)),
-      ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(16)),
-      ("Framed CRC-16 Packet TX (2x32)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(32)),
-      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(16, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true))
+      ("UART TX", Protocols.uartTxRules(), VerifyConfig(12)),
+      ("UART RX", Protocols.uartRxRules(), VerifyConfig(12)),
+      ("SPI Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
+      ("SPI Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
+      ("I2C Master TX (2x24)", Protocols.i2cMasterTxRules(), VerifyConfig(24)),
+      ("Photonic Coincidence", Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
+      ("WS2812B TX", Protocols.ws2812bTxRules(), VerifyConfig(12)),
+      ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(12)),
+      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(12)),
+      ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(12)),
+      ("USB-LS NRZI+Stuff TX (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
+      ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
+      ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
+      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true))
     )
 
     for ((label, rules, cfg) <- checks) {
@@ -39,10 +39,10 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "detect bank capacity overflow" in {
-    val rules = Seq.fill(17)(Rule(Key(state = Some(0)), Act(0)))
-    val report = MatchWireVerifier.verify(rules, VerifyConfig(bankCapacity = 16))
+    val rules = Seq.fill(13)(Rule(Key(state = Some(0)), Act(0)))
+    val report = MatchWireVerifier.verify(rules, VerifyConfig(bankCapacity = 12))
     report.isClean should be (false)
-    report.errors.exists(_.contains("exceeding bankCapacity=16")) should be (true)
+    report.errors.exists(_.contains("exceeding bankCapacity=12")) should be (true)
   }
 
   it should "detect physically unsatisfiable edge+level keys" in {
