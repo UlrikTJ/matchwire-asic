@@ -44,6 +44,7 @@ jobs:
           sby -f sync_fifo.sby
           sby -f tcam_bank.sby
           sby -f safety_interlock.sby
+          sby -f bank_ganging.sby
 
       - name: Upload SBY counterexamples and logs on failure
         if: failure()
@@ -54,3 +55,4 @@ jobs:
             formal/sync_fifo_*
             formal/tcam_bank_*
             formal/safety_interlock_*
+            formal/bank_ganging_*

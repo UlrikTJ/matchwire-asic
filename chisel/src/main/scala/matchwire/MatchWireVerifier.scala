@@ -6,7 +6,7 @@ import scala.collection.mutable
  * Compile-time / pre-bitstream Static Rule Verifier for MatchWire TCAM rule programs.
  *
  * Uses exact 20-bit ternary cube algebra + physical input edge constraints to prove:
- *   1. Capacity & bounds: program fits within configured TCAM bank capacity (16 / 32 / 64 rules).
+ *   1. Capacity & bounds: program fits within configured TCAM bank capacity (12 / 24 / 48 rules).
  *   2. Physical satisfiability: rules cannot require impossible pin states (e.g., inARise=1 & inA=0).
  *   3. Exact multi-rule shadowing: no rule is dead/subsumed by the union of higher-priority rules.
  *   4. Cross-cutting overlap detection: flags ambiguous overlaps where neither rule subsumes the other.
@@ -349,7 +349,9 @@ object VerifyAllProtocols extends App {
     ("PS/2 Async External-Clock RX", Protocols.ps2RxRules(), VerifyConfig(12)),
     ("USB-LS NRZI + Bit-Stuff (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
     ("Photonic Coincidence + Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
-    ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24))
+    ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
+    ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+    ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12))
   )
 
   var anyFailure = false

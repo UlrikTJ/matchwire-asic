@@ -120,16 +120,16 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     }
   }
 
-  // Bank write locking (accounts for active ganged master)
-  val bankLocked = Wire(Vec(n, Bool()))
-  bankLocked(0) := runEn(0)
-  if (n >= 2) {
-    bankLocked(1) := Mux(merge01, runEn(0), runEn(1))
-  }
-  if (n == 4) {
-    bankLocked(2) := Mux(mergeAll && merge01 && merge23, runEn(0), runEn(2))
-    bankLocked(3) := Mux(mergeAll && merge01 && merge23, runEn(0), Mux(merge23, runEn(2), runEn(3)))
-  }
+  // Bank write locking, Match-Key input muxing, and 2-level Action priority muxing
+  val (bankLocked, engHit, engAction) = BankGanging.connect(
+    n = n,
+    runEn = runEn,
+    merge01 = merge01,
+    merge23 = merge23,
+    mergeAll = mergeAll,
+    banks = banks,
+    engLiveKeys = engines.map(_.io.liveKey)
+  )
 
   val wrBankIdx = spi.io.ruleWrIdx(5, 4)
   val wrRuleIdx = spi.io.ruleWrIdx(3, 0)
@@ -148,46 +148,9 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     }
   }
 
-  // Dynamic Match-Key input muxing and 2-level Action priority muxing
-  if (n == 1) {
-    banks(0).io.liveKey := engines(0).io.liveKey
-    engines(0).io.hit    := banks(0).io.hit
-    engines(0).io.action := banks(0).io.action
-  } else if (n == 2) {
-    val key0 = engines(0).io.liveKey
-    val key1 = engines(1).io.liveKey
-    banks(0).io.liveKey := key0
-    banks(1).io.liveKey := Mux(merge01, key0, key1)
-
-    engines(0).io.hit    := banks(0).io.hit || (merge01 && banks(1).io.hit)
-    engines(0).io.action := Mux(banks(0).io.hit, banks(0).io.action, banks(1).io.action)
-
-    engines(1).io.hit    := !merge01 && banks(1).io.hit
-    engines(1).io.action := banks(1).io.action
-  } else {
-    val gAll = mergeAll && merge01 && merge23
-    val key0 = engines(0).io.liveKey
-    banks(0).io.liveKey := key0
-    banks(1).io.liveKey := Mux(merge01, key0, engines(1).io.liveKey)
-    banks(2).io.liveKey := Mux(gAll, key0, engines(2).io.liveKey)
-    banks(3).io.liveKey := Mux(gAll, key0, Mux(merge23, engines(2).io.liveKey, engines(3).io.liveKey))
-
-    val hit01 = banks(0).io.hit || (merge01 && banks(1).io.hit)
-    val act01 = Mux(banks(0).io.hit, banks(0).io.action, banks(1).io.action)
-    val hit23 = banks(2).io.hit || (merge23 && banks(3).io.hit)
-    val act23 = Mux(banks(2).io.hit, banks(2).io.action, banks(3).io.action)
-
-    engines(0).io.hit    := hit01 || (gAll && hit23)
-    engines(0).io.action := Mux(hit01, act01, act23)
-
-    engines(1).io.hit    := !merge01 && banks(1).io.hit
-    engines(1).io.action := banks(1).io.action
-
-    engines(2).io.hit    := !gAll && hit23
-    engines(2).io.action := act23
-
-    engines(3).io.hit    := !gAll && !merge23 && banks(3).io.hit
-    engines(3).io.action := banks(3).io.action
+  for (e <- 0 until n) {
+    engines(e).io.hit    := engHit(e)
+    engines(e).io.action := engAction(e)
   }
 
   // Wire engines, crossbar, and FIFOs
@@ -325,4 +288,5 @@ object EmitFormal extends App {
   VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
   VerilogEmitter.emitTo(new TcamBank(12), "../formal/TcamBank.v")
   VerilogEmitter.emitTo(new PinCrossbarSafety(4), "../formal/PinCrossbarSafety.v")
+  VerilogEmitter.emitTo(new BankGangingCluster(12), "../formal/BankGangingCluster.v")
 }

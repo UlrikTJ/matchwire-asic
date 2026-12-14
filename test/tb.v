@@ -23,9 +23,18 @@ module tb ();
   reg [3:0] proto_in_hi;
   reg [7:0] uio_in;
 
+  // Optional open-drain I2C bus bridge on uio[1:0] for cocotbext-i2c I2cMemory tests
+  reg       i2c_bus_en;
+  reg       i2c_sda_slave_o;
+  reg       i2c_scl_slave_o;
+
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
+
+  wire       i2c_sda_bus = (~(uio_oe[0] & ~uio_out[0])) & i2c_sda_slave_o;
+  wire       i2c_scl_bus = (~(uio_oe[1] & ~uio_out[1])) & i2c_scl_slave_o;
+  wire [7:0] uio_in_eff  = i2c_bus_en ? {uio_in[7:2], i2c_scl_bus, i2c_sda_bus} : uio_in;
 
   wire [7:0] ui_in = {proto_in_hi, uart_rx_pin, host_mosi, host_cs_n, host_sclk};
   wire host_miso   = uo_out[0];
@@ -35,7 +44,7 @@ module tb ();
   tt_um_matchwire user_project (
       .ui_in  (ui_in),
       .uo_out (uo_out),
-      .uio_in (uio_in),
+      .uio_in (uio_in_eff),
       .uio_out(uio_out),
       .uio_oe (uio_oe),
       .ena    (ena),

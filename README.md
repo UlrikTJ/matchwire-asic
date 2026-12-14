@@ -42,7 +42,7 @@
 
 ---
 
-## Verified Protocols (13 Built-In Rule Programs)
+## Verified Protocols (15 Built-In Rule Programs)
 
 All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocols.scala), are statically checked by [MatchWireVerifier](chisel/src/main/scala/matchwire/MatchWireVerifier.scala), and are simulated cycle-by-cycle in [MatchWireProtocolSpec.scala](chisel/src/test/scala/matchwire/MatchWireProtocolSpec.scala) / [test.py](test/test.py):
 
@@ -60,6 +60,8 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 | **Photonic Coincidence Strobe** | `1×12` | 8 | Fast `inA`/`inB` coincidence window (`T0`) -> deterministic strobe (`T1`) + `Ev0` |
 | **Photonic Coincidence + ΔT Timestamp** | `1×12` | 11 | Atomic 16-bit `ts_capture_mode` (`LoadTimerLo`/`Hi`) across rollover |
 | **Framed Packet TX + CRC-16/CCITT** | `2×24` | 19 | Spans **Bank 0 + Bank 1**, `constCfg` SOF/EOF, `CrcOp.StepSrBit`, Host IRQ |
+| **I²C Bidir Master (W + R + RSTART)** | `1×48` | 42 | Spans **all 4 banks (32 states)**, Repeated-START, Master ACK/NACK, stretch, verified vs `cocotbext-i2c` `I2cMemory` |
+| **I²S Stereo Audio TX (Left-Justified)** | `1×12` | 10 | `SD`/`BCLK`/`LRCLK` streaming, back-to-back zero-gap alternating Left/Right samples |
 | **4-Engine Concurrent Demo** | `4×12` | 4 banks | UART TX (`E0`) + SPI Mode 0 (`E1`) + 1-Wire Open-Drain (`E2`) + Photonic ΔT (`E3`) |
 
 ---
@@ -73,9 +75,9 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 
 ### Verification Stack
 1. **Static Rule Verification (`MatchWireVerifier`):** Algebraic cube solver checking every built-in protocol before execution.
-2. **Cycle-Accurate Differential Fuzzing:** 10,000 randomized single-engine cycles (depth-4 FIFOs + timestamp) + 5,000 randomized 4-bank ganging cycles (`4×12`/`2×24`/`1×48`) matched cycle-by-cycle against [GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala).
-3. **Dual-Simulator Protocol & Pin Suites:** ChiselSim + Verilator 5.055 (`-Wall`, 0 warnings), `cocotb` on Verilator, and `cocotb` + `cocotbext-{spi,uart}` on Icarus Verilog.
-4. **SymbiYosys Unbounded Formal Proofs:** [sync_fifo.sby](formal/sync_fifo.sby) (depth 4), [tcam_bank.sby](formal/tcam_bank.sby) (12-rule `smtbmc bitwuzla`), and [safety_interlock.sby](formal/safety_interlock.sby) (4-engine pad-edge open-drain theorem).
+2. **Cycle-Accurate Differential Fuzzing:** 50,000 randomized single-engine cycles (depth-4 FIFOs + timestamp + randomized CRC polynomials + watchdog) + 25,000 randomized 4-bank ganging cycles (`4×12`/`2×24`/`1×48`, cross-engine `evBus`, FIFOs, and timestamps) matched cycle-by-cycle against [GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala).
+3. **Dual-Simulator Protocol & Pin Suites:** ChiselSim + Verilator 5.055 (`-Wall`, 0 warnings), `cocotb` on Verilator, and `cocotb` + `cocotbext-{spi,uart,i2c}` (including stretching `I2cMemory` EEPROM) on Icarus Verilog.
+4. **SymbiYosys Unbounded Formal Proofs (11 Tasks):** [sync_fifo.sby](formal/sync_fifo.sby) (depth 4), [tcam_bank.sby](formal/tcam_bank.sby) (12-rule `smtbmc bitwuzla`), [safety_interlock.sby](formal/safety_interlock.sby) (4-engine pad-edge open-drain theorem), and [bank_ganging.sby](formal/bank_ganging.sby) (`4×12`/`2×24`/`1×48` monolithic 48-rule equivalence & lock propagation).
 5. **Gate-Level Simulation (`GATES=yes`) & Precheck:** Verified in Tiny Tapeout CI against the synthesized standard-cell netlist.
 
 ---
@@ -83,9 +85,9 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 ## Repository Structure & Quickstart
 
 ```text
-├── chisel/src/main/scala/matchwire/   # Chisel 7 RTL, MatchWireDsl, Protocols, GoldenModel, Static Verifier
-├── chisel/src/test/scala/matchwire/   # Unit + Fuzzing, Protocol, and Static Verifier test suites
-├── formal/                            # SymbiYosys formal harnesses (SyncFifo, TcamBank, PinCrossbarSafety)
+├── chisel/src/main/scala/matchwire/   # Chisel 7 RTL, BankGanging, MatchWireDsl, Protocols, GoldenModel, Verifier
+├── chisel/src/test/scala/matchwire/   # Unit + 75k Fuzzing, Protocol, and Static Verifier test suites
+├── formal/                            # SymbiYosys formal harnesses (SyncFifo, TcamBank, SafetyInterlock, BankGanging)
 ├── host/                              # Python / MicroPython host SDK (matchwire_sdk.py + pytest suite)
 ├── src/                               # Generated Verilog (MatchWireTop.v), TT wrapper (project.v), LibreLane config
 ├── test/                              # Dual-simulator cocotb / cocotbext tests + Gate-Level Simulation harness
@@ -106,7 +108,7 @@ All protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocol
 - **Run SymbiYosys formal proofs:**
   ```sh
   cd chisel && sbt --batch "runMain matchwire.EmitFormal"
-  cd ../formal && sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby
+  cd ../formal && sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby && sby -f bank_ganging.sby
   ```
 - **Trigger LibreLane `8×4` GDS build on GitHub Actions:** `gh workflow run gds.yaml --ref main` (or push a `gds-*` / `tapeout-*` tag).
 

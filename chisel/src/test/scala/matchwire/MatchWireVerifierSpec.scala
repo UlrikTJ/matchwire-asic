@@ -25,7 +25,9 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
       ("USB-LS NRZI+Stuff TX (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
       ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
       ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x32Rules(), VerifyConfig(24)),
-      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true))
+      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+      ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = 4, t1 = 4, bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
+      ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12))
     )
 
     for ((label, rules, cfg) <- checks) {

@@ -35,21 +35,23 @@
 
 ---
 
-## Week 3 (Dec 28, 2026 – Jan 3, 2027) — Deep Formal Equivalence, I²C Verification & Bring-Up Tooling
+## Week 3 (Dec 28, 2026 – Jan 3, 2027 — Accelerated) — Deep Formal Equivalence, `cocotbext-i2c`, & `1×48` Protocols
 
-- **Targets:**
-  - **4th SymbiYosys Proof (`bank_ganging.sby`):** Formally prove equivalence across `4×12`, `2×24` (`merge01` / `merge23`), and `1×48` (`mergeAll`) configurations (lowest global rule index wins, write-lock propagates across merged partner banks, frozen banks hold state).
-  - **`cocotbext-i2c` Independent Slave Test:** Add external `cocotbext-i2c` validation inside `test/test.py` alongside `cocotbext-spi` and `cocotbext-uart`.
-  - **1–2 High-Value Protocol Additions:** Consider `I²S` stereo audio TX, `CAN` / `HDLC` bit-stuffed frame RX, or `1×48` mega-table protocol showcase (>24 rules across all 4 banks, such as full stateful I²C Master+Repeated-START TX/RX or USB-LS packet handshake).
+- **Completed Early (While `8×4` `4×12` GDS Routes):**
+  - **4th SymbiYosys Proof (`bank_ganging.sby`):** Extracted shared `BankGanging.connect` helper and formally proved `4×12`, `2×24` (`merge01` / `merge23`), and `1×48` (`mergeAll`) equivalence against a monolithic 48-rule shadow TCAM model, plus unbounded write-lock propagation and frozen-partner isolation (`prove`, `bmc_equiv`, `cover`).
+  - **`1×48` & `1×12` Protocol Additions (15 Verified Protocols):** Added 42-rule `1×48` Bidirectional I²C Master (multi-byte Write → Repeated-START → Read w/ Master ACK/NACK & clock stretching across all 4 banks / 32 states) and 10-rule Left-Justified I²S Stereo Audio TX, both strictly verified by `MatchWireVerifier` and simulated end-to-end.
+  - **`cocotbext-i2c` Independent Slave Test:** Added `I2cMemory` EEPROM transaction verification with 20-cycle slave clock stretching (`test_i2c_bidir_with_cocotbext_memory`) across both Verilator and Icarus `cocotb` suites (plus `host/matchwire_sdk.py` 4-bank loader test).
+  - **75,000-Cycle Differential Fuzzing:** Scaled `MatchWireUnitSpec` differential fuzzing to `50,000` single-bank cycles (randomized CRC polys, MSB/LSB, watchdog faults, FIFO pressure) + `25,000` 4-bank ganged cluster cycles (`evBus`, FIFOs, timestamps, all 5 merge configurations).
+- **Remaining Week 3 Target:**
   - **MicroPython / RP2040 Tiny Tapeout Bring-Up Script:** Wrap `host/matchwire_sdk.py` with TT demo board RP2040 `machine.SPI` adapter for Day-1 lab bring-up when chips return.
 
 ---
 
-## Week 4 (Jan 4–10, 2027) — Stress Fuzzing, Full GLS Coverage & Pre-Freeze Calibration
+## Week 4 (Jan 4–10, 2027) — Full GLS Coverage, Host Bitstream Export & Pre-Freeze Calibration
 
 - **Targets:**
-  - **100k-Cycle Differential Fuzzing:** Extend `MatchWireUnitSpec` differential runs (covering concurrent `ev_bus` cross-triggers, CRC-16 variants, simultaneous FIFO push/pop bursts, watchdog recovery, and `1×48` ganging) to 100,000+ cycles in CI.
-  - **Expanded `GATES=yes` GLS Regression:** Run multi-protocol Gate-Level Simulation (UART + SPI + I²C + Photonic Timestamp + Ganging + Mid-Frame `rst_n` recovery) on the routed `8×4` netlist.
+  - **Verified Scala → SDK Bitstream Exporter:** Export verified `MatchWireDsl` rule tables directly to JSON/Python payloads so host scripts and verified Scala rules remain single-source-of-truth.
+  - **Expanded `GATES=yes` GLS Regression:** Run multi-protocol Gate-Level Simulation (including the `cocotbext-i2c`, `cocotbext-spi`, `cocotbext-uart`, and `1×48` ganging suites) on the routed `8×4` netlist.
   - **Physical Signoff Check:** Run a clean `tapeout-rc1` tagged GDS build (`gds.yaml`) after any timing/RTL refinements and verify 0 DRC/LVS/Antenna/Timing violations.
 
 ---

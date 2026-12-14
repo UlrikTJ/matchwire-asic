@@ -1,0 +1,25 @@
+[tasks]
+prove
+bmc_equiv
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+bmc_equiv: mode bmc
+bmc_equiv: depth 5
+cover: mode cover
+cover: depth 5
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+bmc_equiv: read -formal -sv -DBMC_EQUIV BankGangingCluster.v bank_ganging_formal.sv
+prove: read -formal -sv BankGangingCluster.v bank_ganging_formal.sv
+cover: read -formal -sv BankGangingCluster.v bank_ganging_formal.sv
+prep -top bank_ganging_formal
+
+[files]
+BankGangingCluster.v
+bank_ganging_formal.sv

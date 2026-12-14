@@ -1,11 +1,18 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+import sys
+
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer, with_timeout
+from cocotbext.i2c import I2cMemory
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 from cocotbext.uart import UartSource, UartSink
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from host.matchwire_sdk import i2c_master_bidir_1x48_rules
 
 # Host SPI opcodes
 CMD_WRITE_STAGING = 0x01
@@ -24,6 +31,7 @@ CFG_UO_OUT_SEL0   = 0x18
 CFG_ENG0_T0_LO    = 0x40
 CFG_ENG0_T1_LO    = 0x42
 CFG_ENG0_CNT_AUX  = 0x44
+CFG_ENG0_CONST_CFG= 0x45
 CFG_ENG0_IN_MUX   = 0x46
 CFG_ENG0_CTRL_EV  = 0x47
 CFG_ENG0_WDOG_LO  = 0x48
@@ -123,6 +131,9 @@ async def setup_dut(dut):
     dut.uart_rx_pin.value = 1
     dut.proto_in_hi.value = 0
     dut.uio_in.value = 0
+    dut.i2c_bus_en.value = 0
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
     dut.rst_n.value = 0
 
     spi_bus = SpiBus.from_prefix(dut, "host", cs_name="cs_n")
@@ -293,3 +304,99 @@ async def test_multi_engine_and_ganging(dut):
     assert await read_status(spi, STAT_ENG2_STATE) == 3
     assert int(dut.uart_tx_pin.value) == 1
     assert ((int(dut.uo_out.value) >> 3) & 1) == 1
+
+
+@cocotb.test()
+async def test_i2c_bidir_with_cocotbext_memory(dut):
+    class StretchingI2cMemory(I2cMemory):
+        def __init__(self, *args, **kwargs):
+            self.write_stretches = 0
+            self.read_stretches = 0
+            super().__init__(*args, **kwargs)
+
+        async def handle_write(self, data):
+            self.write_stretches += 1
+            await Timer(400, unit="ns")
+            await super().handle_write(data)
+
+        async def handle_read(self):
+            self.read_stretches += 1
+            await Timer(400, unit="ns")
+            return await super().handle_read()
+
+    spi = await setup_dut(dut)
+
+    # Configure E0 in 1x48 mode (all 4 banks) with true open-drain on SDA=uio[0], SCL=uio[1]
+    await write_cfg(spi, CFG_OD_MASK, 0x03)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 4, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 4, 0)      # >= 4 cycles for 2-FF self-readback
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)    # auxCfg=0 (write-only), N_cfg=7
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)  # Slave 0x50 | R=1 for repeated START
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)     # inA=uio[0], inB=uio[1]
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)    # msb_first=1
+
+    rules = i2c_master_bidir_1x48_rules()
+    assert len(rules) == 42
+    await load_program(spi, rules, rules_per_bank=12)
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x71)       # mergeAll=1, merge23=1, merge01=1, run_en[0]=1
+    await ClockCycles(dut.clk, 5)
+    assert (int(dut.uio_oe.value) & 0x03) == 0
+
+    dut.i2c_bus_en.value = 1
+    await ClockCycles(dut.clk, 2)
+
+    i2c_mem = StretchingI2cMemory(
+        sda=dut.i2c_sda_bus,
+        sda_o=dut.i2c_sda_slave_o,
+        scl=dut.i2c_scl_bus,
+        scl_o=dut.i2c_scl_slave_o,
+        addr=0x50,
+        size=256,
+    )
+
+    async def monitor_open_drain():
+        while True:
+            await ClockCycles(dut.clk, 1)
+            assert (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x03) == 0
+
+    od_guard = cocotb.start_soon(monitor_open_drain())
+
+    try:
+        # Phase 1: Multi-byte Write [0xA0 (addr+W), 0x10 (ptr), 0x5A, 0xC3]
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, 0x10, 0x5A, 0xC3])
+
+        for _ in range(80):
+            st = await read_status(spi, STAT_ENG0_STATE)
+            if st == 0 and i2c_mem.read_mem(0x10, 2) == b"\x5a\xc3":
+                break
+            await ClockCycles(dut.clk, 100)
+        assert i2c_mem.read_mem(0x10, 2) == b"\x5a\xc3"
+        assert i2c_mem.write_stretches >= 3
+
+        # Phase 2: Repeated-START Read of 2 bytes starting at ptr 0x10
+        await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+        await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)  # auxCfg=2 bytes to read
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+        await ClockCycles(dut.clk, 5)
+
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, 0x10])
+
+        rx_ready = False
+        for _ in range(100):
+            st = await read_status(spi, STAT_ENG0_STATE)
+            flags = await read_status(spi, STAT_FIFO_FLAGS)
+            if st == 0 and (flags & 0x10) == 0x10:
+                rx_ready = True
+                break
+            await ClockCycles(dut.clk, 100)
+        assert rx_ready
+
+        b0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+        b1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+        assert [b0, b1] == [0x5A, 0xC3], f"Expected [0x5A, 0xC3], got {[hex(b0), hex(b1)]}"
+        assert i2c_mem.read_stretches >= 2
+    finally:
+        od_guard.cancel()
+        dut.i2c_bus_en.value = 0

@@ -954,4 +954,218 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       decoded should be (txBytes)
     }
   }
+
+  it should "gang all 4 banks (1x48) for bidirectional I2C Write + Repeated-START Read w/ clock stretching" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // Open-drain SDA=uio[0], SCL=uio[1]; 1x48 ganged mode spanning all 4 banks (42 rules)
+      spi.writeCfg(CfgAddr.OdMask, 0x03)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00, 0x01)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 4, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 4, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07) // auxCfg=0 (write mode), N_cfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffConstCfg, 0xa1)  // Read address byte (0x50 << 1 | 1)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x10)     // inA=uio[0], inB=uio[1]
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first=1
+
+      val rules = Protocols.i2cMasterBidir1x48Rules()
+      rules.length should be (42)
+      spi.loadProgram(0, rules)
+
+      // External I2C EEPROM slave model (addr 0x50) supporting WRITE, Repeated-START, READ, and clock stretch
+      val mem = Array.fill(256)(0)
+      var memPtr = 0
+      var sState = 0 // 0=idle, 1=rx_addr, 2=rx_ptr, 3=rx_data, 4=tx_data
+      var sBits  = 0
+      var sByte  = 0
+      var sAckDrive = false
+      var sTxByte = 0
+      var stretchRemain = 0
+      var sawStretch = false
+      var sawRstart = false
+      var sawStop = false
+      var prevSda = 1
+      var prevScl = 1
+
+      spi.setUioIn(0x03)
+      spi.onCycle = () => {
+        val uioOut = dut.io.uio_out.peek().litValue.toInt
+        val uioOe  = dut.io.uio_oe.peek().litValue.toInt
+        ((uioOe & uioOut) & 0x03) should be (0) // True open-drain safety invariant
+
+        val mSdaLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
+        val mSclLow = (uioOe & 2) != 0 && (uioOut & 2) == 0
+
+        val sSdaLow = if (sAckDrive) true else if (sState == 4 && sBits < 8) ((sTxByte >> (7 - sBits)) & 1) == 0 else false
+        val sSclLow = stretchRemain > 0
+        if (stretchRemain > 0) {
+          stretchRemain -= 1
+          sawStretch = true
+        }
+
+        val sda = if (mSdaLow || sSdaLow) 0 else 1
+        val scl = if (mSclLow || sSclLow) 0 else 1
+        spi.setUioIn((scl << 1) | sda)
+
+        // Detect START / RSTART and STOP while SCL is high
+        if (scl == 1 && prevScl == 1) {
+          if (prevSda == 1 && sda == 0) {
+            if (sState != 0) sawRstart = true
+            sState = 1; sBits = 0; sByte = 0; sAckDrive = false
+          } else if (prevSda == 0 && sda == 1) {
+            sState = 0; sBits = 0; sAckDrive = false; sawStop = true
+          }
+        }
+
+        // Sample on SCL rise
+        if (prevScl == 0 && scl == 1 && sState != 0) {
+          if (sState == 1 || sState == 2 || sState == 3) {
+            if (sBits < 8) {
+              sByte = ((sByte << 1) | sda) & 0xff
+              sBits += 1
+            } else {
+              // Master checked ACK; transition handled on next SCL fall
+              sBits = 9
+            }
+          } else if (sState == 4) {
+            if (sBits < 8) {
+              sBits += 1
+            } else {
+              // Sample Master ACK (0) / NACK (1)
+              if (sda == 0) {
+                sBits = 0
+                memPtr = (memPtr + 1) & 0xff
+                sTxByte = mem(memPtr)
+              } else {
+                sState = 0 // Master NACK ends read burst
+              }
+            }
+          }
+        }
+
+        // Drive changes on SCL fall
+        if (prevScl == 1 && scl == 0 && sState != 0) {
+          if (sState == 1 || sState == 2 || sState == 3) {
+            if (sBits == 8) {
+              if (sState == 1) {
+                if ((sByte >> 1) == 0x50) {
+                  sAckDrive = true
+                } else {
+                  sState = 0
+                }
+              } else {
+                sAckDrive = true
+              }
+            } else if (sBits == 9) {
+              sAckDrive = false
+              sBits = 0
+              if (sState == 1) {
+                if ((sByte & 1) == 1) {
+                  sState = 4
+                  sTxByte = mem(memPtr)
+                  stretchRemain = 12 // Stretch SCL before read byte!
+                } else {
+                  sState = 2
+                }
+              } else if (sState == 2) {
+                memPtr = sByte
+                sState = 3
+              } else if (sState == 3) {
+                mem(memPtr) = sByte
+                memPtr = (memPtr + 1) & 0xff
+                stretchRemain = 12 // Stretch SCL after byte write!
+              }
+            }
+          }
+        }
+
+        prevSda = sda
+        prevScl = scl
+      }
+
+      // Phase 1: Multi-byte Write [0xA0, 0x10, 0x5A, 0xC3]
+      spi.writeCfg(CfgAddr.RunMerge, 0x71) // mergeAll=1, merge23=1, merge01=1, run_en[0]=1
+      spi.pushTx(0, Seq(0xa0, 0x10, 0x5a, 0xc3))
+      var cyc = 0
+      while (!sawStop && cyc < 2500) {
+        spi.step(1); cyc += 1
+      }
+      sawStop should be (true)
+      sawStretch should be (true)
+      mem(0x10) should be (0x5a)
+      mem(0x11) should be (0xc3)
+
+      // Phase 2: Repeated-START Read of 2 bytes from ptr 0x10
+      sawStop = false; sawRstart = false; sawStretch = false
+      spi.writeCfg(CfgAddr.RunMerge, 0x70) // brief pause to update auxCfg=2
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x27) // auxCfg=2 bytes to read
+      spi.writeCfg(CfgAddr.RunMerge, 0x71)
+      spi.pushTx(0, Seq(0xa0, 0x10))
+
+      cyc = 0
+      while (!sawStop && cyc < 3500) {
+        spi.step(1); cyc += 1
+      }
+      spi.onCycle = () => ()
+
+      sawRstart should be (true)
+      sawStop should be (true)
+      sawStretch should be (true)
+      spi.popRx(0) should be (0x5a)
+      spi.popRx(0) should be (0xc3)
+    }
+  }
+
+  it should "emulate Left-Justified I2S stereo audio TX accurately" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // outA(uo[2])=SD, outB(uo[3])=BCLK, outC(uo[4])=LRCLK
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01, 0x02)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 3, 0) // 4 cycles half BCLK
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // MSB-first
+      spi.loadProgram(0, Protocols.i2sStereoTxRules())
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      dut.clock.step(4)
+
+      val leftSamples  = ArrayBuffer[Int]()
+      val rightSamples = ArrayBuffer[Int]()
+      var curLr = -1
+      var curByte = 0
+      var bitCnt = 0
+      var prevBclk = 0
+
+      spi.onCycle = () => {
+        val uo    = dut.io.uo_out.peek().litValue.toInt
+        val sd    = (uo >> 2) & 1
+        val bclk  = (uo >> 3) & 1
+        val lrclk = (uo >> 4) & 1
+        if (prevBclk == 0 && bclk == 1) {
+          if (bitCnt == 0) curLr = lrclk else lrclk should be (curLr)
+          curByte = ((curByte << 1) | sd) & 0xff
+          bitCnt += 1
+          if (bitCnt == 8) {
+            if (curLr == 0) leftSamples += curByte else rightSamples += curByte
+            curByte = 0
+            bitCnt = 0
+          }
+        }
+        prevBclk = bclk
+      }
+
+      spi.pushTx(0, Seq(0x12, 0xab, 0x34, 0xcd))
+      var cyc = 0
+      while ((leftSamples.length < 2 || rightSamples.length < 2) && cyc < 500) {
+        spi.step(1); cyc += 1
+      }
+      spi.onCycle = () => ()
+
+      leftSamples.toSeq should be (Seq(0x12, 0x34))
+      rightSamples.toSeq should be (Seq(0xab, 0xcd))
+    }
+  }
 }

@@ -595,4 +595,240 @@ object Protocols {
            name = "usb_eop_done")
     )
   }
+
+  /**
+   * 42-Rule Bidirectional I2C Master across all 4 TCAM banks (1x48 ganged, mergeAll=merge01=merge23=1).
+   *   - auxCfg = 0: Multi-byte Write (START -> all TX FIFO bytes w/ ACK check -> STOP)
+   *   - auxCfg > 0: Write-then-Repeated-START Read (START -> TX FIFO bytes -> RSTART -> constCfg[addr+R] ->
+   *                 read auxCfg bytes into RX FIFO with Master ACK/NACK -> STOP)
+   * Uses true open-drain (odMask[1:0]=2'b11 on SDA=outA/inA, SCL=outB/inB), respects 2-FF sync (T1 >= 4),
+   * supports slave clock stretching across every bit, ACK, Repeated START, and STOP, and raises Host IRQ on NACK.
+   */
+  def i2cMasterBidir1x48Rules(): Seq[Rule] = {
+    val IDLE              = 0
+    val START_HOLD        = 1
+    val TX_BIT_LOW        = 2
+    val TX_BIT_SETUP      = 3
+    val TX_BIT_WAIT_SCL   = 4
+    val TX_BIT_HIGH       = 5
+    val TX_ACK_LOW        = 6
+    val TX_ACK_SETUP      = 7
+    val TX_ACK_WAIT_SCL   = 8
+    val TX_ACK_HIGH       = 9
+    val RSTART_LOW        = 10
+    val RSTART_SETUP      = 11
+    val RSTART_WAIT_SCL   = 12
+    val RSTART_HOLD       = 13
+    val RADDR_BIT_LOW     = 14
+    val RADDR_BIT_SETUP   = 15
+    val RADDR_BIT_WAIT_SCL= 16
+    val RADDR_BIT_HIGH    = 17
+    val RADDR_ACK_LOW     = 18
+    val RADDR_ACK_SETUP   = 19
+    val RADDR_ACK_WAIT_SCL= 20
+    val RADDR_ACK_HIGH    = 21
+    val RX_BIT_LOW        = 22
+    val RX_BIT_SETUP      = 23
+    val RX_BIT_WAIT_SCL   = 24
+    val RX_BIT_HIGH       = 25
+    val MACK_LOW          = 26
+    val MACK_HIGH         = 27
+    val STOP_0            = 28
+    val STOP_1            = 29
+    val STOP_WAIT_SCL     = 30
+    val STOP_HIGH         = 31
+
+    Seq(
+      // Bank 0 (rules 0..11)
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT0,
+               cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
+           name = "bi2c_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
+           name = "bi2c_idle"),
+      Rule(Key(state = Some(START_HOLD), timerZero = Some(1)),
+           Act(TX_BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_start_scl_fall"),
+      Rule(Key(state = Some(TX_BIT_LOW), timerZero = Some(1)),
+           Act(TX_BIT_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_tx_scl_rel"),
+      Rule(Key(state = Some(TX_BIT_SETUP), timerZero = Some(1)),
+           Act(TX_BIT_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_tx_sync"),
+      Rule(Key(state = Some(TX_BIT_WAIT_SCL), inB = Some(1)),
+           Act(TX_BIT_HIGH, timer = TimerOp.LoadT0),
+           name = "bi2c_tx_scl_high"),
+      Rule(Key(state = Some(TX_BIT_HIGH), timerZero = Some(1), cntZero = Some(0)),
+           Act(TX_BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "bi2c_tx_next_bit"),
+      Rule(Key(state = Some(TX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
+           Act(TX_ACK_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_tx_ack_rel"),
+      Rule(Key(state = Some(TX_ACK_LOW), timerZero = Some(1)),
+           Act(TX_ACK_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_tx_ack_scl_rel"),
+      Rule(Key(state = Some(TX_ACK_SETUP), timerZero = Some(1)),
+           Act(TX_ACK_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_tx_ack_sync"),
+      Rule(Key(state = Some(TX_ACK_WAIT_SCL), inB = Some(1)),
+           Act(TX_ACK_HIGH, timer = TimerOp.LoadT0),
+           name = "bi2c_tx_ack_high"),
+      Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(0), txValid = Some(1)),
+           Act(TX_BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "bi2c_tx_next_byte"),
+
+      // Bank 1 (rules 12..23)
+      Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(0), txValid = Some(0), auxZero = Some(0)),
+           Act(RSTART_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_tx_to_rstart"),
+      Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(0), txValid = Some(0), auxZero = Some(1)),
+           Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "bi2c_tx_done_stop"),
+      Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(1)),
+           Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT1, evOut = EvOutOp.FireHostIrq),
+           name = "bi2c_tx_nack_abort"),
+      Rule(Key(state = Some(RSTART_LOW), timerZero = Some(1)),
+           Act(RSTART_SETUP, outA = OutOp.Drive1, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_rstart_scl_rel"),
+      Rule(Key(state = Some(RSTART_SETUP), timerZero = Some(1)),
+           Act(RSTART_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_rstart_sync"),
+      Rule(Key(state = Some(RSTART_WAIT_SCL), inB = Some(1)),
+           Act(RSTART_HOLD, outA = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst, aux = AuxOp.Dec),
+           name = "bi2c_rstart_sda_fall"),
+      Rule(Key(state = Some(RSTART_HOLD), timerZero = Some(1)),
+           Act(RADDR_BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_raddr_start"),
+      Rule(Key(state = Some(RADDR_BIT_LOW), timerZero = Some(1)),
+           Act(RADDR_BIT_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_raddr_scl_rel"),
+      Rule(Key(state = Some(RADDR_BIT_SETUP), timerZero = Some(1)),
+           Act(RADDR_BIT_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_raddr_sync"),
+      Rule(Key(state = Some(RADDR_BIT_WAIT_SCL), inB = Some(1)),
+           Act(RADDR_BIT_HIGH, timer = TimerOp.LoadT0),
+           name = "bi2c_raddr_scl_high"),
+      Rule(Key(state = Some(RADDR_BIT_HIGH), timerZero = Some(1), cntZero = Some(0)),
+           Act(RADDR_BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "bi2c_raddr_next_bit"),
+      Rule(Key(state = Some(RADDR_BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
+           Act(RADDR_ACK_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_raddr_ack_rel"),
+
+      // Bank 2 (rules 24..35)
+      Rule(Key(state = Some(RADDR_ACK_LOW), timerZero = Some(1)),
+           Act(RADDR_ACK_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_raddr_ack_scl_rel"),
+      Rule(Key(state = Some(RADDR_ACK_SETUP), timerZero = Some(1)),
+           Act(RADDR_ACK_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_raddr_ack_sync"),
+      Rule(Key(state = Some(RADDR_ACK_WAIT_SCL), inB = Some(1)),
+           Act(RADDR_ACK_HIGH, timer = TimerOp.LoadT0),
+           name = "bi2c_raddr_ack_high"),
+      Rule(Key(state = Some(RADDR_ACK_HIGH), timerZero = Some(1), inA = Some(0)),
+           Act(RX_BIT_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg),
+           name = "bi2c_raddr_acked"),
+      Rule(Key(state = Some(RADDR_ACK_HIGH), timerZero = Some(1), inA = Some(1)),
+           Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT1, evOut = EvOutOp.FireHostIrq),
+           name = "bi2c_raddr_nack_abort"),
+      Rule(Key(state = Some(RX_BIT_LOW), timerZero = Some(1)),
+           Act(RX_BIT_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_rx_scl_rel"),
+      Rule(Key(state = Some(RX_BIT_SETUP), timerZero = Some(1)),
+           Act(RX_BIT_WAIT_SCL, timer = TimerOp.Pause),
+           name = "bi2c_rx_sync"),
+      Rule(Key(state = Some(RX_BIT_WAIT_SCL), inB = Some(1)),
+           Act(RX_BIT_HIGH, timer = TimerOp.LoadT0),
+           name = "bi2c_rx_scl_high"),
+      Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(0)),
+           Act(RX_BIT_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "bi2c_rx_sample_bit"),
+      Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1), auxZero = Some(0)),
+           Act(MACK_LOW, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "bi2c_rx_push_mack"),
+      Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1), auxZero = Some(1)),
+           Act(MACK_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "bi2c_rx_push_mnack"),
+      Rule(Key(state = Some(MACK_LOW), timerZero = Some(1)),
+           Act(MACK_HIGH, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_mack_scl_high"),
+
+      // Bank 3 (rules 36..41)
+      Rule(Key(state = Some(MACK_HIGH), timerZero = Some(1), auxZero = Some(0)),
+           Act(RX_BIT_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
+               cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "bi2c_rx_next_byte"),
+      Rule(Key(state = Some(MACK_HIGH), timerZero = Some(1), auxZero = Some(1)),
+           Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "bi2c_rx_last_stop"),
+      Rule(Key(state = Some(STOP_0), timerZero = Some(1)),
+           Act(STOP_1, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_stop_sda_low"),
+      Rule(Key(state = Some(STOP_1), timerZero = Some(1)),
+           Act(STOP_WAIT_SCL, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "bi2c_stop_scl_rel"),
+      Rule(Key(state = Some(STOP_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
+           Act(STOP_HIGH, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_stop_scl_high"),
+      Rule(Key(state = Some(STOP_HIGH), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
+           name = "bi2c_stop_done")
+    )
+  }
+
+  /**
+   * 10-Rule Left-Justified I2S Stereo Audio TX (fits in 1x12 bank, MSB-first).
+   * outA = SD, outB = BCLK, outC = LRCLK (0 = Left, 1 = Right).
+   * Pops alternating [L0, R0, L1, R1, ...] samples from TX FIFO with back-to-back zero-gap framing.
+   */
+  def i2sStereoTxRules(): Seq[Rule] = {
+    val IDLE = 0
+    val L_LO = 1
+    val L_HI = 2
+    val R_LO = 3
+    val R_HI = 4
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(L_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "i2s_start_left"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, outC = OutCOp.Drive0),
+           name = "i2s_idle"),
+      Rule(Key(state = Some(L_LO), timerZero = Some(1)),
+           Act(L_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "i2s_left_rise"),
+      Rule(Key(state = Some(L_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(L_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "i2s_left_next"),
+      Rule(Key(state = Some(L_HI), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(R_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive1,
+               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "i2s_to_right"),
+      Rule(Key(state = Some(L_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, outC = OutCOp.Drive0),
+           name = "i2s_left_done"),
+      Rule(Key(state = Some(R_LO), timerZero = Some(1)),
+           Act(R_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "i2s_right_rise"),
+      Rule(Key(state = Some(R_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(R_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "i2s_right_next"),
+      Rule(Key(state = Some(R_HI), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(L_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "i2s_next_frame"),
+      Rule(Key(state = Some(R_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, outC = OutCOp.Drive0),
+           name = "i2s_done")
+    )
+  }
 }

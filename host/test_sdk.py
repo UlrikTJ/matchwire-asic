@@ -12,6 +12,7 @@ from host.matchwire_sdk import (
     StatusIdx,
     TimerOp,
     WHOAMI_MAGIC,
+    i2c_master_bidir_1x48_rules,
     pack_key,
     pack_rule,
     spi_mode0_rules,
@@ -100,3 +101,26 @@ def test_ganged_load_program_4x12_bank_mapping():
 
     # Bank 0 uses 0..11, Bank 1 uses 16..27 (cleared tail 19..27); slots 12..15 never touched!
     assert committed_indices == list(range(0, 12)) + list(range(16, 28))
+
+
+def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
+    rules = i2c_master_bidir_1x48_rules()
+    assert len(rules) == 42
+
+    committed_indices = []
+
+    def fake_xfer(data):
+        if data[0] == SpiCmd.COMMIT_RULE:
+            committed_indices.append(data[1])
+        return [0] * len(data)
+
+    host = MatchWireHost(fake_xfer)
+    host.load_program(0, rules, rules_per_bank=12)
+
+    expected = (
+        list(range(0, 12))
+        + list(range(16, 28))
+        + list(range(32, 44))
+        + list(range(48, 60))
+    )
+    assert committed_indices == expected
