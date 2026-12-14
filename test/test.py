@@ -12,7 +12,20 @@ from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 from cocotbext.uart import UartSource, UartSink
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from host.matchwire_sdk import i2c_master_bidir_1x48_rules
+from host.matchwire_sdk import (
+    extract_protocol_rules,
+    i2c_master_bidir_1x48_rules,
+    load_bitstream_bundle,
+)
+
+
+def load_verified_rules(protocol_id):
+    bundle_path = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "host", "verified_bitstreams.json")
+    )
+    bundle = load_bitstream_bundle(bundle_path)
+    rules, _ = extract_protocol_rules(bundle, protocol_id)
+    return rules
 
 # Host SPI opcodes
 CMD_WRITE_STAGING = 0x01
@@ -404,3 +417,165 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     finally:
         od_guard.cancel()
         dut.i2c_bus_en.value = 0
+
+
+@cocotb.test()
+async def test_spi_master_mode0_and_mode3(dut):
+    spi = await setup_dut(dut)
+
+    # Route E0.outA -> uo_out[2] (MOSI), E0.outB -> uo_out[3] (SCLK), E0.outC -> uo_out[4] (CS_N)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 7, 0)     # 8-cycle half period (3.125 MHz @ 50 MHz)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)   # N_cfg = 7 (8 bits/byte)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)    # inA = uio_in[0] (MISO)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)   # msb_first = 1
+
+    async def run_spi_slave(responses, mode3=False):
+        captured = []
+        dut.uio_in.value = 0
+        for resp in responses:
+            rx_byte = 0
+            bit_cnt = 0
+            tx_idx = 7
+            prev_csn = 1
+            prev_sclk = 1 if mode3 else 0
+            in_frame = False
+
+            for _ in range(1500):
+                await ClockCycles(dut.clk, 1)
+                uo = int(dut.uo_out.value)
+                mosi = (uo >> 2) & 1
+                sclk = (uo >> 3) & 1
+                csn = (uo >> 4) & 1
+
+                if prev_csn == 1 and csn == 0:
+                    in_frame = True
+                    if not mode3:
+                        dut.uio_in.value = (resp >> tx_idx) & 1
+                elif in_frame and csn == 0:
+                    if not mode3:
+                        if prev_sclk == 0 and sclk == 1:
+                            rx_byte = ((rx_byte << 1) | mosi) & 0xFF
+                            bit_cnt += 1
+                        elif prev_sclk == 1 and sclk == 0 and tx_idx > 0:
+                            tx_idx -= 1
+                            dut.uio_in.value = (resp >> tx_idx) & 1
+                    else:
+                        if prev_sclk == 1 and sclk == 0:
+                            dut.uio_in.value = (resp >> tx_idx) & 1
+                        elif prev_sclk == 0 and sclk == 1:
+                            rx_byte = ((rx_byte << 1) | mosi) & 0xFF
+                            bit_cnt += 1
+                            if tx_idx > 0:
+                                tx_idx -= 1
+                elif in_frame and csn == 1:
+                    captured.append(rx_byte)
+                    dut.uio_in.value = 0
+                    break
+
+                prev_csn = csn
+                prev_sclk = sclk
+            else:
+                raise AssertionError(f"Timed out waiting for SPI frame (mode3={mode3})")
+            assert bit_cnt == 8, f"Expected 8 SPI clock edges, saw {bit_cnt}"
+        return captured
+
+    # Phase 1: SPI Mode 0 (CPOL=0, CPHA=0) from verified bitstream bundle
+    await load_program(spi, load_verified_rules("spi_master_mode0"), rules_per_bank=12)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+    uo_idle0 = int(dut.uo_out.value)
+    assert ((uo_idle0 >> 3) & 1) == 0 and ((uo_idle0 >> 4) & 1) == 1
+
+    slave_task = cocotb.start_soon(run_spi_slave([0x5A, 0xC3], mode3=False))
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA5, 0x3C])
+    slave_got = await with_timeout(slave_task, 200, "us")
+    assert slave_got == [0xA5, 0x3C], f"Mode 0 slave got {slave_got}"
+
+    flags = await read_status(spi, STAT_FIFO_FLAGS)
+    assert (flags & 0x10) == 0x10, f"Expected RX valid after Mode 0, flags={hex(flags)}"
+    m0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    m1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    assert [m0, m1] == [0x5A, 0xC3], f"Mode 0 master got {[hex(m0), hex(m1)]}"
+
+    # Phase 2: SPI Mode 3 (CPOL=1, CPHA=1) from verified bitstream bundle
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await load_program(spi, load_verified_rules("spi_master_mode3"), rules_per_bank=12)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+    uo_idle3 = int(dut.uo_out.value)
+    assert ((uo_idle3 >> 3) & 1) == 1 and ((uo_idle3 >> 4) & 1) == 1
+
+    slave_task3 = cocotb.start_soon(run_spi_slave([0x69], mode3=True))
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x96])
+    slave_got3 = await with_timeout(slave_task3, 200, "us")
+    assert slave_got3 == [0x96], f"Mode 3 slave got {slave_got3}"
+
+    m3 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    assert m3 == 0x69, f"Mode 3 master got {hex(m3)}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_photonic_coincidence_and_timestamp(dut):
+    spi = await setup_dut(dut)
+
+    await load_program(spi, load_verified_rules("photonic_timestamp"), rules_per_bank=12)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)     # uo_out[2] (uart_tx_pin) <- E0.outA strobe
+    await write_cfg(spi, CFG_ENG0_T0_LO, 20, 0)     # 20-cycle (400 ns) coincidence window
+    await write_cfg(spi, CFG_ENG0_T1_LO, 6, 0)      # 6-cycle (120 ns) trigger strobe
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0xA9)     # inA = ui_in[4] (proto_in_hi[0]), inB = ui_in[5] (proto_in_hi[1])
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x40)    # tsCaptureMode = 1
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+    assert int(dut.uart_tx_pin.value) == 0
+
+    # Case 1: True coincidence (delta_T = 8 cycles = 160 ns < 400 ns window)
+    dut.proto_in_hi.value = 0x01
+    await ClockCycles(dut.clk, 1)
+    dut.proto_in_hi.value = 0x00
+    await ClockCycles(dut.clk, 7)
+
+    dut.proto_in_hi.value = 0x02
+    await ClockCycles(dut.clk, 1)
+    dut.proto_in_hi.value = 0x00
+
+    strobe_trace = []
+    for _ in range(20):
+        await ClockCycles(dut.clk, 1)
+        strobe_trace.append(int(dut.uart_tx_pin.value))
+
+    assert 1 in strobe_trace[:5], f"Expected low-latency coincidence strobe within 5 cycles, trace={strobe_trace}"
+    first_hi = strobe_trace.index(1)
+    assert sum(strobe_trace[first_hi:]) >= 5, f"Expected strobe pulse >= 5 cycles, trace={strobe_trace}"
+    assert strobe_trace[-1] == 0, f"Expected strobe to return low cleanly, trace={strobe_trace}"
+
+    ta_lo = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    ta_hi = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    tb_lo = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    tb_hi = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    ta = (ta_hi << 8) | ta_lo
+    tb = (tb_hi << 8) | tb_lo
+    assert ((tb - ta) & 0xFFFF) == 8, f"Expected exact 8-cycle delta-T, got {(tb - ta) & 0xFFFF} (ta={ta}, tb={tb})"
+
+    # Case 2: Anti-coincidence rejection (delta_T = 30 cycles > T0=20 window)
+    dut.proto_in_hi.value = 0x01
+    await ClockCycles(dut.clk, 1)
+    dut.proto_in_hi.value = 0x00
+    for _ in range(29):
+        await ClockCycles(dut.clk, 1)
+        assert int(dut.uart_tx_pin.value) == 0
+
+    dut.proto_in_hi.value = 0x02
+    await ClockCycles(dut.clk, 1)
+    dut.proto_in_hi.value = 0x00
+    for _ in range(15):
+        await ClockCycles(dut.clk, 1)
+        assert int(dut.uart_tx_pin.value) == 0, "Strobe must not fire outside coincidence window"
+
+    # Pop Detector A's 2 timestamp bytes and confirm no Detector B timestamp was pushed
+    _ = await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00])
+    _ = await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00])
+    flags = await read_status(spi, STAT_FIFO_FLAGS)
+    assert (flags & 0x10) == 0, f"Expected empty RX FIFO after window expiry, flags={hex(flags)}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0

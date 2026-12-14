@@ -44,6 +44,9 @@ jobs:
         working-directory: chisel
         run: sbt --batch test "runMain matchwire.VerifyAllProtocols" "runMain matchwire.EmitBitstreams" "runMain matchwire.EmitVerilog"
 
+      - name: Verify checked-in verified_bitstreams.json is up to date
+        run: git diff --exit-code host/verified_bitstreams.json
+
       - name: Verilator static lint
         run: |
           verilator --version
