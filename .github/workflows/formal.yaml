@@ -25,9 +25,9 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
-      - name: Generate Verilog from Chisel
+      - name: Generate Formal Verilog from Chisel
         working-directory: chisel
-        run: sbt --batch "runMain matchwire.EmitVerilog"
+        run: sbt --batch "runMain matchwire.EmitFormal"
 
       - name: Setup OSS CAD Suite
         uses: YosysHQ/setup-oss-cad-suite@v4
@@ -36,7 +36,10 @@ jobs:
 
       - name: Run SymbiYosys formal proofs
         working-directory: formal
-        run: sby -f matchwire_top.sby
+        run: |
+          sby -f sync_fifo.sby
+          sby -f tcam_bank.sby
+          sby -f safety_interlock.sby
 
       - name: Upload SBY counterexamples and logs on failure
         if: failure()
@@ -44,4 +47,6 @@ jobs:
         with:
           name: formal-results
           path: |
-            formal/matchwire_top_*
+            formal/sync_fifo_*
+            formal/tcam_bank_*
+            formal/safety_interlock_*

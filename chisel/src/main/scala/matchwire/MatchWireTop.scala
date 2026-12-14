@@ -1,16 +1,16 @@
 package matchwire
 
 import chisel3._
+import chisel3.util._
 import circt.stage.ChiselStage
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
-/**
- * Day-0 bring-up top module for MatchWire on Tiny Tapeout.
- * Exercises unconditional 2-FF input synchronizers and registered outputs
- * with deterministic reset (zero X-propagation in Gate-Level Simulation).
- */
-class MatchWireTop extends Module {
+class MatchWireTop(val p: MatchWireParams = MatchWireParams(numBanks = 1)) extends Module {
+  import MatchWireSpec._
+
+  private val n = p.numBanks
+
   val io = IO(new Bundle {
     val ui_in   = Input(UInt(8.W))
     val uo_out  = Output(UInt(8.W))
@@ -19,35 +19,291 @@ class MatchWireTop extends Module {
     val uio_oe  = Output(UInt(8.W))
   })
 
-  // Unconditional 2-FF input synchronizers
-  val uiSync  = RegNext(RegNext(io.ui_in, 0.U(8.W)), 0.U(8.W))
-  val uioSync = RegNext(RegNext(io.uio_in, 0.U(8.W)), 0.U(8.W))
+  // Global configuration registers
+  val runEn       = RegInit(0.U(4.W))
+  val merge01     = RegInit(false.B)
+  val merge23     = RegInit(false.B)
+  val mergeAll    = RegInit(false.B)
+  val odMask      = RegInit(0.U(8.W))
+  val crcPoly     = RegInit(0x1021.U(16.W))
+  val crcInitOnes = RegInit(false.B)
+  val crcXorout   = RegInit(false.B)
+  val irqEn       = RegInit(0x07.U(3.W)) // [0]=rx, [1]=eng, [2]=wdog
 
-  // Registered bring-up smoke datapath
-  val outReg = RegInit(0.U(8.W))
-  outReg := uiSync + uioSync
+  val uioOutSel   = RegInit(VecInit(Seq.fill(8)(14.U(4.W)))) // default HI-Z
+  val uoOutSel    = RegInit(VecInit(Seq.fill(6)(14.U(4.W)))) // default HI-Z
 
-  io.uo_out  := outReg
-  io.uio_out := 0.U
-  io.uio_oe  := 0.U
+  // Per-engine configuration registers
+  val t0Cfg       = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
+  val t1Cfg       = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
+  val nCfg        = RegInit(VecInit(Seq.fill(n)(0.U(4.W))))
+  val auxCfg      = RegInit(VecInit(Seq.fill(n)(0.U(4.W))))
+  val constCfg    = RegInit(VecInit(Seq.fill(n)(0.U(8.W))))
+  val inASel      = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // default CONST_0
+  val inBSel      = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // default CONST_0
+  val msbFirst    = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val evIn0Sel    = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
+  val evIn1Sel    = RegInit(VecInit(Seq.fill(n)(0.U(3.W))))
+  val wdogLimit   = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
+
+  val writeLockedErr = RegInit(false.B)
+
+  // Submodules
+  val spi      = Module(new HostSpiSlave)
+  val crossbar = Module(new PinCrossbarSafety(n))
+  val banks    = Seq.fill(n)(Module(new TcamBank(p.rulesPerBank)))
+  val engines  = Seq.fill(n)(Module(new EngineDatapath(p.fifoDepth)))
+
+  // Registered 8-bit cross-engine event bus (2 bits per engine)
+  val evBus = RegInit(0.U(8.W))
+
+  // Host SPI port wiring: ui_in[0]=sclk, ui_in[1]=cs_n, ui_in[2]=mosi; uo_out[0]=miso, uo_out[1]=irq
+  spi.io.sclk := io.ui_in(0)
+  spi.io.csN  := io.ui_in(1)
+  spi.io.mosi := io.ui_in(2)
+
+  // Clear sticky pulse
+  val clearStickyPulse = spi.io.cfgWrEn && (spi.io.cfgWrAddr === CfgAddr.ClearSticky.U)
+  when(clearStickyPulse) {
+    writeLockedErr := false.B
+  }
+
+  // Config writes
+  when(spi.io.cfgWrEn) {
+    val a = spi.io.cfgWrAddr
+    val d = spi.io.cfgWrData
+    switch(a) {
+      is(CfgAddr.RunMerge.U) {
+        runEn    := d(3, 0)
+        merge01  := d(4)
+        merge23  := d(5)
+        mergeAll := d(6)
+      }
+      is(CfgAddr.OdMask.U)    { odMask := d }
+      is(CfgAddr.CrcPolyLo.U) { crcPoly := Cat(crcPoly(15, 8), d) }
+      is(CfgAddr.CrcPolyHi.U) { crcPoly := Cat(d, crcPoly(7, 0)) }
+      is(CfgAddr.CrcCtrl.U)   { crcInitOnes := d(0); crcXorout := d(1) }
+      is(CfgAddr.IrqEn.U)     { irqEn := d(2, 0) }
+    }
+    for (pIdx <- 0 until 8) {
+      when(a === (CfgAddr.UioOutSel0 + pIdx).U) {
+        uioOutSel(pIdx) := d(3, 0)
+      }
+    }
+    for (kIdx <- 0 until 6) {
+      when(a === (CfgAddr.UoOutSel0 + kIdx).U) {
+        uoOutSel(kIdx) := d(3, 0)
+      }
+    }
+    for (e <- 0 until n) {
+      val base = CfgAddr.EngBase + e * CfgAddr.EngStride
+      when(a === (base + CfgAddr.OffT0Lo).U)      { t0Cfg(e) := Cat(t0Cfg(e)(15, 8), d) }
+      when(a === (base + CfgAddr.OffT0Hi).U)      { t0Cfg(e) := Cat(d, t0Cfg(e)(7, 0)) }
+      when(a === (base + CfgAddr.OffT1Lo).U)      { t1Cfg(e) := Cat(t1Cfg(e)(15, 8), d) }
+      when(a === (base + CfgAddr.OffT1Hi).U)      { t1Cfg(e) := Cat(d, t1Cfg(e)(7, 0)) }
+      when(a === (base + CfgAddr.OffCntAuxCfg).U) { nCfg(e) := d(3, 0); auxCfg(e) := d(7, 4) }
+      when(a === (base + CfgAddr.OffConstCfg).U)  { constCfg(e) := d }
+      when(a === (base + CfgAddr.OffInMux).U)     { inASel(e) := d(3, 0); inBSel(e) := d(7, 4) }
+      when(a === (base + CfgAddr.OffCtrlEv).U)    { evIn0Sel(e) := d(2, 0); evIn1Sel(e) := d(5, 3); msbFirst(e) := d(7) }
+      when(a === (base + CfgAddr.OffWdogLo).U)    { wdogLimit(e) := Cat(wdogLimit(e)(15, 8), d) }
+      when(a === (base + CfgAddr.OffWdogHi).U)    { wdogLimit(e) := Cat(d, wdogLimit(e)(7, 0)) }
+    }
+  }
+
+  // Bank write locking (accounts for active ganged master)
+  val bankLocked = Wire(Vec(n, Bool()))
+  bankLocked(0) := runEn(0)
+  if (n >= 2) {
+    bankLocked(1) := Mux(merge01, runEn(0), runEn(1))
+  }
+  if (n == 4) {
+    bankLocked(2) := Mux(mergeAll && merge01 && merge23, runEn(0), runEn(2))
+    bankLocked(3) := Mux(mergeAll && merge01 && merge23, runEn(0), Mux(merge23, runEn(2), runEn(3)))
+  }
+
+  val wrBankIdx = spi.io.ruleWrIdx(5, 4)
+  val wrRuleIdx = spi.io.ruleWrIdx(3, 0)
+  for (b <- 0 until n) {
+    banks(b).io.locked := bankLocked(b)
+    banks(b).io.wrEn   := spi.io.ruleWrEn && (wrBankIdx === b.U)
+    banks(b).io.wrIdx  := wrRuleIdx
+    banks(b).io.wrData := spi.io.ruleWrData
+    when(banks(b).io.wrRejected) {
+      writeLockedErr := true.B
+    }
+  }
+  when(spi.io.ruleWrEn && (wrBankIdx >= n.U)) {
+    writeLockedErr := true.B
+  }
+
+  // Dynamic Match-Key input muxing and 2-level Action priority muxing
+  if (n == 1) {
+    banks(0).io.liveKey := engines(0).io.liveKey
+    engines(0).io.hit    := banks(0).io.hit
+    engines(0).io.action := banks(0).io.action
+  } else if (n == 2) {
+    val key0 = engines(0).io.liveKey
+    val key1 = engines(1).io.liveKey
+    banks(0).io.liveKey := key0
+    banks(1).io.liveKey := Mux(merge01, key0, key1)
+
+    engines(0).io.hit    := banks(0).io.hit || (merge01 && banks(1).io.hit)
+    engines(0).io.action := Mux(banks(0).io.hit, banks(0).io.action, banks(1).io.action)
+
+    engines(1).io.hit    := !merge01 && banks(1).io.hit
+    engines(1).io.action := banks(1).io.action
+  } else {
+    val gAll = mergeAll && merge01 && merge23
+    val key0 = engines(0).io.liveKey
+    banks(0).io.liveKey := key0
+    banks(1).io.liveKey := Mux(merge01, key0, engines(1).io.liveKey)
+    banks(2).io.liveKey := Mux(gAll, key0, engines(2).io.liveKey)
+    banks(3).io.liveKey := Mux(gAll, key0, Mux(merge23, engines(2).io.liveKey, engines(3).io.liveKey))
+
+    val hit01 = banks(0).io.hit || (merge01 && banks(1).io.hit)
+    val act01 = Mux(banks(0).io.hit, banks(0).io.action, banks(1).io.action)
+    val hit23 = banks(2).io.hit || (merge23 && banks(3).io.hit)
+    val act23 = Mux(banks(2).io.hit, banks(2).io.action, banks(3).io.action)
+
+    engines(0).io.hit    := hit01 || (gAll && hit23)
+    engines(0).io.action := Mux(hit01, act01, act23)
+
+    engines(1).io.hit    := !merge01 && banks(1).io.hit
+    engines(1).io.action := banks(1).io.action
+
+    engines(2).io.hit    := !gAll && hit23
+    engines(2).io.action := act23
+
+    engines(3).io.hit    := !gAll && !merge23 && banks(3).io.hit
+    engines(3).io.action := banks(3).io.action
+  }
+
+  // Wire engines, crossbar, and FIFOs
+  crossbar.io.protoUiIn  := io.ui_in(7, 3)
+  crossbar.io.protoUioIn := io.uio_in
+  crossbar.io.odMask     := odMask
+  crossbar.io.uioOutSel  := uioOutSel
+  crossbar.io.uoOutSel   := uoOutSel
+  crossbar.io.inASel     := inASel
+  crossbar.io.inBSel     := inBSel
+
+  val evBusNext   = Wire(Vec(8, Bool()))
+  val wdogVec     = Wire(Vec(4, Bool()))
+  val rxValidVec  = Wire(Vec(4, Bool()))
+  val txReadyVec  = Wire(Vec(4, Bool()))
+  val fifoErrVec  = Wire(Vec(4, Bool()))
+  val engIrqVec   = Wire(Vec(4, Bool()))
+  val rxPopDatas  = Wire(Vec(4, UInt(8.W)))
+
+  for (i <- 0 until 4) {
+    evBusNext(2 * i)     := false.B
+    evBusNext(2 * i + 1) := false.B
+    wdogVec(i)           := false.B
+    rxValidVec(i)        := false.B
+    txReadyVec(i)        := false.B
+    fifoErrVec(i)        := false.B
+    engIrqVec(i)         := false.B
+    rxPopDatas(i)        := 0.U(8.W)
+  }
+
+  for (e <- 0 until n) {
+    val eng = engines(e)
+    eng.io.runEn       := runEn(e)
+    eng.io.inA         := crossbar.io.engInA(e)
+    eng.io.inARise     := crossbar.io.engInARise(e)
+    eng.io.inAFall     := crossbar.io.engInAFall(e)
+    eng.io.inB         := crossbar.io.engInB(e)
+    eng.io.inBRise     := crossbar.io.engInBRise(e)
+    eng.io.inBFall     := crossbar.io.engInBFall(e)
+    eng.io.evIn        := Cat(evBus(evIn1Sel(e)), evBus(evIn0Sel(e)))
+
+    crossbar.io.engOutA(e) := eng.io.outA
+    crossbar.io.engOutB(e) := eng.io.outB
+    crossbar.io.engOutC(e) := eng.io.outC
+
+    eng.io.t0          := t0Cfg(e)
+    eng.io.t1          := t1Cfg(e)
+    eng.io.nCfg        := nCfg(e)
+    eng.io.auxCfg      := auxCfg(e)
+    eng.io.constCfg    := constCfg(e)
+    eng.io.msbFirst    := msbFirst(e)
+    eng.io.crcPoly     := crcPoly
+    eng.io.crcInitOnes := crcInitOnes
+    eng.io.crcXorout   := crcXorout
+    eng.io.wdogLimit   := wdogLimit(e)
+    eng.io.clearSticky := clearStickyPulse
+
+    eng.io.hostTxPush  := spi.io.txPushEn && (spi.io.txPushEng === e.U)
+    eng.io.hostTxData  := spi.io.txPushData
+    eng.io.hostRxPop   := spi.io.rxPopEn && (spi.io.rxPopEng === e.U)
+
+    evBusNext(2 * e)     := eng.io.ev0Out
+    evBusNext(2 * e + 1) := eng.io.ev1Out
+    wdogVec(e)           := eng.io.wdogFault
+    rxValidVec(e)        := eng.io.rxValid
+    txReadyVec(e)        := eng.io.txReady
+    fifoErrVec(e)        := eng.io.fifoErr
+    engIrqVec(e)         := eng.io.irqOut
+    rxPopDatas(e)        := eng.io.hostRxData
+  }
+
+  evBus := evBusNext.asUInt
+
+  spi.io.rxPopData := rxPopDatas(spi.io.rxPopEng)
+
+  // Status readback
+  val statusVal = MuxLookup(spi.io.statusAddr, 0.U(8.W))(Seq(
+    StatusIdx.RunWdog.U   -> Cat(wdogVec.asUInt, runEn),
+    StatusIdx.FifoFlags.U -> Cat(rxValidVec.asUInt, txReadyVec.asUInt),
+    StatusIdx.StickyErr.U -> Cat(writeLockedErr, 0.U(3.W), fifoErrVec.asUInt),
+    StatusIdx.Eng0State.U -> Cat(0.U(3.W), engines(0).io.stateOut),
+    StatusIdx.WhoAmI.U    -> WhoAmIMagic.U(8.W)
+  ))
+  spi.io.statusData := statusVal
+
+  // Host IRQ (registered 1-cycle aligned with outputs)
+  val irqComb =
+    (irqEn(0) && rxValidVec.asUInt.orR) ||
+    (irqEn(1) && engIrqVec.asUInt.orR) ||
+    (irqEn(2) && wdogVec.asUInt.orR)
+  val hostIrqReg = RegNext(irqComb, false.B)
+
+  io.uo_out  := Cat(crossbar.io.protoUoOut, hostIrqReg, spi.io.miso)
+  io.uio_out := crossbar.io.uioOut
+  io.uio_oe  := crossbar.io.uioOe
+}
+
+object VerilogEmitter {
+  val firtoolOpts: Array[String] = Array(
+    "--disable-all-randomization",
+    "--strip-debug-info",
+    "--default-layer-specialization=disable",
+    "--lowering-options=disallowLocalVariables,disallowPackedArrays,locationInfoStyle=wrapInAtSquareBracket"
+  )
+
+  def cleanSplit(rawSv: String): String = {
+    val marker = "// ----- 8< ----- FILE"
+    rawSv.indexOf(marker) match {
+      case idx if idx >= 0 => rawSv.substring(0, idx)
+      case _               => rawSv
+    }
+  }
+
+  def emitTo(gen: => RawModule, path: String): Unit = {
+    val rawSv = ChiselStage.emitSystemVerilog(gen = gen, firtoolOpts = firtoolOpts)
+    Files.writeString(Paths.get(path), cleanSplit(rawSv), StandardCharsets.UTF_8)
+  }
 }
 
 object EmitVerilog extends App {
-  val rawSv = ChiselStage.emitSystemVerilog(
-    gen = new MatchWireTop,
-    firtoolOpts = Array(
-      "--disable-all-randomization",
-      "--strip-debug-info",
-      "--default-layer-specialization=disable",
-      "--lowering-options=disallowLocalVariables,disallowPackedArrays,locationInfoStyle=wrapInAtSquareBracket"
-    )
+  VerilogEmitter.emitTo(
+    new MatchWireTop(MatchWireParams(numBanks = 1)),
+    "../src/MatchWireTop.v"
   )
-  val marker = "// ----- 8< ----- FILE"
-  val sv = rawSv.indexOf(marker) match {
-    case idx if idx >= 0 => rawSv.substring(0, idx)
-    case _               => rawSv
-  }
+}
 
-  val outPath = Paths.get("..", "src", "MatchWireTop.v")
-  Files.writeString(outPath, sv, StandardCharsets.UTF_8)
+object EmitFormal extends App {
+  VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
+  VerilogEmitter.emitTo(new TcamBank(16), "../formal/TcamBank.v")
+  VerilogEmitter.emitTo(new PinCrossbarSafety(1), "../formal/PinCrossbarSafety.v")
 }

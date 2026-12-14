@@ -27,3 +27,7 @@ chisel/build/
 formal/matchwire_top_*/
 formal/*_prove/
 formal/*_cover/
+formal/*.v
+formal/sync_fifo_*/
+formal/tcam_bank_*/
+formal/safety_interlock_*/

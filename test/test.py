@@ -1,46 +1,243 @@
-# SPDX-FileCopyrightText: © 2024 Tiny Tapeout
+# SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, Timer
+from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
+from cocotbext.uart import UartSource, UartSink
+
+# Host SPI opcodes
+CMD_WRITE_STAGING = 0x01
+CMD_COMMIT_RULE   = 0x02
+CMD_WRITE_CFG     = 0x03
+CMD_READ_STATUS   = 0x04
+CMD_PUSH_TX       = 0x05
+CMD_POP_RX        = 0x06
+
+# Config addresses
+CFG_RUN_MERGE     = 0x00
+CFG_OD_MASK       = 0x01
+CFG_CLEAR_STICKY  = 0x06
+CFG_UIO_OUT_SEL0  = 0x10
+CFG_UO_OUT_SEL0   = 0x18
+CFG_ENG0_T0_LO    = 0x40
+CFG_ENG0_T1_LO    = 0x42
+CFG_ENG0_CNT_AUX  = 0x44
+CFG_ENG0_IN_MUX   = 0x46
+CFG_ENG0_CTRL_EV  = 0x47
+CFG_ENG0_WDOG_LO  = 0x48
+
+# Status indices
+STAT_RUN_WDOG   = 0x00
+STAT_FIFO_FLAGS = 0x01
+STAT_STICKY_ERR = 0x02
+STAT_WHOAMI     = 0x04
+
+
+def pack_rule(key_val=0, key_mask=0, valid=True,
+              next_state=0, out_a=0, out_b=0, out_c=0,
+              timer=0, cnt=0, sr=0, fifo=0, aux=0, crc=0, ev_out=0):
+    act = (
+        (next_state & 0x1F)
+        | ((out_a & 0x7) << 5)
+        | ((out_b & 0x7) << 8)
+        | ((out_c & 0x3) << 11)
+        | ((timer & 0x3) << 13)
+        | ((cnt & 0x3) << 15)
+        | ((sr & 0x7) << 17)
+        | ((fifo & 0x3) << 20)
+        | ((aux & 0x3) << 22)
+        | ((crc & 0x3) << 24)
+        | ((ev_out & 0x3) << 26)
+    )
+    packed = (key_val & 0xFFFFF) | ((key_mask & 0xFFFFF) << 20) | ((1 if valid else 0) << 40) | (act << 41)
+    return [(packed >> (b * 8)) & 0xFF for b in range(8, -1, -1)]
+
+
+def make_key(state=None, in_a=None, in_a_fall=None, timer_zero=None, cnt_zero=None, tx_valid=None):
+    v = 0
+    m = 0
+    fields = [
+        (0, 5, state),
+        (5, 1, in_a),
+        (7, 1, in_a_fall),
+        (11, 1, timer_zero),
+        (12, 1, cnt_zero),
+        (13, 1, tx_valid),
+    ]
+    for shift, width, val in fields:
+        if val is not None:
+            mask = (1 << width) - 1
+            v |= (val & mask) << shift
+            m |= mask << shift
+    return v, m
+
+
+async def spi_xfer(spi, data):
+    data = list(data)
+    if len(data) > 1:
+        spi.write_nowait(data[:-1], burst=True)
+        await spi.write(data[-1:], burst=False)
+    else:
+        await spi.write(data, burst=False)
+    return await spi.read()
+
+
+async def write_cfg(spi, addr, *vals):
+    await spi_xfer(spi, [CMD_WRITE_CFG, addr] + list(vals))
+
+
+async def read_status(spi, idx):
+    rx = await spi_xfer(spi, [CMD_READ_STATUS, idx, 0x00])
+    return rx[-1]
+
+
+async def commit_rule(spi, rule_idx, rule_bytes):
+    await spi_xfer(spi, [CMD_WRITE_STAGING] + rule_bytes)
+    await spi_xfer(spi, [CMD_COMMIT_RULE, rule_idx])
+
+
+async def load_program(spi, rules):
+    for i, r in enumerate(rules):
+        await commit_rule(spi, i, r)
+    blank = pack_rule(valid=False)
+    for i in range(len(rules), 16):
+        await commit_rule(spi, i, blank)
+
+
+async def setup_dut(dut):
+    clock = Clock(dut.clk, 20, unit="ns")  # 50 MHz
+    cocotb.start_soon(clock.start())
+
+    dut.ena.value = 1
+    dut.uart_rx_pin.value = 1
+    dut.proto_in_hi.value = 0
+    dut.uio_in.value = 0
+    dut.rst_n.value = 0
+
+    spi_bus = SpiBus.from_prefix(dut, "host", cs_name="cs_n")
+    spi_cfg = SpiConfig(
+        word_width=8,
+        sclk_freq=5e6,
+        cpol=False,
+        cpha=False,
+        msb_first=True,
+        cs_active_low=True,
+    )
+    spi = SpiMaster(spi_bus, spi_cfg)
+
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+    return spi
 
 
 @cocotb.test()
-async def test_project(dut):
-    dut._log.info("Start MatchWire bring-up smoke test")
+async def test_host_spi_and_safety(dut):
+    spi = await setup_dut(dut)
 
-    # Set the clock period to 20 ns (50 MHz)
-    clock = Clock(dut.clk, 20, unit="ns")
-    cocotb.start_soon(clock.start())
+    # Reset safety: no bidirectional pins driven
+    assert int(dut.uio_oe.value) == 0
 
-    # Reset
-    dut._log.info("Reset")
-    dut.ena.value = 1
-    dut.ui_in.value = 0
-    dut.uio_in.value = 0
-    dut.rst_n.value = 0
-    await ClockCycles(dut.clk, 10)
-    dut.rst_n.value = 1
-    await ClockCycles(dut.clk, 1)
-    await Timer(1, unit="ns")
+    # Verify Host SPI WHOAMI
+    whoami = await read_status(spi, STAT_WHOAMI)
+    assert whoami == 0xA5, f"Expected 0xA5, got {hex(whoami)}"
 
-    assert dut.uo_out.value == 0
-    assert dut.uio_out.value == 0
-    assert dut.uio_oe.value == 0
+    # Enable open-drain on uio[0], route E0.outA -> uio[0], program rule driving 1, arm watchdog=15
+    await write_cfg(spi, CFG_OD_MASK, 0x01)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
+    kv, km = make_key(state=0)
+    await commit_rule(spi, 0, pack_rule(kv, km, True, next_state=1, out_a=2))  # Drive1
+    await write_cfg(spi, CFG_ENG0_WDOG_LO, 15, 0)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
 
-    dut._log.info("Test 2-FF input synchronizer + registered output latency (3 cycles)")
+    # Verify write lock rejects rule commit while running
+    await commit_rule(spi, 1, pack_rule(0, 0, True, next_state=0))
+    sticky = await read_status(spi, STAT_STICKY_ERR)
+    assert (sticky & 0x80) == 0x80, f"Expected write_locked_err bit, got {hex(sticky)}"
 
-    dut.ui_in.value = 20
-    dut.uio_in.value = 30
-    await ClockCycles(dut.clk, 3)
-    await Timer(1, unit="ns")
-    assert dut.uo_out.value == 50
-    assert dut.uio_oe.value == 0
+    # Open-drain invariant: uio_oe[0] and uio_out[0] must never both be 1
+    assert ((int(dut.uio_oe.value) & int(dut.uio_out.value)) & 0x01) == 0
 
-    dut.ui_in.value = 100
-    dut.uio_in.value = 55
-    await ClockCycles(dut.clk, 3)
-    await Timer(1, unit="ns")
-    assert dut.uo_out.value == 155
-    assert dut.uio_oe.value == 0
+    # Wait for watchdog fault -> forces safe idle + raises host_irq
+    await ClockCycles(dut.clk, 30)
+    run_wdog = await read_status(spi, STAT_RUN_WDOG)
+    assert (run_wdog & 0x10) == 0x10, f"Expected wdog_fault, got {hex(run_wdog)}"
+    assert int(dut.host_irq.value) == 1
+
+
+@cocotb.test()
+async def test_uart_tx_with_cocotbext(dut):
+    spi = await setup_dut(dut)
+
+    # 3.125 Mbaud @ 50 MHz -> 16 cycles/bit (T0 = 15)
+    baud = 3_125_000
+    uart_sink = UartSink(dut.uart_tx_pin, baud=baud, bits=8, stop_bits=1)
+
+    # Configure UART TX on uo_out[2] (uart_tx_pin)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # N_cfg = 7
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)  # LSB-first
+
+    # OutOp: 1=Drive0, 2=Drive1, 4=DriveSrBit; TimerOp: 1=LoadT0; CntOp: 1=Dec, 2=LoadNCfg; SrOp: 1=Shift, 2=LoadTx; FifoOp: 1=PopTx
+    uart_tx_rules = [
+        pack_rule(*make_key(state=0, tx_valid=1), True, next_state=1, out_a=1, timer=1, cnt=2, sr=2, fifo=1),
+        pack_rule(*make_key(state=0), True, next_state=0, out_a=2),
+        pack_rule(*make_key(state=1, timer_zero=1), True, next_state=2, out_a=4, timer=1),
+        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=0), True, next_state=2, out_a=4, timer=1, cnt=1, sr=1),
+        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=1), True, next_state=3, out_a=2, timer=1),
+        pack_rule(*make_key(state=3, timer_zero=1, tx_valid=1), True, next_state=1, out_a=1, timer=1, cnt=2, sr=2, fifo=1),
+        pack_rule(*make_key(state=3, timer_zero=1), True, next_state=0, out_a=2),
+    ]
+    await load_program(spi, uart_tx_rules)
+
+    payload = b"MW7!"
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + list(payload))
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+
+    rx = bytearray()
+    while len(rx) < len(payload):
+        rx.extend(await uart_sink.read())
+    assert bytes(rx) == payload, f"Expected {payload!r}, got {bytes(rx)!r}"
+
+
+@cocotb.test()
+async def test_uart_rx_with_baud_drift(dut):
+    spi = await setup_dut(dut)
+
+    # Nominal 3.125 Mbaud (T0=15, T1=7); drive with +2.5% baud drift from independent UartSource
+    uart_source = UartSource(dut.uart_rx_pin, baud=3_203_125, bits=8, stop_bits=1)
+
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 7, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # N_cfg = 7
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x08)   # inA = ui_in[3] (uart_rx_pin)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)  # LSB-first
+
+    uart_rx_rules = [
+        pack_rule(*make_key(state=0, in_a_fall=1), True, next_state=1, timer=2, cnt=2),
+        pack_rule(*make_key(state=1, timer_zero=1, in_a=1), True, next_state=0),
+        pack_rule(*make_key(state=1, timer_zero=1, in_a=0), True, next_state=2, timer=1),
+        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=0), True, next_state=2, timer=1, cnt=1, sr=1),
+        pack_rule(*make_key(state=2, timer_zero=1, cnt_zero=1), True, next_state=3, timer=2, sr=1, fifo=2),
+        pack_rule(*make_key(state=3, timer_zero=1), True, next_state=0),
+    ]
+    await load_program(spi, uart_rx_rules)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+
+    msg = b"Hi!"
+    await uart_source.write(msg)
+    await uart_source.wait()
+    await ClockCycles(dut.clk, 60)
+
+    received = bytearray()
+    for _ in range(len(msg)):
+        flags = await read_status(spi, STAT_FIFO_FLAGS)
+        assert (flags & 0x10) == 0x10, f"Expected rx_valid=1, got {hex(flags)}"
+        rx = await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00])
+        received.append(rx[-1])
+
+    assert bytes(received) == msg, f"Expected {msg!r}, got {bytes(received)!r}"
