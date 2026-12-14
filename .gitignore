@@ -62,3 +62,6 @@ formal/safety_interlock_*/
 _minted-*/
 report/build/
 report/main.pdf
+
+# Personal study guide (local only)
+personal_guide/

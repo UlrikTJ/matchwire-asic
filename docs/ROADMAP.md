@@ -1,63 +1,83 @@
-# MatchWire — 5-Week Execution Roadmap & Milestone Tracker
+# MatchWire — Redefined 5-Week Execution Roadmap & Risk Register
 
 * **Competition Deadline:** January 18, 2027 (11:59 pm AoE)
-* **Target RTL Freeze:** January 13, 2027
-* **Shuttle Target:** Tiny Tapeout IHP 130nm (`ihp-sg13cmos5l`, March 2027) · `8×4` tiles
+* **Target RTL Freeze:** January 13, 2027 (30 days remaining from Dec 14, 2026 baseline)
+* **Shuttle Target:** Tiny Tapeout IHP 130nm (`ihp-sg13cmos5l`, March 2027) · `8×4` tiles (`4×12 ↔ 2×24 ↔ 1×48`)
 
 ---
 
-## Week 1 (Dec 14–20, 2026) — Calibration & Foundations ✅ COMPLETE
+## Day-1 Baseline Completed (Dec 14, 2026)
 
-- **Deliverables:**
-  - Repository & cloud CI infrastructure (`test.yaml`, `formal.yaml`, `docs.yaml`, `gds.yaml`, devcontainer).
-  - Parameterized 1-engine (`1×16` TCAM, depth-4 FIFOs) RTL: `HostSpiSlave`, `TcamBank`, `EngineDatapath`, `PinCrossbarSafety`, `SyncFifo`, `MatchWireTop`, `MatchWireDsl`.
-  - Independent `GoldenModel` + 10k-cycle differential fuzzer + `cocotbext-{spi,uart}` dual-sim tests + 3 SymbiYosys formal harnesses.
-- **Verified Exit Gate (Commit `833cd71`):**
-  - `test` (`49194292746`): `10/10` ChiselSim tests, Verilator `-Wall` 0 warnings, `cocotb` Verilator + Icarus green.
-  - `formal` (`49194292782`): all 3 SymbiYosys proofs passed.
-  - `gds` (`49194292759`): `4×4` LibreLane calibration passed (`11,356` cells, `1,630` FFs, `35.6%` post-CTS utilization, `58.74 MHz` worst-corner Fmax vs `50 MHz` target, 0 DRC/LVS/Antenna/Setup/Hold errors, `precheck` green, `gl_test` `3/3 PASS`, live GDS viewer published).
+Because core RTL, static verification, formal ganging equivalence proofs, and `8×4` physical congestion calibration were front-loaded immediately on Day 1, the original Weeks 1–3 engineering milestones are **already built and green** on `main` (`2256421`):
 
----
-
-## Week 2 (Dec 21–27, 2026 — Accelerated) — `8×4` Scaling, Physical Congestion Pivot & Static Verifier ✅ CORE COMPLETE
-
-- **Completed:**
-  - Switched `gds.yaml` to on-demand / tag-triggered execution (`gds-*`, `tapeout-*`) with concurrency cancellation so pushes finish CI in **~3–5 minutes**.
-  - Added global free-running **16-bit cycle timestamp** (`OffCtrlEv[6]` atomic `tsHiLatch` snapshot + `StatusIdx 0x08/0x09`) and balanced binary reduction tree (`reduceTree`) in `TcamBank`.
-  - Implemented pure-Scala **Static Rule Verifier** (`MatchWireVerifier`) checking capacity, physical edge satisfiability, multi-rule union shadowing, cross-cutting overlaps, BFS reachability/deadlock, 2-FF self-readback hazards, open-drain config, and latency certificates.
-  - Expanded protocol library to **13 verified programs** (adding WS2812B PWM, IEEE 802.3 Manchester, 1-Wire Open-Drain Master, PS/2 Async RX, USB-LS NRZI + bit-stuffing, Photonic ΔT Timestamp, 19-rule `2×24` Framed Packet + CRC-16, and a 4-engine simultaneous concurrent test).
-  - Built dependency-free Python / MicroPython **Host SDK** (`host/matchwire_sdk.py` + `pytest` suite).
-- **Silicon-Driven Architecture Pivot (`49203431773` → `4×12` depth-4):**
-  - First `8×4` run (`49203431773`, `4×16` depth-8 FIFOs) closed pre-PnR timing at `124.18 MHz` but synthesized `50,743` stdcells (`71.2%` post-CTS utilization) and saturated `Metal3` (`104.61%`, `35,572` overflow tracks) — the sole horizontal metal layer in `ihp-sg13cmos5l` — timing out at 6 hours in Detailed Routing.
-  - Pivoted to **`4×12 ↔ 2×24 ↔ 1×48`** (`48` total rules, depth-4 FIFOs) with `PL_TARGET_DENSITY_PCT: 68`, `MAX_FANOUT_CONSTRAINT: 20`, and `DESIGN_REPAIR_REMOVE_BUFFERS: true` (`61af7c7`) in `src/config.json`: cleared `Metal3` (`56.74%`, `0` overflow, `-48.3%` wirelength) and passed Magic DRC, LVS, Antennas, and Hold in `49279736501`; commit `19c589e` adds timing-driven placement and stronger post-CTS setup resizer margins (`49308955618` running) to close `50 MHz` in `nom_slow`.
-- **Remaining Week 2 Exit Gate:**
-  - Verify the fresh `8×4` `4×12` LibreLane run closes Detailed Routing quickly with `0` DRC/LVS/Antenna errors, `>= 50 MHz` post-PnR worst-corner Fmax, `precheck` green, and `gl_test` passing.
+- **Calibrated `4×4` & `8×4` Physical Design History:**
+  - `4×4` baseline (`49194292759`): `58.74 MHz` worst corner, `35.6%` post-CTS, `0` DRC/LVS, `3/3` `gl_test` pass.
+  - `8×4` `4×16` depth-8 probe (`49203431773`): `50,743` stdcells, `71.2%` post-CTS, **`104.61%` `Metal3` horizontal congestion** (6h DRT timeout).
+  - `8×4` `4×12` depth-4 congestion fix (`49279736501`): dropped `Metal3` to **`56.74%` (`0` overflow, `-48.3%` wirelength)**, `0` DRC/LVS/Antenna/Hold, `35.61 MHz` slow corner.
+  - Slow-corner slew/timing push (`49308955618` on `19c589e`): eliminated all `296` slew and `4` cap violations (`Metal3` `58.82%`, `0` overflow), reaching **`46.45 MHz`** (`-1.527 ns` setup WS, all `69` violating paths starting solely from `u_matchwire.merge01`).
+  - Targeted `gAllReg` + `6.5 ns` setup margin fix (`eca0db7` / `2256421`): pre-registered `gAllReg := d(6) & d(4) & d(5)` (`0` extra FFs), checked in real CIRCT-elaborated `src/MatchWireTop.v` with CI `git diff` drift guard (`3ff68f9`), all `test`/`formal`/`docs` green, and GDS build [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516) now running.
+- **Verification & Bring-Up Baseline Currently Green:**
+  - `MatchWireVerifier.scala`: 15/15 built-in protocols `[PASS (STRICT)]`, including 2-FF 3-cycle self-readback hazard checks (`Option[Int]` + datapath `inA` consumers) and strict `EmitBitstreams` gate (`host/verified_bitstreams.json` + CI diff check).
+  - `75,000`-cycle differential fuzzing (`50k` single-bank + `25k` 4-bank ganged vs. `GoldenModel.scala`).
+  - Dual-simulator `cocotb` (`7/7` Verilator + Icarus, including `cocotbext-{uart,spi,i2c}` with 20-cycle slave clock stretching) and `9/9` Python SDK/RP2040 bring-up unit tests (`host/test_sdk.py`).
+  - 11 SymbiYosys formal tasks (`4` unbounded `prove`, `3` bounded `bmc`, `4` `cover`) across `sync_fifo`, `tcam_bank`, `safety_interlock`, and `bank_ganging`.
 
 ---
 
-## Week 3 (Dec 28, 2026 – Jan 3, 2027 — Accelerated) — Deep Formal Equivalence, `cocotbext-i2c`, & `1×48` Protocols
+## Redefined Weekly Master Plan (Dec 14, 2026 → Jan 18, 2027)
 
-- **Completed Early (While `8×4` `4×12` GDS Routes):**
-  - **4th SymbiYosys Suite (`bank_ganging.sby`):** Extracted shared `BankGanging.connect` helper with **unbounded `prove`** (write-lock propagation, `liveKey` broadcast, frozen-partner isolation, and 2-level bank priority muxing), **depth-5 `bmc_equiv`** (equivalence against a monolithic 48-rule shadow TCAM model across `4×12`/`2×24`/`1×48`), and `cover` witnesses.
-  - **`1×48` & `1×12` Protocol Additions (15 Verified Protocols):** Added 42-rule `1×48` Bidirectional I²C Master (multi-byte Write → Repeated-START → Read w/ Master ACK/NACK & clock stretching across all 4 banks / 32 states) and 10-rule Left-Justified I²S Stereo Audio TX, both strictly verified by `MatchWireVerifier` and simulated end-to-end.
-  - **`cocotbext-i2c` Independent Slave Test:** Added `I2cMemory` EEPROM transaction verification with 20-cycle slave clock stretching (`test_i2c_bidir_with_cocotbext_memory`) across both Verilator and Icarus `cocotb` suites (plus `host/matchwire_sdk.py` 4-bank loader test).
-  - **75,000-Cycle Differential Fuzzing:** Scaled `MatchWireUnitSpec` differential fuzzing to `50,000` single-bank cycles (randomized CRC polys, MSB/LSB, watchdog faults, FIFO pressure) + `25,000` 4-bank ganged cluster cycles (`evBus`, FIFOs, timestamps, all 5 merge configurations).
-  - **Verified Scala → JSON Bitstream Exporter (`EmitBitstreams`):** Refactored a single `ProtocolCatalog` backing both `VerifyAllProtocols` and `EmitBitstreams`, enforcing strict-clean `MatchWireVerifier` certificates before emitting canonical 69-bit SPI staging bitstreams checked into `host/verified_bitstreams.json` (with CI `git diff` drift check) and cross-checked bit-for-bit against `host/matchwire_sdk.py`.
-  - **MicroPython / RP2040 Tiny Tapeout Bring-Up Script:** Added `host/tt_rp2040_bringup.py` with `DemoBoardSpiTransport` (bit-banged Mode 0 on `ui_in[2:0]`/`uo_out[0]` preserving `ui_in[7:3]`), `MachineSpiTransport`, `bringup_check`, and `uart_tx` / `photonic_coincidence` / `i2c_master_bidir_1x48` demo helpers.
+### Week 1 (Dec 14–20, 2026) — `50 MHz` `8×4` GDS Signoff & Full `gl_test`
+- **Goals:**
+  - Confirm `49346351516` (`gAllReg` + `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`) closes **`>= 50.0 MHz`** in `nom_slow_1p08V_125C` with `0` hold, `0` slew, `0` cap, `0` DRC/LVS/Antenna errors, and `Metal3 < 70%` (`0` overflow).
+  - Pass Tiny Tapeout `precheck`, run all `7/7` `cocotb` tests under `GATES=yes` / `gl_test`, and inspect the deployed 3D GDS viewer (`https://ulriktj.github.io/matchwire-asic/`).
+- **Exit Gate:** Clean `8×4` GDS at `>= 50 MHz` worst corner + green `precheck` + `7/7` `gl_test`.
+
+### Week 2 (Dec 21–27, 2026) — Unbounded Formal Upgrades & Protocol Showcase (Zero Silicon Risk)
+- **Goals:**
+  - **Formal Proof Upgrade (`tcam_bank.sby` & `bank_ganging.sby`):** Add **1-cycle unbounded combinational `(* anyconst *)` equivalence tasks** initializing arbitrary symbolic 12-rule / 48-rule banks, proving priority resolution and `4×12 ↔ 2×24 ↔ 1×48` monolithic shadow equivalence for *all* rule programs (complementing the existing depth-5 sequential load BMC).
+  - **Showcase Protocol Expansion (`Protocols.scala` + `test/test.py`):** Add and verify 4–5 new protocols using existing primitives without touching RTL:
+    - **3-Engine Photonic Quantum Feed-Forward Router (`4×12`):** `E0` gates coincidence + captures $\Delta T$, fires `EV0`/`EV1` onto `evBus` to trigger an SPI Pockels-cell DAC command on `E1`, while `E2` streams telemetry over UART.
+    - **SPI Slave (External `SCLK` on `inB`):** Proves synchronous external-clock slave emulation.
+    - **NEC Infrared RX / DMX512 Lighting / JTAG TAP Master:** Real-world framing and pulse-distance protocols exercising `TimerOp.Pause`, `aux`, and `sr`.
+- **Exit Gate:** `100%` unbounded equivalence proofs passing in `formal.yaml`; `19–20` strict-verified protocols passing dual-sim `cocotb`.
+
+### Week 3 (Dec 28, 2026 – Jan 3, 2027) — Final Tiny RTL Polish (Conditional), 100k Fuzz & Verifier Mutations
+- **Goals:**
+  - **Conditional Tiny RTL Polish (ONLY if Week 1 GDS closed `>= 50 MHz` with comfortable margin):** Evaluate adding an 8-FF hardware `spiTsHiLatch` inside `MatchWireTop.scala` (upgrading Host SPI `read_timestamp()` from software `hi->lo->hi` retry to single-read hardware atomicity). Skip if slow-corner margin is tight.
+  - **Scale Verification:** Increase differential fuzzing to `100,000+` cycles and add a **negative mutation test suite** to `MatchWireVerifierSpec` verifying deliberately poisoned rule tables (shadowed rules, impossible edge combinations, `<4`-cycle 2-FF readback races, open-drain shorts, deadlock sinks) are caught `100%` of the time.
+  - **Optional FPGA Hardware-in-the-Loop Run:** Exercise `.github/workflows/fpga.yaml` and prepare host demo scripts for real hardware capture.
+- **Exit Gate:** Finalized RTL candidate with zero regressions, `100k+` fuzz pass, and verifier mutation suite green.
+
+### Week 4 (Jan 4–10, 2027) — `tapeout-rc1` Signoff & Full Report Drafting ([report/main.tex](../report/main.tex))
+- **Goals:**
+  - Tag `tapeout-rc1` to run an end-to-end tagged GDS, precheck, and full `gl_test` signoff build.
+  - Generate real publication figures for `report/figures/`: die-layout/congestion visuals, post-PnR corner frequency histograms, `MatchWireVerifier` state-graph plots, and real `cocotb` waveforms exported from `tb.fst`.
+  - Complete the full competition report inside `report/` (architecture vs. soft CPUs, `Metal3` physical pivot data, formal equivalence + verifier semantics, quantum photonic feed-forward + multi-protocol benchmarks, AI workflow disclosure).
+- **Exit Gate:** Clean `tapeout-rc1` signoff build + complete readable PDF draft of `report/main.pdf`.
+
+### Week 5 (Jan 11–18, 2027) — Hard RTL Freeze (`Jan 13`) & Competition Submission
+- **Jan 13, 2027:** Hard RTL freeze. Tag final `tapeout-v1.0` GDS build if any post-`rc1` touch-ups were needed; verify `src/MatchWireTop.v`, `host/verified_bitstreams.json`, `info.yaml`, and GDS viewer links match `main`.
+- **Jan 14–17, 2027:** Final proofreading of `README.md`, `report/main.pdf`, and RP2040 lab bring-up documentation.
+- **By Jan 18, 2027 (11:59 pm AoE):** Submit final design to the Tiny Tapeout IHP shuttle and Jane Street competition portal.
 
 ---
 
-## Week 4 (Jan 4–10, 2027) — Full GLS Coverage, Signoff Tuning & Pre-Freeze Calibration
+## Cool Add-On Ideas (Ranked by Impact vs. Silicon Risk)
 
-- **Targets:**
-  - **Expanded `GATES=yes` GLS Regression (`7/7` `cocotb` / `gl_test`):** Added SPI Mode 0/3 master (`cocotb` + verified bitstreams) and Photonic Coincidence + 20 ns Timestamp (`11`-rule `photonic_timestamp` + anti-coincidence window rejection) to `test/test.py` alongside `cocotbext-{spi,uart,i2c}` so all core buses and the photonic trigger run in both RTL dual-sim CI and Tiny Tapeout `gl_test`.
-  - **Competition Report ([report/main.tex](../report/main.tex)):** Draft full Jane Street write-up integrating final `8×4` LibreLane metrics, GDS renders, formal proofs, and protocol benchmarks.
-  - **Physical Signoff Check:** Run a clean `tapeout-rc1` tagged GDS build (`gds.yaml`) after any timing/RTL refinements and verify 0 DRC/LVS/Antenna/Timing violations.
+1. **[Tier A · Zero Silicon Risk] 1-Cycle Unbounded `(* anyconst *)` Formal Equivalence:** Turns depth-5 bounded rule proofs into universal proofs across all $2^{3312}$ possible 48-rule TCAM tables.
+2. **[Tier A · Zero Silicon Risk] 3-Engine Photonic Feed-Forward Router (`evBus`):** Directly demonstrates single-cycle optical coincidence triggering an SPI switch DAC + UART readout concurrently in silicon.
+3. **[Tier A · Zero Silicon Risk] SPI Slave / DMX512 / NEC IR / JTAG TAP Protocols:** Shows asynchronous, pulse-width, and external-clock synchronous protocols coexisting cleanly on one TCAM fabric.
+4. **[Tier A · Zero Silicon Risk] Negative Mutation Verifier Suite:** Demonstrates empirically that `MatchWireVerifier` rejects dead/ambiguous/hazardous rule sets.
+5. **[Tier B · Gate Behind `50 MHz` Margin] 8-FF Hardware `spiTsHiLatch` & FPGA Video Demo:** Hardware atomic Host SPI timestamp capture + live LED/oscilloscope FPGA video before chip fabrication returns.
 
 ---
 
-## Week 5 (Jan 11–18, 2027) — RTL Freeze & Submission
+## Expected Difficulties & Mitigations
 
-- **Jan 13, 2027:** Hard RTL freeze. Tag final `tapeout-v1.0` GDS build, archive final LibreLane metrics, post-PnR screenshots, and GLS artifacts.
-- **Jan 14–17, 2027:** Finalize competition report (architecture rationale vs. soft CPUs, `MatchWireVerifier` formal-methods walkthrough, photonic quantum feed-forward + multi-protocol benchmarks, silicon area/timing analysis, AI disclosure).
-- **By Jan 18, 2027 (11:59 pm AoE):** Verify GitHub Pages GDS viewer, commit final report/links, and submit to the Tiny Tapeout shuttle + Jane Street competition portal.
+| Risk | Why It Happens on `ihp-sg13cmos5l` / CI | Concrete Mitigation |
+| :--- | :--- | :--- |
+| **Setup vs.\ Hold Resizer Ping-Pong** | Fast-corner hold fixing inserts `dlygate4sd3_1` buffers (`~0.6 ns` each), consuming slow-corner setup budget (as seen on `_61698_/D` in `49308955618`). | Pre-register critical control combinations (`gAllReg`), track `buffers.rpt` + `frequencies.rpt`, and tune setup slack margin conservatively so `Metal3` stays `< 70%`. |
+| **Formal Solver Explosion** | Unrolling SPI sequential loading to depth 48 scales exponentially in SMT solvers. | Quantify over initial TCAM rule FFs in 1 cycle using `(* anyconst *)` instead of deep sequential writes. |
+| **`GATES=yes` GLS Slowdown** | Post-PnR gate-level netlist (`~45k` primitives) runs 20–50$\times$ slower than RTL in Icarus Verilog. | Use compact divider constants (`T0/T1`) inside `test/test.py` while keeping multi-frame protocol coverage intact. |
+| **Pre-Freeze Scope Creep** | Late RTL changes in Week 4 can break timing/routing closure days before the Jan 13 freeze. | Lock RTL on Jan 13; restrict Weeks 4–5 strictly to Tier A formal/protocol/report work. |
+| **Low-Disk Local Windows Host** | Limited `C:` free space prevents local WSL/OpenROAD installs or downloading 340 MB GDS archives. | Execute all heavy EDA/builds on GitHub Actions and inspect logs/reports via in-memory Python HTTP `Range` streaming. |
