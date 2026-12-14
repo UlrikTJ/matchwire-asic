@@ -324,6 +324,11 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
             await Timer(400, unit="ns")
             return await super().handle_read()
 
+        async def _recv_byte(self):
+            res = await super()._recv_byte()
+            self.log.info("_recv_byte -> %r (ptr=0x%02x)", res, self.ptr)
+            return res
+
     spi = await setup_dut(dut)
 
     # Configure E0 in 1x48 mode (all 4 banks) with true open-drain on SDA=uio[0], SCL=uio[1]
@@ -378,12 +383,12 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
         # Phase 2: Repeated-START Read of 2 bytes starting at ptr 0x10
         await write_cfg(spi, CFG_RUN_MERGE, 0x70)
         await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)  # auxCfg=2 bytes to read
-        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-        await ClockCycles(dut.clk, 5)
-
         await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, 0x10])
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
 
         rx_ready = False
+        st = -1
+        flags = 0
         for _ in range(100):
             st = await read_status(spi, STAT_ENG0_STATE)
             flags = await read_status(spi, STAT_FIFO_FLAGS)
@@ -391,7 +396,11 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
                 rx_ready = True
                 break
             await ClockCycles(dut.clk, 100)
-        assert rx_ready
+        sticky = await read_status(spi, STAT_STICKY_ERR)
+        assert rx_ready, (
+            f"I2C read timed out: st={st}, flags={hex(flags)}, sticky={hex(sticky)}, "
+            f"write_stretches={i2c_mem.write_stretches}, read_stretches={i2c_mem.read_stretches}"
+        )
 
         b0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
         b1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]

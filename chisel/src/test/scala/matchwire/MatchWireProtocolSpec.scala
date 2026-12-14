@@ -981,6 +981,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       var sBits  = 0
       var sByte  = 0
       var sAckDrive = false
+      var sMasterAck = false
       var sTxByte = 0
       var stretchRemain = 0
       var sawStretch = false
@@ -1013,13 +1014,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         if (scl == 1 && prevScl == 1) {
           if (prevSda == 1 && sda == 0) {
             if (sState != 0) sawRstart = true
-            sState = 1; sBits = 0; sByte = 0; sAckDrive = false
+            sState = 1; sBits = 0; sByte = 0; sAckDrive = false; sMasterAck = false
           } else if (prevSda == 0 && sda == 1) {
-            sState = 0; sBits = 0; sAckDrive = false; sawStop = true
+            sState = 0; sBits = 0; sAckDrive = false; sMasterAck = false; sawStop = true
           }
         }
 
-        // Sample on SCL rise
+        // Sample on SCL rise (NEVER mutate slave-driven SDA on rising SCL!)
         if (prevScl == 0 && scl == 1 && sState != 0) {
           if (sState == 1 || sState == 2 || sState == 3) {
             if (sBits < 8) {
@@ -1030,17 +1031,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
               sBits = 9
             }
           } else if (sState == 4) {
-            if (sBits < 8) {
-              sBits += 1
-            } else {
-              // Sample Master ACK (0) / NACK (1)
-              if (sda == 0) {
-                sBits = 0
-                memPtr = (memPtr + 1) & 0xff
-                sTxByte = mem(memPtr)
-              } else {
-                sState = 0 // Master NACK ends read burst
-              }
+            if (sBits == 8) {
+              sMasterAck = (sda == 0)
             }
           }
         }
@@ -1065,6 +1057,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
                 if ((sByte & 1) == 1) {
                   sState = 4
                   sTxByte = mem(memPtr)
+                  sMasterAck = false
                   stretchRemain = 12 // Stretch SCL before read byte!
                 } else {
                   sState = 2
@@ -1076,6 +1069,20 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
                 mem(memPtr) = sByte
                 memPtr = (memPtr + 1) & 0xff
                 stretchRemain = 12 // Stretch SCL after byte write!
+              }
+            }
+          } else if (sState == 4) {
+            if (sBits < 8) {
+              sBits += 1
+            } else {
+              if (sMasterAck) {
+                sBits = 0
+                memPtr = (memPtr + 1) & 0xff
+                sTxByte = mem(memPtr)
+                sMasterAck = false
+                stretchRemain = 12
+              } else {
+                sState = 0
               }
             }
           }
@@ -1125,12 +1132,10 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       // outA(uo[2])=SD, outB(uo[3])=BCLK, outC(uo[4])=LRCLK
       spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01, 0x02)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 3, 0) // 4 cycles half BCLK
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 5, 0) // 6 cycles half BCLK -> 96 cycles/byte > 80-cycle SPI byte
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // MSB-first
       spi.loadProgram(0, Protocols.i2sStereoTxRules())
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
-      dut.clock.step(4)
 
       val leftSamples  = ArrayBuffer[Int]()
       val rightSamples = ArrayBuffer[Int]()
@@ -1139,6 +1144,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       var bitCnt = 0
       var prevBclk = 0
 
+      spi.pushTx(0, Seq(0x12, 0xab, 0x34, 0xcd))
       spi.onCycle = () => {
         val uo    = dut.io.uo_out.peek().litValue.toInt
         val sd    = (uo >> 2) & 1
@@ -1157,9 +1163,9 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         prevBclk = bclk
       }
 
-      spi.pushTx(0, Seq(0x12, 0xab, 0x34, 0xcd))
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
       var cyc = 0
-      while ((leftSamples.length < 2 || rightSamples.length < 2) && cyc < 500) {
+      while ((leftSamples.length < 2 || rightSamples.length < 2) && cyc < 800) {
         spi.step(1); cyc += 1
       }
       spi.onCycle = () => ()
