@@ -2147,33 +2147,33 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.CrcPolyLo, 0x01, 0xa0) // 0xA001 reflected Modbus poly
       spi.writeCfg(CfgAddr.CrcCtrl, 0x05)         // crcInitOnes=1, crcReflect=1
       val b0 = CfgAddr.EngBase
-      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 7, 0)     // 8 cycles/bit
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 15, 0)    // 16 cycles/bit (160 cycles/byte > 80-cycle SPI byte)
       spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x17) // auxCfg=1 (2 CRC bytes), nCfg=7
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)   // lsbFirst
       spi.loadProgram(0, Protocols.modbusCrc16TxRules())
 
-      // Pre-load 4-byte Modbus frame while halted, then start recording and enable E0
-      spi.pushTx(0, Seq(0x01, 0x03, 0x00, 0x00))
+      // Enable E0 cleanly into mb_idle (outA=1) first, then record txLog and push 4-byte Modbus frame
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
       val txLog = ArrayBuffer[Int]()
       spi.onCycle = () => { txLog += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) }
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
-      spi.step(550)
+      spi.pushTx(0, Seq(0x01, 0x03, 0x00, 0x00))
+      spi.step(1050)
       spi.onCycle = () => ()
 
-      // Wait until RunMerge commits idle-high (1), then locate Byte 0 start bit (0)
-      val idleStart = txLog.indexOf(1)
-      idleStart should be >= 0
-      var idx = txLog.indexOf(0, idleStart)
+      // Locate Byte 0 start bit (0) starting from confirmed idle-high
+      txLog.head should be (1)
+      var idx = txLog.indexOf(0)
       val decoded = ArrayBuffer[Int]()
       for (_ <- 0 until 6) {
         idx should be >= 0
         var b = 0
         for (bit <- 0 until 8) {
-          b |= (txLog(idx + 8 * (bit + 1) + 4) << bit)
+          b |= (txLog(idx + 16 * (bit + 1) + 8) << bit)
         }
         decoded += b
         if (decoded.length < 6) {
-          idx = txLog.indexWhere(_ == 0, idx + 8 * 10 - 2)
+          idx = txLog.indexWhere(_ == 0, idx + 16 * 10 - 2)
         }
       }
       // Modbus CRC-16([0x01, 0x03, 0x00, 0x00]) = 0xD8F1 -> Lo=0xF1, Hi=0xD8

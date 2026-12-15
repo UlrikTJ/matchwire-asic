@@ -2680,6 +2680,409 @@ module EngineDatapath(
   input  [15:0] io_crcPoly,
   input         io_crcInitOnes,
                 io_crcXorout,
+                io_crcReflect,
+                io_crc32Mode,
+  input  [15:0] io_wdogLimit,
+  input         io_clearSticky,
+                io_tsCaptureMode,
+                io_srEqMode,
+                io_srEq7Bit,
+                io_nrziRxMode,
+  input  [15:0] io_timestamp,
+  input         io_hostTxPush,
+  input  [7:0]  io_hostTxData,
+  input         io_hostRxPop,
+  output [7:0]  io_hostRxData,
+  output        io_txReady,
+                io_rxValid,
+                io_fifoErr,
+                io_wdogFault,
+  output [4:0]  io_stateOut
+);
+
+  wire        _rxFifo_io_ready;
+  wire        _rxFifo_io_overflow;
+  wire        _rxFifo_io_underflow;
+  wire [7:0]  _txFifo_io_popData;
+  wire        _txFifo_io_valid;
+  wire        _txFifo_io_overflow;
+  wire        _txFifo_io_underflow;
+  reg  [4:0]  state;
+  reg  [15:0] timer;
+  reg  [3:0]  bitcnt;
+  reg  [3:0]  aux;
+  reg  [7:0]  sr;
+  reg         lastSampledBit;
+  reg  [31:0] crc;
+  reg         outAValReg;
+  reg         outAOeReg;
+  reg         outBValReg;
+  reg         outBOeReg;
+  reg         outCValReg;
+  reg         outCOeReg;
+  reg         ev0Reg;
+  reg         ev1Reg;
+  reg         irqReg;
+  reg  [15:0] wdogCnt;
+  reg         wdogFaultReg;
+  reg  [7:0]  tsHiLatch;
+  reg         timerZeroReg;
+  reg         cntZeroReg;
+  reg         auxZeroReg;
+  wire        _shiftInBit_T = io_inA == lastSampledBit;
+  reg  [7:0]  casez_tmp;
+  wire        shiftInBit = io_nrziRxMode ? _shiftInBit_T : io_inA;
+  wire [15:0] crcEffective = {16{io_crcXorout}} ^ crc[15:0];
+  always_comb begin
+    casez (io_action[19:17])
+      3'b000:
+        casez_tmp = sr;
+      3'b001:
+        casez_tmp = io_msbFirst ? {sr[6:0], shiftInBit} : {shiftInBit, sr[7:1]};
+      3'b010:
+        casez_tmp = _txFifo_io_popData;
+      3'b011:
+        casez_tmp = io_constCfg;
+      3'b100:
+        casez_tmp = io_tsCaptureMode ? io_timestamp[7:0] : timer[7:0];
+      3'b101:
+        casez_tmp = io_tsCaptureMode ? tsHiLatch : timer[15:8];
+      3'b110:
+        casez_tmp = crcEffective[7:0];
+      default:
+        casez_tmp = crcEffective[15:8];
+    endcase
+  end // always_comb
+  wire        srNextOutBit = io_msbFirst ? casez_tmp[7] : casez_tmp[0];
+  wire        wdogTrip =
+    io_runEn & ~wdogFaultReg & (|io_wdogLimit) & (|state) & wdogCnt >= io_wdogLimit;
+  wire        engDoExec = io_runEn & ~wdogFaultReg & io_hit & ~wdogTrip;
+  wire        _rxFifo_io_push_T_1 = &(io_action[21:20]);
+  reg  [15:0] casez_tmp_0;
+  always_comb begin
+    casez (io_action[14:13])
+      2'b00:
+        casez_tmp_0 = timerZeroReg ? timer : timer - 16'h1;
+      2'b01:
+        casez_tmp_0 = io_t0;
+      2'b10:
+        casez_tmp_0 = io_t1;
+      default:
+        casez_tmp_0 = timer;
+    endcase
+  end // always_comb
+  reg  [3:0]  casez_tmp_1;
+  always_comb begin
+    casez (io_action[16:15])
+      2'b00:
+        casez_tmp_1 = bitcnt;
+      2'b01:
+        casez_tmp_1 = cntZeroReg ? bitcnt : bitcnt - 4'h1;
+      2'b10:
+        casez_tmp_1 = io_nCfg;
+      default:
+        casez_tmp_1 = 4'h0;
+    endcase
+  end // always_comb
+  reg  [3:0]  casez_tmp_2;
+  always_comb begin
+    casez (io_action[23:22])
+      2'b00:
+        casez_tmp_2 = aux;
+      2'b01:
+        casez_tmp_2 = auxZeroReg ? aux : aux - 4'h1;
+      2'b10:
+        casez_tmp_2 = io_auxCfg;
+      default:
+        casez_tmp_2 = aux + 4'h1;
+    endcase
+  end // always_comb
+  reg         casez_tmp_3;
+  always_comb begin
+    casez (io_action[23:22])
+      2'b00:
+        casez_tmp_3 = auxZeroReg;
+      2'b01:
+        casez_tmp_3 = aux < 4'h2;
+      2'b10:
+        casez_tmp_3 = io_auxCfg == 4'h0;
+      default:
+        casez_tmp_3 = &aux;
+    endcase
+  end // always_comb
+  reg  [31:0] casez_tmp_4;
+  wire        crcBitIn = io_action[25:24] == 2'h1 ? io_inA : srNextOutBit;
+  wire [15:0] crc16Stepped =
+    io_crcReflect
+      ? {1'h0, crc[15:1]} ^ (crc[0] ^ crcBitIn ? io_crcPoly : 16'h0)
+      : {crc[14:0], 1'h0} ^ (crc[15] ^ crcBitIn ? io_crcPoly : 16'h0);
+  wire [31:0] crc32Stepped =
+    {1'h0, crc[31:1]} ^ (crc[0] ^ crcBitIn ? 32'hEDB88320 : 32'h0);
+  always_comb begin
+    casez (io_action[25:24])
+      2'b00:
+        casez_tmp_4 =
+          io_action[25:24] == 2'h0 & io_crc32Mode & io_action[19:17] == 3'h6
+            ? {8'h0, crc[31:8]}
+            : crc;
+      2'b01:
+        casez_tmp_4 = io_crc32Mode ? crc32Stepped : {16'h0, crc16Stepped};
+      2'b10:
+        casez_tmp_4 = io_crc32Mode ? crc32Stepped : {16'h0, crc16Stepped};
+      default:
+        casez_tmp_4 = io_crc32Mode ? {32{io_crcInitOnes}} : {16'h0, {16{io_crcInitOnes}}};
+    endcase
+  end // always_comb
+  wire        _GEN = ~io_runEn | wdogFaultReg;
+  wire        _GEN_0 = _GEN | wdogTrip;
+  wire        _GEN_1 = io_action[7:5] == 3'h1;
+  wire        _GEN_2 = io_action[7:5] == 3'h2;
+  wire        _GEN_3 = io_action[7:5] == 3'h4;
+  wire        _GEN_4 = io_action[7:5] == 3'h5;
+  wire        _GEN_5 = io_action[7:5] == 3'h6;
+  wire        _GEN_6 = &(io_action[7:5]);
+  wire        _GEN_7 = io_action[7:5] != 3'h3;
+  wire        _GEN_8 = wdogFaultReg | wdogTrip;
+  wire        _GEN_9 = ~io_runEn | _GEN_8;
+  wire        _GEN_10 = io_action[10:8] == 3'h1;
+  wire        _GEN_11 = io_action[10:8] == 3'h2;
+  wire        _GEN_12 = io_action[10:8] == 3'h4;
+  wire        _GEN_13 = io_action[10:8] == 3'h5;
+  wire        _GEN_14 = io_action[10:8] == 3'h6;
+  wire        _GEN_15 = &(io_action[10:8]);
+  wire        _GEN_16 = io_action[10:8] != 3'h3;
+  wire        _GEN_17 = io_action[12:11] == 2'h1;
+  wire        _GEN_18 = io_action[12:11] == 2'h2;
+  wire        _GEN_19 = io_action[12:11] != 2'h3;
+  wire        _GEN_20 = wdogTrip | ~io_hit;
+  wire        _GEN_21 = wdogFaultReg | _GEN_20;
+  wire        _GEN_22 = ~io_runEn | _GEN_21;
+  wire        _GEN_23 = io_action[27:26] == 2'h1;
+  wire        _GEN_24 = io_action[27:26] == 2'h2;
+  always @(posedge clock) begin
+    if (reset) begin
+      state <= 5'h0;
+      timer <= 16'h0;
+      bitcnt <= 4'h0;
+      aux <= 4'h0;
+      sr <= 8'h0;
+      lastSampledBit <= 1'h0;
+      crc <= 32'h0;
+      outAValReg <= 1'h0;
+      outAOeReg <= 1'h0;
+      outBValReg <= 1'h0;
+      outBOeReg <= 1'h0;
+      outCValReg <= 1'h0;
+      outCOeReg <= 1'h0;
+      ev0Reg <= 1'h0;
+      ev1Reg <= 1'h0;
+      irqReg <= 1'h0;
+      wdogCnt <= 16'h0;
+      wdogFaultReg <= 1'h0;
+      tsHiLatch <= 8'h0;
+      timerZeroReg <= 1'h1;
+      cntZeroReg <= 1'h1;
+      auxZeroReg <= 1'h1;
+    end
+    else begin
+      if (_GEN_0)
+        state <= 5'h0;
+      else if (io_hit)
+        state <= io_action[4:0];
+      if (io_runEn) begin
+        if (~_GEN_8) begin
+          if (io_hit)
+            timer <= casez_tmp_0;
+          else if (timerZeroReg) begin
+          end
+          else
+            timer <= timer - 16'h1;
+        end
+        if (~_GEN_21) begin
+          bitcnt <= casez_tmp_1;
+          aux <= casez_tmp_2;
+        end
+      end
+      else begin
+        timer <= 16'h0;
+        bitcnt <= 4'h0;
+        aux <= 4'h0;
+      end
+      if (~_GEN_22) begin
+        sr <= casez_tmp;
+        crc <= casez_tmp_4;
+      end
+      if (_GEN_22
+          | ~(io_action[19:17] == 3'h1 | io_nrziRxMode & io_action[23:22] == 2'h2)) begin
+      end
+      else
+        lastSampledBit <= io_inA;
+      outAValReg <=
+        ~_GEN_9
+        & (io_hit
+             ? ~_GEN_1
+               & (_GEN_2 | _GEN_7
+                  & (_GEN_3
+                       ? srNextOutBit
+                       : _GEN_4
+                           ? ~srNextOutBit
+                           : _GEN_5 ? ~outAValReg : _GEN_6 ? io_inA : outAValReg))
+             : outAValReg);
+      outAOeReg <=
+        ~_GEN_9
+        & (io_hit
+             ? _GEN_1 | _GEN_2 | _GEN_7 & (_GEN_3 | _GEN_4 | _GEN_5 | _GEN_6 | outAOeReg)
+             : outAOeReg);
+      outBValReg <=
+        ~_GEN_9
+        & (io_hit
+             ? ~_GEN_10
+               & (_GEN_11 | _GEN_16
+                  & (_GEN_12
+                       ? srNextOutBit
+                       : _GEN_13
+                           ? ~srNextOutBit
+                           : _GEN_14 ? ~outBValReg : _GEN_15 ? io_inA : outBValReg))
+             : outBValReg);
+      outBOeReg <=
+        ~_GEN_9
+        & (io_hit
+             ? _GEN_10 | _GEN_11 | _GEN_16
+               & (_GEN_12 | _GEN_13 | _GEN_14 | _GEN_15 | outBOeReg)
+             : outBOeReg);
+      outCValReg <=
+        ~_GEN_9 & (io_hit ? ~_GEN_17 & (_GEN_18 | _GEN_19 & outCValReg) : outCValReg);
+      outCOeReg <=
+        ~_GEN_9 & (io_hit ? _GEN_17 | _GEN_18 | _GEN_19 & outCOeReg : outCOeReg);
+      ev0Reg <= ~_GEN_22 & _GEN_23;
+      ev1Reg <= ~(~io_runEn | wdogFaultReg | wdogTrip | ~io_hit | _GEN_23) & _GEN_24;
+      irqReg <=
+        ~_GEN & (wdogTrip | ~(~io_hit | _GEN_23 | _GEN_24) & (&(io_action[27:26])));
+      wdogCnt <=
+        _GEN_0 | io_hit & io_action[4:0] == 5'h0 | state == 5'h0
+          ? 16'h0
+          : wdogCnt + 16'h1;
+      wdogFaultReg <= ~_GEN & wdogTrip | ~io_clearSticky & wdogFaultReg;
+      if (_GEN)
+        tsHiLatch <= 8'h0;
+      else if (_GEN_20 | ~(io_tsCaptureMode & io_action[19:17] == 3'h4)) begin
+      end
+      else
+        tsHiLatch <= io_timestamp[15:8];
+      timerZeroReg <=
+        ~io_runEn
+        | (_GEN_8
+             ? timerZeroReg
+             : ~io_hit | io_action[14:13] == 2'h0
+                 ? timer < 16'h2
+                 : io_action[14:13] == 2'h1
+                     ? io_t0 == 16'h0
+                     : io_action[14:13] == 2'h2 ? io_t1 == 16'h0 : timerZeroReg);
+      cntZeroReg <=
+        ~io_runEn
+        | (_GEN_21
+             ? cntZeroReg
+             : io_action[16:15] == 2'h1
+                 ? bitcnt < 4'h2
+                 : io_action[16:15] == 2'h2
+                     ? io_nCfg == 4'h0
+                     : (&(io_action[16:15])) | cntZeroReg);
+      auxZeroReg <= ~io_runEn | (_GEN_21 ? auxZeroReg : casez_tmp_3);
+    end
+  end // always @(posedge)
+  SyncFifo txFifo (
+    .clock          (clock),
+    .reset          (reset),
+    .io_push        (io_hostTxPush),
+    .io_pushData    (io_hostTxData),
+    .io_pop         (engDoExec & (io_action[21:20] == 2'h1 | _rxFifo_io_push_T_1)),
+    .io_popData     (_txFifo_io_popData),
+    .io_valid       (_txFifo_io_valid),
+    .io_ready       (io_txReady),
+    .io_clearSticky (io_clearSticky),
+    .io_overflow    (_txFifo_io_overflow),
+    .io_underflow   (_txFifo_io_underflow)
+  );
+  SyncFifo rxFifo (
+    .clock          (clock),
+    .reset          (reset),
+    .io_push        (engDoExec & (io_action[21:20] == 2'h2 | _rxFifo_io_push_T_1)),
+    .io_pushData    (casez_tmp),
+    .io_pop         (io_hostRxPop),
+    .io_popData     (io_hostRxData),
+    .io_valid       (io_rxValid),
+    .io_ready       (_rxFifo_io_ready),
+    .io_clearSticky (io_clearSticky),
+    .io_overflow    (_rxFifo_io_overflow),
+    .io_underflow   (_rxFifo_io_underflow)
+  );
+  assign io_liveKey =
+    {io_evIn,
+     auxZeroReg,
+     _shiftInBit_T,
+     io_msbFirst ? sr[7] : sr[0],
+     io_srEqMode
+       ? sr[7:1] == io_constCfg[7:1] & (io_srEq7Bit | sr[0] == io_constCfg[0])
+       : _rxFifo_io_ready,
+     _txFifo_io_valid,
+     cntZeroReg,
+     timerZeroReg,
+     io_inBFall,
+     io_inBRise,
+     io_inB,
+     io_inAFall,
+     io_inARise,
+     io_inA,
+     state};
+  assign io_outA_v = outAValReg;
+  assign io_outA_oe = outAOeReg;
+  assign io_outB_v = outBValReg;
+  assign io_outB_oe = outBOeReg;
+  assign io_outC_v = outCValReg;
+  assign io_outC_oe = outCOeReg;
+  assign io_ev0Out = ev0Reg;
+  assign io_ev1Out = ev1Reg;
+  assign io_irqOut = irqReg;
+  assign io_fifoErr =
+    _txFifo_io_overflow | _txFifo_io_underflow | _rxFifo_io_overflow
+    | _rxFifo_io_underflow;
+  assign io_wdogFault = wdogFaultReg;
+  assign io_stateOut = state;
+endmodule
+
+module EngineDatapath_1(
+  input         clock,
+                reset,
+                io_runEn,
+                io_hit,
+  input  [27:0] io_action,
+  output [19:0] io_liveKey,
+  input         io_inA,
+                io_inARise,
+                io_inAFall,
+                io_inB,
+                io_inBRise,
+                io_inBFall,
+  input  [1:0]  io_evIn,
+  output        io_outA_v,
+                io_outA_oe,
+                io_outB_v,
+                io_outB_oe,
+                io_outC_v,
+                io_outC_oe,
+                io_ev0Out,
+                io_ev1Out,
+                io_irqOut,
+  input  [15:0] io_t0,
+                io_t1,
+  input  [3:0]  io_nCfg,
+                io_auxCfg,
+  input  [7:0]  io_constCfg,
+  input         io_msbFirst,
+  input  [15:0] io_crcPoly,
+  input         io_crcInitOnes,
+                io_crcXorout,
+                io_crcReflect,
   input  [15:0] io_wdogLimit,
   input         io_clearSticky,
                 io_tsCaptureMode,
@@ -2835,6 +3238,7 @@ module EngineDatapath(
   wire        _GEN_22 = ~io_runEn | _GEN_21;
   wire        _GEN_23 = io_action[27:26] == 2'h1;
   wire        _GEN_24 = io_action[27:26] == 2'h2;
+  wire        crcBitIn = _crcBitIn_T ? io_inA : srNextOutBit;
   always @(posedge clock) begin
     if (reset) begin
       state <= 5'h0;
@@ -2888,8 +3292,9 @@ module EngineDatapath(
         sr <= casez_tmp;
         if (_crcBitIn_T | io_action[25:24] == 2'h2)
           crc <=
-            {crc[14:0], 1'h0}
-            ^ (crc[15] ^ (_crcBitIn_T ? io_inA : srNextOutBit) ? io_crcPoly : 16'h0);
+            io_crcReflect
+              ? {1'h0, crc[15:1]} ^ (crc[0] ^ crcBitIn ? io_crcPoly : 16'h0)
+              : {crc[14:0], 1'h0} ^ (crc[15] ^ crcBitIn ? io_crcPoly : 16'h0);
         else if (&(io_action[25:24]))
           crc <= {16{io_crcInitOnes}};
       end
@@ -3164,6 +3569,8 @@ module MatchWireTop(
   reg  [15:0] crcPoly;
   reg         crcInitOnes;
   reg         crcXorout;
+  reg         crcReflect;
+  reg         crc32Mode;
   reg  [2:0]  irqEn;
   reg  [3:0]  uioOutSel_0;
   reg  [3:0]  uioOutSel_1;
@@ -3452,6 +3859,8 @@ module MatchWireTop(
       crcPoly <= 16'h1021;
       crcInitOnes <= 1'h0;
       crcXorout <= 1'h0;
+      crcReflect <= 1'h0;
+      crc32Mode <= 1'h0;
       irqEn <= 3'h7;
       uioOutSel_0 <= 4'hE;
       uioOutSel_1 <= 4'hE;
@@ -3562,6 +3971,8 @@ module MatchWireTop(
       else begin
         crcInitOnes <= _spi_io_cfgWrData[0];
         crcXorout <= _spi_io_cfgWrData[1];
+        crcReflect <= _spi_io_cfgWrData[2];
+        crc32Mode <= _spi_io_cfgWrData[3];
       end
       if (~_spi_io_cfgWrEn | _GEN | _GEN_0 | _GEN_1 | _GEN_2 | _GEN_3
           | _spi_io_cfgWrAddr != 8'h5) begin
@@ -3984,6 +4395,8 @@ module MatchWireTop(
     .io_crcPoly       (crcPoly),
     .io_crcInitOnes   (crcInitOnes),
     .io_crcXorout     (crcXorout),
+    .io_crcReflect    (crcReflect),
+    .io_crc32Mode     (crc32Mode),
     .io_wdogLimit     (wdogLimit_0),
     .io_clearSticky   (clearStickyPulse),
     .io_tsCaptureMode (tsCaptureMode_0),
@@ -4001,7 +4414,7 @@ module MatchWireTop(
     .io_wdogFault     (_engines_0_io_wdogFault),
     .io_stateOut      (_engines_0_io_stateOut)
   );
-  EngineDatapath engines_1 (
+  EngineDatapath_1 engines_1 (
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[1]),
@@ -4033,6 +4446,7 @@ module MatchWireTop(
     .io_crcPoly       (crcPoly),
     .io_crcInitOnes   (crcInitOnes),
     .io_crcXorout     (crcXorout),
+    .io_crcReflect    (crcReflect),
     .io_wdogLimit     (wdogLimit_1),
     .io_clearSticky   (clearStickyPulse),
     .io_tsCaptureMode (tsCaptureMode_1),
@@ -4050,7 +4464,7 @@ module MatchWireTop(
     .io_wdogFault     (_engines_1_io_wdogFault),
     .io_stateOut      (_engines_1_io_stateOut)
   );
-  EngineDatapath engines_2 (
+  EngineDatapath_1 engines_2 (
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[2]),
@@ -4082,6 +4496,7 @@ module MatchWireTop(
     .io_crcPoly       (crcPoly),
     .io_crcInitOnes   (crcInitOnes),
     .io_crcXorout     (crcXorout),
+    .io_crcReflect    (crcReflect),
     .io_wdogLimit     (wdogLimit_2),
     .io_clearSticky   (clearStickyPulse),
     .io_tsCaptureMode (tsCaptureMode_2),
@@ -4099,7 +4514,7 @@ module MatchWireTop(
     .io_wdogFault     (_engines_2_io_wdogFault),
     .io_stateOut      (_engines_2_io_stateOut)
   );
-  EngineDatapath engines_3 (
+  EngineDatapath_1 engines_3 (
     .clock            (clock),
     .reset            (reset),
     .io_runEn         (runEn[3]),
@@ -4131,6 +4546,7 @@ module MatchWireTop(
     .io_crcPoly       (crcPoly),
     .io_crcInitOnes   (crcInitOnes),
     .io_crcXorout     (crcXorout),
+    .io_crcReflect    (crcReflect),
     .io_wdogLimit     (wdogLimit_3),
     .io_clearSticky   (clearStickyPulse),
     .io_tsCaptureMode (tsCaptureMode_3),

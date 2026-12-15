@@ -1,6 +1,6 @@
 ![](../../workflows/test/badge.svg) ![](../../workflows/formal/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/gds/badge.svg)
 
-# MatchWire v1.2 — Programmable TCAM Protocol Emulator ASIC
+# MatchWire v1.3 — Programmable TCAM Protocol Emulator ASIC
 
 > **Jane Street Protocol Emulator ASIC Competition** · **Tiny Tapeout IHP 130nm (`ihp-sg13cmos5l`)** · **Live 3D GDS Viewer:** https://ulriktj.github.io/matchwire-asic/
 
@@ -12,7 +12,7 @@
 
 - **Gangable `4×12 ↔ 2×24 ↔ 1×48` Topology:** Four 12-rule `TcamBank` blocks (48 rules total) decouple from four `EngineDatapath` engines (`E0..E3`), connected via dynamic key-input and action-output mux trees (`merge_01`, `merge_23`, `merge_all` / pre-registered `gAllReg`) so users can run **4 concurrent protocols** (`4×12`), combine banks for complex packet/bus state machines (`2×24` / `1×48`), and live-reconfigure halted banks without disturbing active engines.
 - **Balanced-Tree Priority Match (`O(log N)`) + Pre-Registered Zero Flags (`v1.2`):** Each `TcamBank` resolves all 12 ternary rules in 1 cycle using a 4-level left-biased binary reduction tree (`reduceTree`), while `EngineDatapath` pre-registers `timerZeroReg`, `cntZeroReg`, and `auxZeroReg` to remove wide combinational NOR trees from the slow-corner TCAM path on `sg13cmos5l`'s sole horizontal routing layer (`Metal3`).
-- **Protocol-Agnostic Datapath Primitives + `OffMatchMode` (`0x0a`):** Each engine provides a 5-bit FSM state, 16-bit saturating down-timer (`T0`/`T1`), 4-bit `bitcnt` (`N_cfg`), 4-bit `aux` counter (`AUX_cfg`), 8-bit bidirectional shifter (`sr`, `CONST_cfg`, `last_sampled_bit`/`same_bit`), shared 16-bit programmable LFSR CRC (`crc_poly`, `crc_init_ones`, `crc_xorout`), **4-byte TX/RX FIFOs**, cross-engine 8-bit event bus (`ev_bus[7:0]`), and **hardware-atomic 16-bit timestamp capture** (`spiTsHiLatch` on Host SPI `TimestampLo` reads + `tsHiLatch` inside engines via `OffCtrlEv[6]`). `OffMatchMode` adds zero extra TCAM flip-flops while enabling hardware byte / 7-bit address matching on Key bit 14 (`sr_eq_mode`, `sr_eq_7bit`) and 1-cycle differential NRZI RX decoding (`nrzi_rx_mode`).
+- **Protocol-Agnostic Datapath Primitives + `OffMatchMode` (`0x0a`) + `CrcCtrl` (`0x04`, `v1.3`):** Each engine provides a 5-bit FSM state, 16-bit saturating down-timer (`T0`/`T1`), 4-bit `bitcnt` (`N_cfg`), 4-bit `aux` counter (`AUX_cfg`), 8-bit bidirectional shifter (`sr`, `CONST_cfg`, `last_sampled_bit`/`same_bit`), shared programmable LFSR CRC (`crc_poly`, `crc_init_ones`, `crc_xorout`, **`v1.3` LSB-first `crc_reflect` (`CrcCtrl[2]`)**, and **`E0`-only 32-bit IEEE 802.3 `CRC-32` (`CrcCtrl[3]`, `0xEDB88320`)** with auto-byte-shift on `LoadCrcLo`), **4-byte TX/RX FIFOs**, cross-engine 8-bit event bus (`ev_bus[7:0]`), and **hardware-atomic 16-bit timestamp capture** (`spiTsHiLatch` on Host SPI `TimestampLo` reads + `tsHiLatch` inside engines via `OffCtrlEv[6]`). `OffMatchMode` adds zero extra TCAM flip-flops while enabling hardware byte / 7-bit address matching on Key bit 14 (`sr_eq_mode`, `sr_eq_7bit`) and 1-cycle differential NRZI RX decoding (`nrzi_rx_mode`).
 - **Hardware Pin Safety Interlocks (`PinCrossbarSafety`):** Flipped collision-free 14-pin output crossbar, unconditional 2-FF input synchronizers reading real external pad inputs (`uio_in`), unbypassable `od_mask[7:0]` open-drain enforcement, per-engine watchdog timeout -> safe-idle + `host_irq`, and run-mode rule write locking.
 - **Compile-Time Static Rule Verifier ([MatchWireVerifier.scala](chisel/src/main/scala/matchwire/MatchWireVerifier.scala)):** Exact 20-bit ternary cube solver proving rule capacity, physical edge satisfiability, union-shadowing freedom, cross-cutting overlap warnings, control-state BFS reachability/deadlock freedom (over-approximating timer/counter/FIFO predicates), 2-FF self-readback hazards, and bounded reaction latency before loading rules onto silicon.
 
@@ -42,9 +42,9 @@
 
 ---
 
-## Verified Protocols (31 Built-In Rule Programs)
+## Verified Protocols (33 Built-In Rule Programs)
 
-All 31 protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocols.scala), pass strict static verification (`[PASS (STRICT)]` in [MatchWireVerifier.scala](chisel/src/main/scala/matchwire/MatchWireVerifier.scala)), and are simulated cycle-by-cycle in [MatchWireProtocolSpec.scala](chisel/src/test/scala/matchwire/MatchWireProtocolSpec.scala) / [test.py](test/test.py):
+All 33 protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Protocols.scala), pass strict static verification (`[PASS (STRICT)]` in [MatchWireVerifier.scala](chisel/src/main/scala/matchwire/MatchWireVerifier.scala)), and are simulated cycle-by-cycle in [MatchWireProtocolSpec.scala](chisel/src/test/scala/matchwire/MatchWireProtocolSpec.scala) / [test.py](test/test.py):
 
 | Protocol | Bank Mode | Rules | States | Key Primitives Exercised |
 | :--- | :---: | :---: | :---: | :--- |
@@ -60,6 +60,8 @@ All 31 protocols live in [Protocols.scala](chisel/src/main/scala/matchwire/Proto
 | **WS2812B PWM TX** | `1×12` | 12 | 5 | `srBit`-selected complementary `T0`/`T1` pulse-width encoding |
 | **IEEE 802.3 Manchester TX / RX** | `1×12` | 6 / 8 | 3 / 4 | Single-cycle `DriveInvSr`/`DriveSrBit` TX + edge clock-recovering RX |
 | **10BASE-T Ethernet `2+3` TX / `0xD5` SFD RX / `16 ms` NLP** | `1×12` | 8 / 12 / 4 | 4 / 5 / 3 | Exact `40/60 ns` (`10.000 Mbps`, `0 ppm`) TX, SFD `ev_bus` snooper, `15.73 ms` NLP keepalive |
+| **10BASE-T Ethernet TX + Hardware FCS-32 (`CRC-32`)** | `2×24` | 15 | 8 | **`v1.3` (`E0` `CrcCtrl[3]`):** `0x55`/`0xD5` preamble+SFD, payload, 4-byte `0xEDB88320` FCS-32, `TP_IDL` |
+| **Modbus RTU 8N1 TX + Reflected `CRC-16`** | `1×12` | 12 | 7 | **`v1.3` (`CrcCtrl[2]`):** `0xA001` LSB-first hardware CRC-16 appended (`Lo`, `Hi`) after UART frame |
 | **1-Wire Open-Drain Master** | `1×12` | 12 | 7 | Multi-`T0` `aux` reset, presence sample capture, per-bit recovery slots |
 | **PS/2 Async External-Clock RX** | `1×12` | 5 | 4 | Variable-rate `inBFall` sampling with `TimerOp.Pause` |
 | **USB-LS NRZI + Bit-Stuffing TX** | `2×24` | 16 | 9 | `OutOp.Toggle` NRZI + `aux` 6-consecutive-1s zero-insertion + EOP |
@@ -87,14 +89,16 @@ Multi-engine hardware demonstrations verified end-to-end: **4-Engine Concurrent 
 - **Locked Silicon Baseline (`tapeout-v1.0-baseline` at `727c21c` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516)):** Trimming to `4×12` depth-4 (`PL_TARGET_DENSITY_PCT: 68`), adding timing-driven placement, pre-registering `gAllReg`, and closing pre-RCX margin in [`config.json`](src/config.json) passed all 4 signoff jobs cleanly:
   - **Post-PnR Timing:** **`50.4671 MHz`** (`+0.1851 ns` setup WS, `+0.4933 ns` hold WS) in `nom_slow_1p08V_125C`, **`80.7389 MHz`** in `nom_typ_1p20V_25C`, and **`122.4203 MHz`** in `nom_fast_1p32V_m40C` (`+0.0594 ns` hold WS; `0` setup/hold/slew/cap violations).
   - **Area, Routing & Signoff:** `40,351` active stdcells (`4,622` FFs, `51.04%` core utilization across `1.225 mm²` die / `1.208 mm²` core), `Metal2` `49.55%` / `Metal3` **`55.64%`** / `Metal4` `1.84%` (`0` overflow), `1,865,533 µm` routed wirelength, `19.09 mW` nominal power, `0` DRC / Magic DRC / LVS / Antenna errors, **`10/10` Tiny Tapeout Precheck**, and **`7/7` `gl_test` Gate-Level Simulation (`400.3 s`)**.
-- **MatchWire v1.2 (`1d1b8d1`, live GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513) in progress):** Adds pre-registered zero flags (`timerZeroReg`/`cntZeroReg`/`auxZeroReg`), `OffMatchMode`, `spiTsHiLatch`, and strict `"PL_RESIZER_ALLOW_SETUP_VIOS": false` (`PL_RESIZER_SETUP_SLACK_MARGIN: 5.5`, `GRT_RESIZER_SETUP_SLACK_MARGIN: 1.5`). See [docs/ROADMAP.md](docs/ROADMAP.md) for our **Track A (Safe Frozen-Silicon)** vs. **Track B (Stretch-Goal Expansion)** plan.
+- **Frozen MatchWire v1.2 (`tapeout-v1.2-frozen` at `1d1b8d1` / GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513)):** Added pre-registered zero flags (`timerZeroReg`/`cntZeroReg`/`auxZeroReg`), `OffMatchMode`, `spiTsHiLatch`, and strict `"PL_RESIZER_ALLOW_SETUP_VIOS": false`:
+  - **Hardened PnR & GLS:** **`51.0406 MHz`** (`+0.4077 ns` setup WS, `+0.5001 ns` hold WS) in `nom_slow_1p08V_125C`, **`81.4885 MHz`** in `nom_typ_1p20V_25C`, and **`124.6751 MHz`** in `nom_fast_1p32V_m40C` (`+0.0264 ns` hold WS); `42,143` stdcells (`4,654` FFs, `51.83%` util), `Metal2 55.18%` / `Metal3 62.55%` / `Metal4 3.92%` (`0` overflow), `2,116,462 µm` wirelength, `19.22 mW`, `0` DRC / Magic DRC / LVS / Antenna errors, **`10/10` `gl_test`**, and `viewer` pass (`precheck` in progress when Track B branched).
+- **MatchWire v1.3 (Track B on `main`):** Adds LSB-first `crc_reflect` (`CrcCtrl[2]`), `E0`-only 32-bit Ethernet `CRC-32` (`CrcCtrl[3]`, `0xEDB88320`) with auto-byte-shift on `LoadCrcLo`, **`eth_10baset_fcs32_tx`**, and **`modbus_crc16_tx`** (`33` strict protocols). See [docs/ROADMAP.md](docs/ROADMAP.md).
 
-### Verification Stack (`1d1b8d1` CI Green + Week 2 Zero-RTL Expansion)
-1. **Static Rule Verification (`MatchWireVerifier` + Mutation Suite):** Algebraic 20-bit cube solver passing **`31/31`** `[PASS (STRICT)]` (`24/24` on CI `49415052288` + `7` W2 zero-RTL stretch-goal protocols) plus automated negative mutation checks ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
-2. **Cycle-Accurate Differential Fuzzing:** **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` 4-bank ganged `4×12`/`2×24`/`1×48`) matched cycle-by-cycle against [GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala) (`40/40` Scala specs passing in run [`49415052288`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49415052288); `44` specs including W2 USB-LS DPLL, 10BASE-T, CAN 2.0A, and JTAG).
-3. **Dual-Simulator Protocol & Pin Suites:** `verilator --lint-only -Wall` (0 warnings), `pytest` Host SDK (`9/9`), and **`12/12` `cocotb`** tests (`10/10` on CI `49415052288` Verilator `6.63 s` / Icarus `31.30 s`, plus 2 W2 stretch-goal multi-engine suites) including `cocotbext-i2c` `I2cMemory` & `I2cMaster`, bus snooper + 60 ns fault injector, and live Bank 2 hot-swap.
-4. **Formal Verification ([formal run `49415052231`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49415052231) + W2 `engine_datapath`):**
-   - **13 SymbiYosys Tasks (5 Unbounded `prove`, 3 Bounded `bmc`, 5 `cover`):** [sync_fifo.sby](formal/sync_fifo.sby), [tcam_bank.sby](formal/tcam_bank.sby), [safety_interlock.sby](formal/safety_interlock.sby), [bank_ganging.sby](formal/bank_ganging.sby), and [engine_datapath.sby](formal/engine_datapath.sby) (unbounded `timerZeroReg`/`cntZeroReg`/`auxZeroReg` + watchdog safe-idle proof).
+### Verification Stack (MatchWire v1.3 CI Green)
+1. **Static Rule Verification (`MatchWireVerifier` + Mutation Suite):** Algebraic 20-bit cube solver passing **`33/33`** `[PASS (STRICT)]` plus automated negative mutation checks ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
+2. **Cycle-Accurate Differential Fuzzing:** **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` 4-bank ganged `4×12`/`2×24`/`1×48`, including randomized `crcReflect`/`crc32Mode`) matched cycle-by-cycle against [GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala) across **`47` Scala specs**.
+3. **Dual-Simulator Protocol & Pin Suites:** `verilator --lint-only -Wall` (0 warnings), `pytest` Host SDK (`9/9`), and **`13/13` `cocotb`** tests (Verilator & Icarus Verilog) including `cocotbext-i2c` `I2cMemory` & `I2cMaster`, bus snooper + 60 ns fault injector, live Bank 2 hot-swap, 10BASE-T + FCS-32, Modbus CRC-16, JTAG `IDCODE`, USB-LS DPLL, and CAN 2.0A arbitration.
+4. **Formal Verification:**
+   - **13 SymbiYosys Tasks (5 Unbounded `prove`, 3 Bounded `bmc`, 5 `cover`):** [sync_fifo.sby](formal/sync_fifo.sby), [tcam_bank.sby](formal/tcam_bank.sby), [safety_interlock.sby](formal/safety_interlock.sby), [bank_ganging.sby](formal/bank_ganging.sby), and [engine_datapath.sby](formal/engine_datapath.sby) (unbounded `timerZeroReg`/`cntZeroReg`/`auxZeroReg` + watchdog safe-idle proof, including v1.3 CRC ports).
    - **2 Yosys Unbounded `equiv_*` Proofs ([equiv_proofs.ys](formal/equiv_proofs.ys)):** Proves `TcamBank` (**`862/862` `$equiv` cells**) and `BankGangingCluster` (**`3,684/3,684` `$equiv` cells**) mathematically equivalent to monolithic linear-scan golden specs across *all* $2^{828}$ 12-rule and $2^{3312}$ 48-rule TCAM tables.
 5. **Gate-Level Simulation (`GATES=yes`) & Precheck:** Verified in Tiny Tapeout GDS CI against the post-PnR standard-cell netlist.
 
@@ -131,7 +135,7 @@ Multi-engine hardware demonstrations verified end-to-end: **4-Engine Concurrent 
   ```
 - **Trigger LibreLane `8×4` GDS build on GitHub Actions:** `gh workflow run gds.yaml --ref main` (or push a `gds-*` / `tapeout-*` tag).
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete MatchWire v1.2 bit-field spec, [docs/ROADMAP.md](docs/ROADMAP.md) for the dual-track roadmap (**Track A Safe Frozen-Silicon** vs. **Track B Stretch-Goal Expansion**), and [docs/info.md](docs/info.md) for the Tiny Tapeout datasheet.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the complete MatchWire v1.3 bit-field spec, [docs/ROADMAP.md](docs/ROADMAP.md) for the dual-track roadmap (**Track A Safe Frozen-Silicon** vs. **Track B Stretch-Goal Expansion**), and [docs/info.md](docs/info.md) for the Tiny Tapeout datasheet.
 
 ---
 

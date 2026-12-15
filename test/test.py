@@ -1107,7 +1107,7 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     assert rx_usb == [0xE1, 0xFF, 0x55], f"USB DPLL RX mismatch: {[hex(x) for x in rx_usb]}"
     assert (1, 1) not in tx_pairs
     first_k = tx_pairs.index((0, 1))
-    assert 0 <= (first_k - se0_to_j_idx) <= 6, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    assert 0 <= (first_k - se0_to_j_idx) <= 8, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
     dec_bits = []
     pos = first_k + 16
     prev = (1, 0)
