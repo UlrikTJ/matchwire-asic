@@ -11,28 +11,8 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
   behavior of "MatchWireVerifier"
 
   it should "prove every built-in protocol cleanly passes without errors or warnings" in {
-    val checks = Seq(
-      ("UART TX", Protocols.uartTxRules(), VerifyConfig(12)),
-      ("UART RX", Protocols.uartRxRules(), VerifyConfig(12)),
-      ("SPI Mode 0", Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
-      ("SPI Mode 3", Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
-      ("I2C Master TX (2x24)", Protocols.i2cMasterTxRules(), VerifyConfig(24)),
-      ("Photonic Coincidence", Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
-      ("WS2812B TX", Protocols.ws2812bTxRules(), VerifyConfig(12)),
-      ("Manchester TX", Protocols.manchesterTxRules(), VerifyConfig(12)),
-      ("1-Wire Master TX", Protocols.oneWireMasterTxRules(), VerifyConfig(12, bidirPinA = true, openDrainA = true, odMaskEnabled = true)),
-      ("PS/2 RX", Protocols.ps2RxRules(), VerifyConfig(12)),
-      ("USB-LS NRZI+Stuff TX (2x24)", Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
-      ("Photonic Timestamp", Protocols.photonicTimestampRules(), VerifyConfig(12)),
-      ("Framed CRC-16 Packet TX (2x24)", Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
-      ("I2C Master TX (Bidir + OD Checked)", Protocols.i2cMasterTxRules(), VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-      ("I2C Bidir Master W/R+RS (1x48)", Protocols.i2cMasterBidir1x48Rules(), VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)),
-      ("I2S Stereo Audio TX", Protocols.i2sStereoTxRules(), VerifyConfig(12)),
-      ("SPI Slave Mode 0", Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
-      ("DMX512 TX", Protocols.dmx512TxRules(), VerifyConfig(12)),
-      ("NEC IR RX", Protocols.necIrRxRules(), VerifyConfig(12)),
-      ("Event-Triggered SPI DAC TX", Protocols.eventSpiDacTxRules(), VerifyConfig(12))
-    )
+    val checks = ProtocolCatalog.all.map(e => (e.name, e.rules, e.verifyCfg)) :+
+      ("I2C Master TX (Raw 2x24)", Protocols.i2cMasterTxRules(), VerifyConfig(24))
 
     for ((label, rules, cfg) <- checks) {
       val report = MatchWireVerifier.verify(rules, cfg)
@@ -189,5 +169,27 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     val rCap = MatchWireVerifier.verify(Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(12))
     rCap.isClean should be (false)
     rCap.errors.exists(_.contains("exceeding bankCapacity=12")) should be (true)
+
+    // 8. Mutate CAN 2.0A to drive push-pull HIGH without odMask -> Open-drain hazard warning
+    val canBadOd = Protocols.can20aTxArb2x24Rules().map { r =>
+      if (r.name == "can_drive_rec") r.copy(act = r.act.copy(outA = OutOp.Drive1))
+      else r
+    }
+    val rCanOd = MatchWireVerifier.verify(
+      canBadOd,
+      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = false)
+    )
+    rCanOd.warnings.exists(_.contains("Open-drain hazard")) should be (true)
+
+    // 9. Mutate CAN 2.0A to drop timerZero=1 before arbitration readback -> 2-FF self-readback hazard
+    val canNoSync = Protocols.can20aTxArb2x24Rules().map { r =>
+      if (r.name == "can_rec_arb_lost") r.copy(key = r.key.copy(timerZero = None))
+      else r
+    }
+    val rCanRace = MatchWireVerifier.verify(
+      canNoSync,
+      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+    )
+    rCanRace.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
   }
 }

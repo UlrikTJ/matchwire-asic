@@ -225,9 +225,9 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 
 ---
 
-## 7. Verified Protocol Reference (24 Built-In Programs), Silicon Metrics & Verification
+## 7. Verified Protocol Reference (31 Built-In Programs), Silicon Metrics & Verification
 
-### Verified Protocol Catalog (All 24 Strict-Checked in `VerifyAllProtocols`)
+### Verified Protocol Catalog (All 31 Strict-Checked in `VerifyAllProtocols`)
 | Protocol ID | Mode | Rules | States | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | `uart_tx` (8N1) | `1×12` | 7/12 | 4 | Back-to-back `T0` baud timer, `LOAD_TX`, start/data/stop |
@@ -240,9 +240,13 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 | `spi_snoop_trigger` + `fault_injector` | `2× 1×12` | 10+4 | 5+3 | Passive `sr_eq_mode` byte match → `ev_bus` → 60 ns deterministic bus glitch/trigger |
 | `ws2812b_tx` | `1×12` | 12/12 | 5 | Asymmetric `T0`/`T1` duty-cycle PWM |
 | `manchester_tx` / `manchester_rx` | `1×12` | 6 / 8 | 3 / 4 | IEEE 802.3 TX (`DriveInvSr`/`DriveSrBit`) + clock-recovering RX |
+| `eth_10baset_tx` / `eth_10baset_nlp` / `eth_10baset_sfd_rx` | `1×12` | 8/4/12 | 4/3/5 | `2+3` (`40/60 ns` = `10.000 Mbps`, `0 ppm`) TX + `15.73 ms` NLP + `0xD5` SFD snooper |
 | `onewire_master_tx` | `1×12` | 12/12 | 7 | Multi-`T0` reset via `aux`, presence capture, recovery slots |
 | `ps2_rx` | `1×12` | 5/12 | 4 | Variable external clock (`inBFall`) + `TimerOp.Pause` |
 | `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | `2×24` | 16 / 14 | 9 / 6 | NRZI `Toggle` / `nrzi_rx_mode` + 6-ones bit-stuffing / unstuffing across bytes |
+| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | `2×24` | 24 / 16 | 8 / 9 | Edge-resynced `33.33` cyc/bit differential DPLL RX + `SE0` -> `ev_bus` -> differential `ACK` TX |
+| `can_20a_tx_arb` | `2×24` | 23/24 | 11 | Open-drain `od_mask`, 5-same-bit stuffing (`nrziRxMode`), bitwise arbitration loss -> `Ev0` |
+| `jtag_tap_master` | `2×24` | 16/24 | 12 | Programmable `TMS` prefix (`Shift-IR`/`Shift-DR`) + full-duplex 32-bit `IDCODE` scan |
 | `framed_crc16_tx` | `2×24` | 19/24 | 12 | `constCfg` SOF/EOF + shared CRC-16/CCITT (`0x1021`) |
 | `i2s_stereo_tx` / `dmx512_tx` / `nec_ir_rx` | `1×12` | 10/10/12 | 5/6/6 | Left-justified stereo audio, 250 kbps lighting frame, NEC IR pulse-distance decode |
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | `1×12` | 8/11/7 | 4/8/4 | Optical coincidence window + 20 ns `tsHiLatch` ΔT + `ev_bus` SPI Pockels DAC router |
@@ -251,12 +255,12 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 * **Locked Baseline (`tapeout-v1.0-baseline` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516)):** `40,351` active stdcells (`4,622` FFs, `51.04%` core utilization), **`50.4671 MHz`** worst slow corner (`+0.1851 ns` setup WS, `+0.4933 ns` hold WS), `80.7389 MHz` nom, `122.4203 MHz` fast (`+0.0594 ns` hold WS), `Metal2 49.55%` / **`Metal3 55.64%`** / `Metal4 1.84%` (`0` overflow), `1,865,533 µm` routed wirelength, `19.09 mW` nominal power, `0` DRC/LVS/Antenna/Slew/Cap/Hold errors, **`10/10` Precheck**, **`7/7` `gl_test` (`400.3 s`)**.
 * **MatchWire v1.2 (`1d1b8d1`, live GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513)):** Enforces `"PL_RESIZER_ALLOW_SETUP_VIOS": false`, `"PL_RESIZER_SETUP_SLACK_MARGIN": 5.5`, and `"GRT_RESIZER_SETUP_SLACK_MARGIN": 1.5` in `src/config.json`, plus pre-registered zero flags (`timerZeroReg`, `cntZeroReg`, `auxZeroReg`), `OffMatchMode`, and `spiTsHiLatch`.
 
-### Layered Verification Suite (Verified on `1d1b8d1`)
-1. **Static Rule Verifier (`MatchWireVerifier` + Mutation Suite):** Exact 20-bit ternary cube solver (`24/24` `[PASS (STRICT)]`) plus automated negative mutation tests (`MatchWireVerifierSpec`) planting dead rules, missing 2-FF waits, deadlock sinks, and watchdog traps.
-2. **Differential Fuzzing (`ChiselSim` + Verilator, `40/40` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`) plus `verilator --lint-only -Wall`.
-3. **Dual-Simulator Protocol Suites (`10/10` `cocotb` on Verilator & Icarus Verilog + `9/9` `pytest` SDK):** `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (`I2cMemory` EEPROM + `I2cMaster` driving `i2c_target_slave`), SPI bus snooper + 60 ns fault injector, and glitch-free live Bank 2 hot-swapping.
-4. **Formal Verification (11 SymbiYosys Tasks + 2 Yosys Unbounded Equivalence Proofs):**
-   * **SymbiYosys (`sync_fifo`, `tcam_bank`, `safety_interlock`, `bank_ganging`):** `4` unbounded `prove` tasks, `3` bounded `bmc` tasks (`d=16` ZipCPU FIFO ordering, `d=5` priority/equiv), and `4` `cover` tasks (`DONE (PASS, rc=0)`).
+### Layered Verification Suite (`1d1b8d1` CI Green + W2 Zero-RTL Additions)
+1. **Static Rule Verifier (`MatchWireVerifier` + Mutation Suite):** Exact 20-bit ternary cube solver (`31/31` `[PASS (STRICT)]`: `24/24` on CI `49415052288` + `7` W2 zero-RTL stretch-goal protocols) plus automated negative mutation tests (`MatchWireVerifierSpec`) planting dead rules, missing 2-FF waits, open-drain hazards, deadlock sinks, and watchdog traps.
+2. **Differential Fuzzing (`ChiselSim` + Verilator, `44` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`) plus `verilator --lint-only -Wall` and end-to-end USB-LS DPLL, 10BASE-T, CAN 2.0A, and JTAG specs.
+3. **Dual-Simulator Protocol Suites (`12` `cocotb` suites on Verilator & Icarus Verilog + `9/9` `pytest` SDK):** `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (`I2cMemory` EEPROM + `I2cMaster` driving `i2c_target_slave`), SPI bus snooper + 60 ns fault injector, live Bank 2 hot-swapping, 10BASE-T/JTAG, and USB-LS DPLL/CAN 2.0A suites.
+4. **Formal Verification (13 SymbiYosys Tasks + 2 Yosys Unbounded Equivalence Proofs):**
+   * **SymbiYosys (`sync_fifo`, `tcam_bank`, `safety_interlock`, `bank_ganging`, `engine_datapath`):** `5` unbounded `prove` tasks, `3` bounded `bmc` tasks (`d=16` ZipCPU FIFO ordering, `d=5` priority/equiv), and `5` `cover` tasks (`engine_datapath` proves `timerZeroReg`/`cntZeroReg`/`auxZeroReg` and watchdog safe-idle unboundedly).
    * **Yosys `equiv_*` (`formal/equiv_proofs.ys`):** Proves `TcamBank` (`862/862` `$equiv` cells across all $2^{828}$ 12-rule tables) and `BankGangingCluster` (`3,684/3,684` `$equiv` cells across all $2^{3312}$ 48-rule tables) equivalent to monolithic linear-scan golden specs for all inputs and all rule images.
 5. **Gate-Level Simulation (`GATES=yes`) & Precheck:** Verified in Tiny Tapeout GDS CI on the post-PnR standard-cell netlist.
 

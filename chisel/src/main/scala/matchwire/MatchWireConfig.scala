@@ -102,7 +102,7 @@ object MatchWireSpec {
     val OdMask       = 0x01 // [7:0]=od_mask
     val CrcPolyLo    = 0x02
     val CrcPolyHi    = 0x03
-    val CrcCtrl      = 0x04 // [0]=crc_init_ones, [1]=crc_xorout
+    val CrcCtrl      = 0x04 // [0]=crc_init_ones, [1]=crc_xorout, [2]=crc_reflect, [3]=crc_32_mode (E0 only)
     val IrqEn        = 0x05 // [0]=rx_irq_en, [1]=eng_irq_en, [2]=wdog_irq_en
     val ClearSticky  = 0x06 // write any value to clear sticky faults/overflows/underflows
     val UioOutSel0   = 0x10 // 0x10..0x17: uio[0..7] source select (0..11 engine, 12=0, 13=1, 14..15=HiZ)

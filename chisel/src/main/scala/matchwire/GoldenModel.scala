@@ -18,7 +18,8 @@ object GoldenModel {
     var aux: Int            = 0
     var sr: Int             = 0
     var lastSampled: Boolean = false
-    var crc: Int            = 0
+    var crc: Long           = 0L
+    var hasCrc32: Boolean   = false
     var outA: PinOut        = PinOut()
     var outB: PinOut        = PinOut()
     var outC: PinOut        = PinOut()
@@ -51,7 +52,9 @@ object GoldenModel {
     fifoDepth:   Int = 4,
     crcPoly:     Int = 0x1021,
     crcInitOnes: Boolean = false,
-    crcXorout:   Boolean = false
+    crcXorout:   Boolean = false,
+    crcReflect:  Boolean = false,
+    crc32Mode:   Boolean = false
   )
 
   case class StepInputs(
@@ -168,7 +171,9 @@ object GoldenModel {
           val crcOp     = (act >> 24) & 0x3
           val evOutOp   = (act >> 26) & 0x3
 
-          val crcEff     = if (cfg.crcXorout) (~e.crc) & 0xffff else e.crc
+          val useCrc32   = e.hasCrc32 && cfg.crc32Mode
+          val crcMask    = if (e.hasCrc32) 0xffffffffL else 0xffffL
+          val crcEff     = if (cfg.crcXorout) (~e.crc) & crcMask else e.crc
           val shiftInBit = if (e.nrziRxMode) (if (in.inA == e.lastSampled) 1 else 0) else (if (in.inA) 1 else 0)
           val srShifted  = if (e.msbFirst) ((e.sr << 1) & 0xfe) | shiftInBit else ((e.sr >> 1) & 0x7f) | (shiftInBit << 7)
           val srNext = srOp match {
@@ -180,8 +185,8 @@ object GoldenModel {
               if (e.tsCaptureMode) in.timestamp & 0xff else e.timer & 0xff
             case SrOp.LoadTimerHi =>
               if (e.tsCaptureMode) e.tsHiLatch & 0xff else (e.timer >> 8) & 0xff
-            case SrOp.LoadCrcLo   => crcEff & 0xff
-            case SrOp.LoadCrcHi   => (crcEff >> 8) & 0xff
+            case SrOp.LoadCrcLo   => (crcEff & 0xffL).toInt
+            case SrOp.LoadCrcHi   => ((crcEff >> 8) & 0xffL).toInt
           }
           val srNextOutBit = if (e.msbFirst) ((srNext >> 7) & 1) != 0 else (srNext & 1) != 0
 
@@ -241,13 +246,28 @@ object GoldenModel {
           }
 
           crcOp match {
-            case CrcOp.Hold => ()
+            case CrcOp.Hold =>
+              if (useCrc32 && srOp == SrOp.LoadCrcLo) {
+                e.crc = (e.crc >>> 8) & 0xffffffffL
+              }
             case CrcOp.StepInA | CrcOp.StepSrBit =>
               val bitIn = if (crcOp == CrcOp.StepInA) in.inA else srNextOutBit
-              val fb    = (((e.crc >> 15) & 1) != 0) ^ bitIn
-              e.crc = ((e.crc << 1) & 0xffff) ^ (if (fb) cfg.crcPoly & 0xffff else 0)
+              if (useCrc32) {
+                val fb = ((e.crc & 1L) != 0L) ^ bitIn
+                e.crc = ((e.crc >>> 1) & 0x7fffffffL) ^ (if (fb) 0xedb88320L else 0L)
+              } else if (cfg.crcReflect) {
+                val fb = ((e.crc & 1L) != 0L) ^ bitIn
+                e.crc = ((e.crc >>> 1) & 0x7fffL) ^ (if (fb) (cfg.crcPoly.toLong & 0xffffL) else 0L)
+              } else {
+                val fb = (((e.crc >> 15) & 1L) != 0L) ^ bitIn
+                e.crc = ((e.crc << 1) & 0xffffL) ^ (if (fb) (cfg.crcPoly.toLong & 0xffffL) else 0L)
+              }
             case CrcOp.Reset =>
-              e.crc = if (cfg.crcInitOnes) 0xffff else 0
+              if (useCrc32) {
+                e.crc = if (cfg.crcInitOnes) 0xffffffffL else 0L
+              } else {
+                e.crc = if (cfg.crcInitOnes) 0xffffL else 0L
+              }
           }
 
           evOutOp match {

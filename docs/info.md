@@ -17,8 +17,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete MatchWire v1.2 hardware 
 
 1. **Chisel 7 unit tests (`ChiselSim` + Verilator), Static Verifier & Verilog emission:** run `sbt --batch test "runMain matchwire.VerifyAllProtocols" "runMain matchwire.EmitVerilog"` inside `chisel/`.
 2. **Verilator lint & dual-simulator Cocotb (`SIM=verilator`, `SIM=icarus`, or `GATES=yes`):** run `make` inside `test/`.
-3. **SymbiYosys & Yosys formal verification:** run `sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby && sby -f bank_ganging.sby && yosys -s equiv_proofs.ys` inside `formal/`.
-4. **Cloud CI:** GitHub Actions automatically runs 40 Chisel specs (including 100k-cycle differential fuzzing), strict static verification across all 24 built-in protocols + mutation checks, Verilator `-Wall` static lint, 10 dual-simulator `cocotb` + `cocotbext-{uart,spi,i2c}` suites, and 11 SymbiYosys formal tasks + 2 Yosys unbounded equivalence proofs (`862/862` + `3,684/3,684` `$equiv` cells), with LibreLane `ihp-sg13cmos5l` GDS builds, precheck, and gate-level verification.
+3. **SymbiYosys & Yosys formal verification:** run `sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby && sby -f bank_ganging.sby && sby -f engine_datapath.sby && yosys -s equiv_proofs.ys` inside `formal/`.
+4. **Cloud CI:** GitHub Actions automatically runs 44 Chisel specs (including 100k-cycle differential fuzzing, USB-LS DPLL, 10BASE-T, CAN 2.0A, and JTAG), strict static verification across all 31 built-in protocols + mutation checks, Verilator `-Wall` static lint, 12 dual-simulator `cocotb` + `cocotbext-{uart,spi,i2c}` suites, and 13 SymbiYosys formal tasks + 2 Yosys unbounded equivalence proofs (`862/862` + `3,684/3,684` `$equiv` cells), with LibreLane `ihp-sg13cmos5l` GDS builds, precheck, and gate-level verification.
 
 ## External hardware
 

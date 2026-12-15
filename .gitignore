@@ -27,6 +27,9 @@ formal/*.v
 formal/sync_fifo_*/
 formal/tcam_bank_*/
 formal/safety_interlock_*/
+formal/bank_ganging_*/
+formal/engine_datapath_*/
+matchwire_bundle.txt
 
 # LaTeX report build artifacts
 *.aux

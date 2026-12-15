@@ -108,6 +108,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.crcPoly.poke(0x1021.U)
       dut.io.crcInitOnes.poke(true.B)
       dut.io.crcXorout.poke(false.B)
+      dut.io.crcReflect.poke(false.B)
       dut.io.msbFirst.poke(true.B)
       dut.io.srEqMode.poke(false.B)
       dut.io.srEq7Bit.poke(false.B)
@@ -138,6 +139,67 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.hostRxData.expect(0x29.U)
       dut.io.hostRxPop.poke(true.B); dut.clock.step(1)
       dut.io.hostRxPop.poke(false.B)
+    }
+  }
+
+  it should "compute reflected CRC-16/MODBUS (0x4B37), CRC-16/USB (0xB4C8), CRC-8/MAXIM (0xA1), and E0 CRC-32/IEEE 802.3 (0xCBF43926) for ASCII '123456789'" in {
+    simulate(new EngineDatapath(4, hasCrc32 = true)) { dut =>
+      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+      dut.io.runEn.poke(true.B)
+      dut.io.msbFirst.poke(false.B)
+      dut.io.srEqMode.poke(false.B)
+      dut.io.srEq7Bit.poke(false.B)
+      dut.io.nrziRxMode.poke(false.B)
+
+      def runReflectedCheck(poly: Int, initOnes: Boolean, xorOut: Boolean, crc32: Boolean, bytesToPop: Int): Seq[Int] = {
+        dut.io.crcPoly.poke(poly.U)
+        dut.io.crcInitOnes.poke(initOnes.B)
+        dut.io.crcXorout.poke(xorOut.B)
+        dut.io.crcReflect.poke(true.B)
+        dut.io.crc32Mode.get.poke(crc32.B)
+        dut.io.hit.poke(true.B)
+        dut.io.action.poke(Act(1, crc = CrcOp.Reset).encode.U)
+        dut.clock.step(1)
+
+        val msg = "123456789".getBytes("US-ASCII")
+        for (b <- msg; bit <- 0 until 8) {
+          dut.io.inA.poke((((b >> bit) & 1) != 0).B)
+          dut.io.action.poke(Act(1, crc = CrcOp.StepInA).encode.U)
+          dut.clock.step(1)
+        }
+
+        if (bytesToPop == 4) {
+          for (_ <- 0 until 4) {
+            dut.io.action.poke(Act(1, sr = SrOp.LoadCrcLo, fifo = FifoOp.PushRx).encode.U)
+            dut.clock.step(1)
+          }
+        } else {
+          dut.io.action.poke(Act(1, sr = SrOp.LoadCrcLo, fifo = FifoOp.PushRx).encode.U)
+          dut.clock.step(1)
+          if (bytesToPop >= 2) {
+            dut.io.action.poke(Act(1, sr = SrOp.LoadCrcHi, fifo = FifoOp.PushRx).encode.U)
+            dut.clock.step(1)
+          }
+        }
+        dut.io.hit.poke(false.B)
+
+        val out = (0 until bytesToPop).map { _ =>
+          val v = dut.io.hostRxData.peek().litValue.toInt
+          dut.io.hostRxPop.poke(true.B); dut.clock.step(1)
+          v
+        }
+        dut.io.hostRxPop.poke(false.B)
+        out
+      }
+
+      // 1. CRC-16/MODBUS (poly=0xA001, init=0xFFFF, xorout=false) = 0x4B37
+      runReflectedCheck(0xa001, initOnes = true, xorOut = false, crc32 = false, bytesToPop = 2) should be (Seq(0x37, 0x4b))
+      // 2. CRC-16/USB (poly=0xA001, init=0xFFFF, xorout=true) = 0xB4C8
+      runReflectedCheck(0xa001, initOnes = true, xorOut = true, crc32 = false, bytesToPop = 2) should be (Seq(0xc8, 0xb4))
+      // 3. CRC-8/MAXIM (poly=0x008C, init=0x0000, xorout=false) = 0xA1
+      runReflectedCheck(0x008c, initOnes = false, xorOut = false, crc32 = false, bytesToPop = 1) should be (Seq(0xa1))
+      // 4. CRC-32/IEEE 802.3 (E0 polynomial 0xEDB88320, init=0xFFFFFFFF, xorout=true) = 0xCBF43926
+      runReflectedCheck(0x0000, initOnes = true, xorOut = true, crc32 = true, bytesToPop = 4) should be (Seq(0x26, 0x39, 0xf4, 0xcb))
     }
   }
 
@@ -175,6 +237,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val crcPoly       = Input(UInt(16.W))
         val crcInitOnes   = Input(Bool())
         val crcXorout     = Input(Bool())
+        val crcReflect    = Input(Bool())
+        val crc32Mode     = Input(Bool())
         val wdogLimit     = Input(UInt(16.W))
 
         val outA      = Output(new PinDrive)
@@ -192,7 +256,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       })
 
       val bank = Module(new TcamBank(12))
-      val eng  = Module(new EngineDatapath(4))
+      val eng  = Module(new EngineDatapath(4, hasCrc32 = true))
 
       bank.io.liveKey := eng.io.liveKey
       bank.io.locked  := io.runEn
@@ -224,6 +288,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       eng.io.crcPoly       := io.crcPoly
       eng.io.crcInitOnes   := io.crcInitOnes
       eng.io.crcXorout     := io.crcXorout
+      eng.io.crcReflect    := io.crcReflect
+      eng.io.crc32Mode.foreach(_ := io.crc32Mode)
       eng.io.wdogLimit     := io.wdogLimit
       eng.io.clearSticky   := io.clearSticky
       eng.io.hostTxPush    := io.hostTxPush
@@ -248,10 +314,11 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val rng = new Random(0x1337beefL)
       val rulesArr = Array.fill(12)((0, 0, false, 0))
       val gs = new GoldenModel.EngineState
+      gs.hasCrc32 = true
       var gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
       var simTimestamp = 0x00fa
 
-      val crcPolys   = Seq(0x1021, 0x8005, 0x8bb7)
+      val crcPolys   = Seq(0x1021, 0xa001, 0x008c, 0x8b32)
       val wdogLimits = Seq(0, 12, 25, 40)
 
       def loadRandomProgram(): Unit = {
@@ -264,6 +331,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val poly     = crcPolys(rng.nextInt(crcPolys.length))
         val initOnes   = rng.nextBoolean()
         val xorOut     = rng.nextBoolean()
+        val reflect    = rng.nextBoolean()
+        val crc32      = rng.nextBoolean()
         val wdog       = wdogLimits(rng.nextInt(wdogLimits.length))
         val eqMode     = rng.nextBoolean()
         val eq7Bit     = rng.nextBoolean()
@@ -274,7 +343,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         gs.srEq7Bit      = eq7Bit
         gs.nrziRxMode    = nrziRx
         gs.wdogLimit     = wdog
-        gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = poly, crcInitOnes = initOnes, crcXorout = xorOut)
+        gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = poly, crcInitOnes = initOnes, crcXorout = xorOut, crcReflect = reflect, crc32Mode = crc32)
         dut.io.tsCaptureMode.poke(tsMode.B)
         dut.io.msbFirst.poke(msb.B)
         dut.io.srEqMode.poke(eqMode.B)
@@ -283,6 +352,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.crcPoly.poke(poly.U)
         dut.io.crcInitOnes.poke(initOnes.B)
         dut.io.crcXorout.poke(xorOut.B)
+        dut.io.crcReflect.poke(reflect.B)
+        dut.io.crc32Mode.poke(crc32.B)
         dut.io.wdogLimit.poke(wdog.U)
         for (i <- 0 until 12) {
           val stateV = rng.nextInt(4)
@@ -421,7 +492,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       })
 
       val banks   = Seq.fill(4)(Module(new TcamBank(12)))
-      val engines = Seq.fill(4)(Module(new EngineDatapath(4)))
+      val engines = Seq.tabulate(4)(e => Module(new EngineDatapath(4, hasCrc32 = (e == 0))))
       val evBus   = RegInit(VecInit(Seq.fill(8)(false.B)))
 
       val (bankLocked, engHit, engAction) = BankGanging.connect(
@@ -466,6 +537,8 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         eng.io.crcPoly       := 0x1021.U
         eng.io.crcInitOnes   := false.B
         eng.io.crcXorout     := false.B
+        eng.io.crcReflect    := false.B
+        eng.io.crc32Mode.foreach(_ := false.B)
         eng.io.wdogLimit     := 0.U
         eng.io.clearSticky   := io.clearSticky
         eng.io.hostTxPush    := io.hostTxPush(e)
@@ -494,6 +567,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val states = Array.fill(4)(new GoldenModel.EngineState)
       val evBus  = Array.fill(8)(false)
       val gCfg   = GoldenModel.GlobalCfg(fifoDepth = 4)
+      states(0).hasCrc32 = true
       states.foreach { e => e.t0 = 2; e.t1 = 1; e.nCfg = 7; e.auxCfg = 3; e.constCfg = 0x5a }
       var simTs = 0x00f8
 

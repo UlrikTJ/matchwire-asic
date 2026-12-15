@@ -54,7 +54,7 @@ object EmitBitstreams extends App {
 
     s"""{
        |  "schema_version": 1,
-       |  "architecture": "MatchWire v1.1 (4x12 <-> 2x24 <-> 1x48)",
+       |  "architecture": "MatchWire v1.3 (4x12 <-> 2x24 <-> 1x48)",
        |  "rules_per_bank": $rulesPerBank,
        |  "protocols": {
        |$entriesJson

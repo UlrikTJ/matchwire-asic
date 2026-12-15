@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 """
-MatchWire v1.1 Tiny Tapeout RP2040 / RP2350 MicroPython Bring-Up Script.
+MatchWire v1.3 Tiny Tapeout RP2040 / RP2350 MicroPython Bring-Up Script.
 
 Compatible with both MicroPython (Tiny Tapeout DemoBoard REPL) and standard
 CPython unit tests.

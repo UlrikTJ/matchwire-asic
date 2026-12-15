@@ -1279,4 +1279,582 @@ object Protocols {
            name = "urx_eop_done")
     )
   }
+
+  /**
+   * 24-Rule USB-LS Differential DPLL-Resynced NRZI + Bit-Unstuffing RX (fits in 2x24 ganged banks).
+   * inA = D- (idle 1 = J), inB = D+ (idle 0 = J). Requires msbFirst=0, srEqMode=1, nrziRxMode=1
+   * (OffMatchMode=0x05), constCfg=0x80 (USB SYNC), nCfg=7, auxCfg=5, T0 = bit_cell - 1 (32 @ 50 MHz),
+   * T1 = (bit_cell / 2) - 2 (15 @ 50 MHz). Any J/K line transition while waiting reloads T1 to phase-lock
+   * across fractional 33.33 clocks/bit, detects SE0 (inA=0, inB=0) -> J, and pulses Ev0.
+   */
+  def usbLsDpllRx2x24Rules(): Seq[Rule] = {
+    val IDLE         = 0
+    val SYNC_WAIT    = 1
+    val SYNC_CHK     = 2
+    val DATA_WAIT    = 3
+    val DATA_SAMPLE  = 4
+    val UNSTUFF_WAIT = 5
+    val UNSTUFF_DROP = 6
+    val EOP_WAIT_J   = 7
+    Seq(
+      Rule(Key(state = Some(IDLE), inAFall = Some(1), inB = Some(1)),
+           Act(SYNC_WAIT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg),
+           name = "urxd_sync_start"),
+      Rule(Key(state = Some(IDLE), inA = Some(1), inB = Some(0)),
+           Act(IDLE, timer = TimerOp.Pause, aux = AuxOp.LoadAuxCfg),
+           name = "urxd_idle_j"),
+
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+           Act(SYNC_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_sync_resync_j"),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+           Act(SYNC_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_sync_resync_k"),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
+           Act(IDLE),
+           name = "urxd_sync_se0_abort"),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(1)),
+           Act(SYNC_CHK, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "urxd_sync_sample"),
+      Rule(Key(state = Some(SYNC_CHK), cntZero = Some(1), rxReady = Some(1)),
+           Act(DATA_WAIT, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "urxd_sync_matched"),
+      Rule(Key(state = Some(SYNC_CHK)),
+           Act(SYNC_WAIT),
+           name = "urxd_sync_cont"),
+
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+           Act(DATA_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_dpll_j"),
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+           Act(DATA_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_dpll_k"),
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
+           Act(EOP_WAIT_J, timer = TimerOp.Pause),
+           name = "urxd_se0"),
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(1)),
+           Act(DATA_SAMPLE, timer = TimerOp.LoadT0),
+           name = "urxd_sample_go"),
+
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(0), cntZero = Some(0)),
+           Act(DATA_WAIT, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.LoadAuxCfg),
+           name = "urxd_zero_mid"),
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(0), cntZero = Some(1)),
+           Act(DATA_WAIT, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.LoadAuxCfg),
+           name = "urxd_zero_push"),
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(1), auxZero = Some(0), cntZero = Some(0)),
+           Act(DATA_WAIT, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.Dec),
+           name = "urxd_one_mid"),
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1)),
+           Act(DATA_WAIT, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
+           name = "urxd_one_push"),
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(1), auxZero = Some(1), cntZero = Some(0)),
+           Act(UNSTUFF_WAIT, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "urxd_sixth_mid"),
+      Rule(Key(state = Some(DATA_SAMPLE), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1)),
+           Act(UNSTUFF_WAIT, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "urxd_sixth_push"),
+
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+           Act(UNSTUFF_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_unstuff_dpll_j"),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+           Act(UNSTUFF_WAIT, timer = TimerOp.LoadT1),
+           name = "urxd_unstuff_dpll_k"),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
+           Act(EOP_WAIT_J, timer = TimerOp.Pause),
+           name = "urxd_unstuff_se0"),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1)),
+           Act(UNSTUFF_DROP, timer = TimerOp.LoadT0),
+           name = "urxd_unstuff_go"),
+      Rule(Key(state = Some(UNSTUFF_DROP)),
+           Act(DATA_WAIT, aux = AuxOp.LoadAuxCfg),
+           name = "urxd_unstuff_drop"),
+      Rule(Key(state = Some(EOP_WAIT_J), inA = Some(1), inB = Some(0)),
+           Act(IDLE, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireEv0),
+           name = "urxd_eop_done")
+    )
+  }
+
+  /**
+   * 16-Rule Event-Triggered USB-LS Differential NRZI + 6-Ones Bit-Stuffing TX (fits in 2x24 ganged banks).
+   * outA = D- (idle 1 = J), outB = D+ (idle 0 = J). Triggered on evIn == 1 (set evIn0Sel=rx_ev0, evIn1Sel=unused),
+   * T0 = bit_cell - 2, T1 = 2 * bit_cell - 1 (true 2-bit SE0 EOP), auxCfg = 5, nCfg = 7, msbFirst = 0.
+   */
+  def usbLsDiffTx2x24Rules(): Seq[Rule] = {
+    val IDLE            = 0
+    val PREP_BIT        = 1
+    val BIT_WAIT        = 2
+    val BIT_WAIT_6TH    = 3
+    val STUFF_PREP      = 4
+    val BIT_WAIT_STUFF  = 5
+    val STUFF_LAST      = 6
+    val LAST_STUFF_WAIT = 7
+    val EOP_WAIT        = 8
+    Seq(
+      Rule(Key(state = Some(IDLE), evIn = Some(1), txValid = Some(1)),
+           Act(PREP_BIT, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.Pause,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "utxd_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0),
+           name = "utxd_idle_j"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(0)),
+           Act(BIT_WAIT, outA = OutOp.Toggle, outB = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "utxd_tx_zero"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(1), auxZero = Some(0)),
+           Act(BIT_WAIT, outA = OutOp.Hold, outB = OutOp.Hold, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "utxd_tx_one"),
+      Rule(Key(state = Some(PREP_BIT), srBit = Some(1), auxZero = Some(1)),
+           Act(BIT_WAIT_6TH, outA = OutOp.Hold, outB = OutOp.Hold, timer = TimerOp.LoadT0),
+           name = "utxd_tx_sixth_one"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(0)),
+           Act(PREP_BIT, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "utxd_next_bit"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(PREP_BIT, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "utxd_next_byte"),
+      Rule(Key(state = Some(BIT_WAIT), timerZero = Some(1), cntZero = Some(1)),
+           Act(EOP_WAIT, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "utxd_eop"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(0)),
+           Act(STUFF_PREP, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "utxd_stuff_mid"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(STUFF_PREP, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "utxd_stuff_byte_end"),
+      Rule(Key(state = Some(BIT_WAIT_6TH), timerZero = Some(1), cntZero = Some(1)),
+           Act(STUFF_LAST, timer = TimerOp.Pause),
+           name = "utxd_stuff_pkt_end"),
+      Rule(Key(state = Some(STUFF_PREP)),
+           Act(BIT_WAIT_STUFF, outA = OutOp.Toggle, outB = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "utxd_emit_stuff"),
+      Rule(Key(state = Some(BIT_WAIT_STUFF), timerZero = Some(1)),
+           Act(PREP_BIT, timer = TimerOp.Pause),
+           name = "utxd_resume_after_stuff"),
+      Rule(Key(state = Some(STUFF_LAST)),
+           Act(LAST_STUFF_WAIT, outA = OutOp.Toggle, outB = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "utxd_emit_last_stuff"),
+      Rule(Key(state = Some(LAST_STUFF_WAIT), timerZero = Some(1)),
+           Act(EOP_WAIT, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "utxd_last_stuff_eop"),
+      Rule(Key(state = Some(EOP_WAIT), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "utxd_eop_done")
+    )
+  }
+
+  /**
+   * 8-Rule 10BASE-T Ethernet Differential Manchester TX (fits in 1x12 bank, LSB-first).
+   * outA = TD+, outB = TD-. At 50 MHz: T0 = 1 (2 cyc = 40 ns), T1 = 2 (3 cyc = 60 ns) -> exact 100.00 ns
+   * (10.000 Mbps, 0 ppm) per bit, followed by IEEE 802.3i TP_IDL pulse ((auxCfg+2)*(T1+1) = 300 ns for auxCfg=3).
+   */
+  def eth10BaseTTxRules(): Seq[Rule] = {
+    val IDLE   = 0
+    val HALF_1 = 1
+    val HALF_2 = 2
+    val TP_IDL = 3
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "eth_tx_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "eth_tx_idle"),
+      Rule(Key(state = Some(HALF_1), timerZero = Some(1)),
+           Act(HALF_2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1),
+           name = "eth_tx_mid_edge"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(0)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "eth_tx_next_bit"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(HALF_1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "eth_tx_next_byte"),
+      Rule(Key(state = Some(HALF_2), timerZero = Some(1), cntZero = Some(1)),
+           Act(TP_IDL, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "eth_tx_tp_idl_start"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(0)),
+           Act(TP_IDL, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
+           name = "eth_tx_tp_idl_hold"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "eth_tx_done")
+    )
+  }
+
+  /**
+   * 4-Rule IEEE 802.3i 10BASE-T Normal Link Pulse (NLP) Keepalive Generator (fits in 1x12 bank).
+   * outA = TD+, outB = TD-. T0 = 65535 & auxCfg = 11 produces a 15.73 ms heartbeat at 50 MHz with
+   * T1 = 4 (100 ns positive differential NLP pulse) and EvOutOp.FireEv0 strobe.
+   */
+  def eth10BaseTNlpRules(): Seq[Rule] = {
+    val IDLE          = 0
+    val WAIT_INTERVAL = 1
+    val PULSE         = 2
+    Seq(
+      Rule(Key(state = Some(IDLE)),
+           Act(WAIT_INTERVAL, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "nlp_start"),
+      Rule(Key(state = Some(WAIT_INTERVAL), timerZero = Some(1), auxZero = Some(0)),
+           Act(WAIT_INTERVAL, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "nlp_tick"),
+      Rule(Key(state = Some(WAIT_INTERVAL), timerZero = Some(1), auxZero = Some(1)),
+           Act(PULSE, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT1, evOut = EvOutOp.FireEv0),
+           name = "nlp_pulse_on"),
+      Rule(Key(state = Some(PULSE), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "nlp_pulse_off")
+    )
+  }
+
+  /**
+   * 12-Rule 10BASE-T Manchester SFD (0xD5) Snooper + Payload RX (fits in 1x12 bank, LSB-first).
+   * Requires msbFirst=0, srEqMode=1, constCfg=0xD5, nCfg=7, T0=2 (3-cycle lockout rejecting 60 ns
+   * boundary transitions while capturing 100 ns mid-bit transitions @ 50 MHz), T1=4 (TP_IDL EOF).
+   * Pulses Ev0 on exact 0xD5 SFD recognition, then streams payload bytes into RX FIFO + Host IRQ.
+   */
+  def eth10BaseTSfdRxRules(): Seq[Rule] = {
+    val IDLE         = 0
+    val LOCKOUT_HUNT = 1
+    val HUNT_EDGE    = 2
+    val LOCKOUT_DATA = 3
+    val WAIT_EDGE    = 4
+    Seq(
+      Rule(Key(state = Some(IDLE), inARise = Some(1)),
+           Act(LOCKOUT_HUNT, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ethrx_start"),
+      Rule(Key(state = Some(LOCKOUT_HUNT), timerZero = Some(1), rxReady = Some(1)),
+           Act(WAIT_EDGE, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, evOut = EvOutOp.FireEv0),
+           name = "ethrx_sfd_hit"),
+      Rule(Key(state = Some(LOCKOUT_HUNT), timerZero = Some(1), rxReady = Some(0)),
+           Act(HUNT_EDGE, timer = TimerOp.LoadT1),
+           name = "ethrx_sfd_miss"),
+      Rule(Key(state = Some(HUNT_EDGE), inARise = Some(1)),
+           Act(LOCKOUT_HUNT, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ethrx_hunt_one"),
+      Rule(Key(state = Some(HUNT_EDGE), inAFall = Some(1)),
+           Act(LOCKOUT_HUNT, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ethrx_hunt_zero"),
+      Rule(Key(state = Some(HUNT_EDGE), timerZero = Some(1), inARise = Some(0), inAFall = Some(0)),
+           Act(IDLE),
+           name = "ethrx_hunt_timeout"),
+      Rule(Key(state = Some(LOCKOUT_DATA), timerZero = Some(1)),
+           Act(WAIT_EDGE, timer = TimerOp.LoadT1),
+           name = "ethrx_data_lockout"),
+      Rule(Key(state = Some(WAIT_EDGE), inARise = Some(1), cntZero = Some(0)),
+           Act(LOCKOUT_DATA, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ethrx_one_mid"),
+      Rule(Key(state = Some(WAIT_EDGE), inAFall = Some(1), cntZero = Some(0)),
+           Act(LOCKOUT_DATA, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ethrx_zero_mid"),
+      Rule(Key(state = Some(WAIT_EDGE), inARise = Some(1), cntZero = Some(1)),
+           Act(LOCKOUT_DATA, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ethrx_one_push"),
+      Rule(Key(state = Some(WAIT_EDGE), inAFall = Some(1), cntZero = Some(1)),
+           Act(LOCKOUT_DATA, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ethrx_zero_push"),
+      Rule(Key(state = Some(WAIT_EDGE), timerZero = Some(1), inARise = Some(0), inAFall = Some(0)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "ethrx_eof")
+    )
+  }
+
+  /**
+   * 23-Rule CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Bitwise Arbitration (fits in 2x24 ganged banks).
+   * Requires odMask on outA/inA, msbFirst=1, nrziRxMode=1 (OffMatchMode=0x04 so AuxOp.LoadAuxCfg snapshots
+   * lastSampledBit without shifting sr), nCfg=7, auxCfg=3 (5 consecutive identical bits), T0 >= 3, T1 >= 3.
+   * Immediately releases open-drain output and pulses Ev0 if a competing node pulls dominant during a recessive bit.
+   * Note: if a 5th identical bit falls on the final transmitted bit, `can_fifth_eof` transitions straight to
+   * recessive `EOF_WAIT` without an extra trailing stuff state (assuming normal Bosch CAN EOF follows).
+   */
+  def can20aTxArb2x24Rules(): Seq[Rule] = {
+    val IDLE             = 0
+    val SOF_SAMPLE       = 1
+    val SEG2_NEXT        = 2
+    val BIT_DOM_SAMPLE   = 3
+    val BIT_REC_SAMPLE   = 4
+    val BIT_CHECK        = 5
+    val SEG2_STUFF       = 6
+    val STUFF_REC_SAMPLE = 7
+    val STUFF_DOM_SAMPLE = 8
+    val EOF_WAIT         = 9
+    val ARB_BACKOFF      = 10
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1), inA = Some(1)),
+           Act(SOF_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "can_sof_drive"),
+      Rule(Key(state = Some(SOF_SAMPLE), timerZero = Some(1)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "can_sof_sample"),
+      Rule(Key(state = Some(SEG2_NEXT), timerZero = Some(1), srBit = Some(0)),
+           Act(BIT_DOM_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "can_drive_dom"),
+      Rule(Key(state = Some(SEG2_NEXT), timerZero = Some(1), srBit = Some(1)),
+           Act(BIT_REC_SAMPLE, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "can_drive_rec"),
+      Rule(Key(state = Some(BIT_DOM_SAMPLE), timerZero = Some(1)),
+           Act(BIT_CHECK),
+           name = "can_dom_ok"),
+      Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
+           Act(ARB_BACKOFF, outA = OutOp.HiZ, timer = TimerOp.LoadT0, evOut = EvOutOp.FireEv0),
+           name = "can_rec_arb_lost"),
+      Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
+           Act(BIT_CHECK),
+           name = "can_rec_won"),
+
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(0)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.LoadAuxCfg),
+           name = "can_diff_mid"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(1), txValid = Some(1)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
+           name = "can_diff_next_byte"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(1), txValid = Some(0)),
+           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "can_diff_eof"),
+
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(0)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.Dec),
+           name = "can_same_mid"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1), txValid = Some(1)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.Dec),
+           name = "can_same_next_byte"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1), txValid = Some(0)),
+           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "can_same_eof"),
+
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(0)),
+           Act(SEG2_STUFF, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "can_fifth_mid"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(SEG2_STUFF, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "can_fifth_next_byte"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(0)),
+           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "can_fifth_eof"),
+
+      Rule(Key(state = Some(SEG2_STUFF), timerZero = Some(1), inA = Some(0)),
+           Act(STUFF_REC_SAMPLE, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "can_stuff_rec"),
+      Rule(Key(state = Some(SEG2_STUFF), timerZero = Some(1), inA = Some(1)),
+           Act(STUFF_DOM_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "can_stuff_dom"),
+      Rule(Key(state = Some(STUFF_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
+           Act(ARB_BACKOFF, outA = OutOp.HiZ, timer = TimerOp.LoadT0, evOut = EvOutOp.FireEv0),
+           name = "can_stuff_rec_err"),
+      Rule(Key(state = Some(STUFF_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "can_stuff_rec_ok"),
+      Rule(Key(state = Some(STUFF_DOM_SAMPLE), timerZero = Some(1)),
+           Act(SEG2_NEXT, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "can_stuff_dom_ok"),
+
+      Rule(Key(state = Some(EOF_WAIT), timerZero = Some(1)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "can_eof_done"),
+      Rule(Key(state = Some(ARB_BACKOFF), timerZero = Some(1)),
+           Act(IDLE),
+           name = "can_arb_backoff_done")
+    )
+  }
+
+  /**
+   * 16-Rule IEEE 1149.1 JTAG TAP Master (fits in 2x24 ganged banks, LSB-first).
+   * outA = TMS, outB = TDI, outC = TCK, inA = TDO. msbFirst=0, nCfg=7, T0 >= 3, T1 >= 1.
+   * constCfg & auxCfg program the TMS navigation sequence from Run-Test/Idle:
+   *   - Shift-DR: constCfg = 0x01, auxCfg = 2 (TMS = 1,0,0 -> Select-DR -> Capture-DR -> Shift-DR)
+   *   - Shift-IR: constCfg = 0x03, auxCfg = 3 (TMS = 1,1,0,0 -> Select-DR -> Select-IR -> Capture-IR -> Shift-IR)
+   * Streams TX FIFO bytes onto TDI while capturing TDO into RX FIFO, then exits Shift->Exit1->Update->RTI + Host IRQ.
+   */
+  def jtagTapMaster2x24Rules(): Seq[Rule] = {
+    val IDLE       = 0
+    val NAV_LO     = 1
+    val NAV_HI     = 2
+    val SHIFT_LO   = 3
+    val SHIFT_HI   = 4
+    val BYTE_LOAD  = 5
+    val LAST_RISE  = 6
+    val LAST_HI    = 7
+    val UPD_LO     = 8
+    val UPD_HI     = 9
+    val RTI_LO     = 10
+    val RTI_HI     = 11
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(NAV_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, sr = SrOp.LoadConst, aux = AuxOp.LoadAuxCfg),
+           name = "jtag_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0, outC = OutCOp.Drive0),
+           name = "jtag_idle"),
+      Rule(Key(state = Some(NAV_LO), timerZero = Some(1)),
+           Act(NAV_HI, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "jtag_nav_rise"),
+      Rule(Key(state = Some(NAV_HI), timerZero = Some(1), auxZero = Some(0)),
+           Act(NAV_LO, outA = OutOp.DriveSrBit, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, aux = AuxOp.Dec),
+           name = "jtag_nav_next"),
+      Rule(Key(state = Some(NAV_HI), timerZero = Some(1), auxZero = Some(1)),
+           Act(SHIFT_LO, outA = OutOp.Drive0, outB = OutOp.DriveSrBit, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "jtag_enter_shift"),
+      Rule(Key(state = Some(SHIFT_LO), timerZero = Some(1), cntZero = Some(1), txValid = Some(0)),
+           Act(LAST_RISE, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
+           name = "jtag_last_tms"),
+      Rule(Key(state = Some(SHIFT_LO), timerZero = Some(1)),
+           Act(SHIFT_HI, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "jtag_shift_rise"),
+      Rule(Key(state = Some(SHIFT_HI), timerZero = Some(1), cntZero = Some(0)),
+           Act(SHIFT_LO, outB = OutOp.DriveSrBit, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "jtag_shift_bit"),
+      Rule(Key(state = Some(SHIFT_HI), timerZero = Some(1), cntZero = Some(1)),
+           Act(BYTE_LOAD, outC = OutCOp.Drive0, timer = TimerOp.Pause, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "jtag_shift_byte_push"),
+      Rule(Key(state = Some(BYTE_LOAD)),
+           Act(SHIFT_LO, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "jtag_shift_byte_load"),
+      Rule(Key(state = Some(LAST_RISE), timerZero = Some(1)),
+           Act(LAST_HI, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "jtag_last_rise"),
+      Rule(Key(state = Some(LAST_HI), timerZero = Some(1)),
+           Act(UPD_LO, outA = OutOp.Drive1, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "jtag_last_fall_push"),
+      Rule(Key(state = Some(UPD_LO), timerZero = Some(1)),
+           Act(UPD_HI, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "jtag_upd_rise"),
+      Rule(Key(state = Some(UPD_HI), timerZero = Some(1)),
+           Act(RTI_LO, outA = OutOp.Drive0, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "jtag_rti_lo"),
+      Rule(Key(state = Some(RTI_LO), timerZero = Some(1)),
+           Act(RTI_HI, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "jtag_rti_rise"),
+      Rule(Key(state = Some(RTI_HI), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outC = OutCOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "jtag_done")
+    )
+  }
+
+  /**
+   * 15-Rule 10BASE-T Ethernet (2+3 10.000 Mbps TX) with E0 Hardware IEEE 802.3 FCS-32 (fits in 2x24).
+   * Requires E0 crc32Mode=1, crcInitOnes=1, crcXorout=1 (CrcCtrl=0x0B), constCfg=0xD5 (SFD),
+   * msbFirst=0, nCfg=7, auxCfg=3 (4 FCS bytes + 300 ns TP_IDL), T0=1 (40 ns), T1=2 (60 ns).
+   * Sends [0xD5 SFD] + [TX FIFO bytes...] + [4-byte FCS-32 via auto-shifting LoadCrcLo] + [TP_IDL].
+   */
+  def eth10BaseTFcs32Tx2x24Rules(): Seq[Rule] = {
+    val IDLE   = 0
+    val SFD_H1 = 1
+    val SFD_H2 = 2
+    val PAY_H1 = 3
+    val PAY_H2 = 4
+    val FCS_H1 = 5
+    val FCS_H2 = 6
+    val TP_IDL = 7
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(SFD_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadConst, cnt = CntOp.LoadNCfg, crc = CrcOp.Reset),
+           name = "efcs_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "efcs_idle"),
+      Rule(Key(state = Some(SFD_H1), timerZero = Some(1)),
+           Act(SFD_H2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1),
+           name = "efcs_sfd_h2"),
+      Rule(Key(state = Some(SFD_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(SFD_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "efcs_sfd_bit"),
+      Rule(Key(state = Some(SFD_H2), timerZero = Some(1), cntZero = Some(1)),
+           Act(PAY_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "efcs_sfd_to_pay"),
+      Rule(Key(state = Some(PAY_H1), timerZero = Some(1)),
+           Act(PAY_H2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1, crc = CrcOp.StepSrBit),
+           name = "efcs_pay_h2"),
+      Rule(Key(state = Some(PAY_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(PAY_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "efcs_pay_bit"),
+      Rule(Key(state = Some(PAY_H2), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(PAY_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "efcs_pay_next"),
+      Rule(Key(state = Some(PAY_H2), timerZero = Some(1), cntZero = Some(1)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "efcs_pay_to_fcs"),
+      Rule(Key(state = Some(FCS_H1), timerZero = Some(1)),
+           Act(FCS_H2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1),
+           name = "efcs_fcs_h2"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "efcs_fcs_bit"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(1), auxZero = Some(0)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "efcs_fcs_next"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(1), auxZero = Some(1)),
+           Act(TP_IDL, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "efcs_to_tp_idl"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(0)),
+           Act(TP_IDL, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
+           name = "efcs_tp_idl_hold"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "efcs_done")
+    )
+  }
+
+  /**
+   * 12-Rule Modbus RTU 8N1 UART TX with Hardware Reflected CRC-16 (fits in 1x12 bank).
+   * Requires crcReflect=1, crcInitOnes=1, crcXorout=0 (CrcCtrl=0x05), crcPoly=0xA001,
+   * msbFirst=0, nCfg=7, auxCfg=1 (2 CRC bytes: Lo then Hi).
+   */
+  def modbusCrc16TxRules(): Seq[Rule] = {
+    val IDLE      = 0
+    val START     = 1
+    val DATA      = 2
+    val STOP      = 3
+    val CRC_START = 4
+    val CRC_DATA  = 5
+    val CRC_STOP  = 6
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(START, outA = OutOp.Drive0, timer = TimerOp.LoadT0,
+               sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, crc = CrcOp.Reset),
+           name = "mb_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1),
+           name = "mb_idle"),
+      Rule(Key(state = Some(START), timerZero = Some(1)),
+           Act(DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, crc = CrcOp.StepSrBit),
+           name = "mb_bit0"),
+      Rule(Key(state = Some(DATA), timerZero = Some(1), cntZero = Some(0)),
+           Act(DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift, crc = CrcOp.StepSrBit),
+           name = "mb_next_bit"),
+      Rule(Key(state = Some(DATA), timerZero = Some(1), cntZero = Some(1)),
+           Act(STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "mb_stop"),
+      Rule(Key(state = Some(STOP), timerZero = Some(1), txValid = Some(1)),
+           Act(START, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "mb_next_byte"),
+      Rule(Key(state = Some(STOP), timerZero = Some(1)),
+           Act(CRC_START, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "mb_to_crclo"),
+      Rule(Key(state = Some(CRC_START), timerZero = Some(1)),
+           Act(CRC_DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
+           name = "mb_crc_bit0"),
+      Rule(Key(state = Some(CRC_DATA), timerZero = Some(1), cntZero = Some(0)),
+           Act(CRC_DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "mb_crc_bit"),
+      Rule(Key(state = Some(CRC_DATA), timerZero = Some(1), cntZero = Some(1)),
+           Act(CRC_STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           name = "mb_crc_stop"),
+      Rule(Key(state = Some(CRC_STOP), timerZero = Some(1), auxZero = Some(0)),
+           Act(CRC_START, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcHi, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "mb_to_crchi"),
+      Rule(Key(state = Some(CRC_STOP), timerZero = Some(1), auxZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1, evOut = EvOutOp.FireHostIrq),
+           name = "mb_done")
+    )
+  }
 }

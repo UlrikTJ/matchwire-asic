@@ -70,20 +70,30 @@ def test_builtin_python_rule_tables():
 
 
 def test_read_timestamp_is_tear_free_across_rollover():
-    # Live counter sequence seen by successive status reads: hi=0x00, lo=0xFF (old epoch),
-    # then hi=0x01 after rollover -> must retry and return a consistent 0x01xx value.
-    reads = {
-        StatusIdx.TIMESTAMP_HI: [0x00, 0x01, 0x01],
-        StatusIdx.TIMESTAMP_LO: [0xFF, 0x02],
-    }
+    # Hardware spiTsHiLatch snapshots timestamp[15:8] atomically when TIMESTAMP_LO (0x08) is read.
+    # Even if the live free-running timestamp rolls over from 0x00FF -> 0x0100 before TIMESTAMP_HI
+    # is read, TIMESTAMP_HI must return the latched 0x00 epoch matching lo=0xFF.
+    read_order = []
+    live_ts = 0x00FF
+    spi_ts_hi_latch = 0x00
 
     def fake_xfer(data):
-        if data[0] == SpiCmd.READ_STATUS and data[1] in reads:
-            return [0, 0, reads[data[1]].pop(0)]
+        nonlocal live_ts, spi_ts_hi_latch
+        if data[0] == SpiCmd.READ_STATUS:
+            idx = data[1]
+            read_order.append(idx)
+            if idx == StatusIdx.TIMESTAMP_LO:
+                spi_ts_hi_latch = (live_ts >> 8) & 0xFF
+                val = live_ts & 0xFF
+                live_ts = 0x0100  # Roll over immediately after TIMESTAMP_LO read!
+                return [0, 0, val]
+            if idx == StatusIdx.TIMESTAMP_HI:
+                return [0, 0, spi_ts_hi_latch]
         return [0] * len(data)
 
     ts = MatchWireHost(fake_xfer).read_timestamp()
-    assert ts == 0x0102  # naive lo-then-hi read would have returned torn 0x01FF
+    assert read_order == [StatusIdx.TIMESTAMP_LO, StatusIdx.TIMESTAMP_HI]
+    assert ts == 0x00FF  # Without spiTsHiLatch this would have returned torn 0x01FF!
 
 
 def test_host_spi_command_serialization():
@@ -247,6 +257,7 @@ def test_bitstream_loader_and_alignment_checks(tmp_path):
     host.route_uio_out(0, 1)
     host.route_uo_out(0, 2)
     host.set_open_drain_mask(0x03)
+    host.set_crc(poly=0xA001, init_ones=True, xorout=True, reflect=True, crc32_mode=True)
     host.clear_sticky()
 
     assert frames[0] == [
@@ -259,7 +270,8 @@ def test_bitstream_loader_and_alignment_checks(tmp_path):
     assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 1]
     assert frames[3] == [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 2]
     assert frames[4] == [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03]
-    assert frames[5] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_STICKY, 1]
+    assert frames[5] == [SpiCmd.WRITE_CFG, CfgAddr.CRC_POLY_LO, 0x01, 0xA0, 0x0F]
+    assert frames[6] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_STICKY, 1]
 
 
 def test_ci_emitted_verified_bitstreams_bit_exact():
@@ -297,6 +309,15 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "fault_injector": 4,
         "manchester_rx": 8,
         "usb_nrzi_unstuff_rx": 14,
+        "usb_ls_dpll_rx": 24,
+        "usb_ls_diff_tx": 16,
+        "eth_10baset_tx": 8,
+        "eth_10baset_nlp": 4,
+        "eth_10baset_sfd_rx": 12,
+        "can_20a_tx_arb": 23,
+        "jtag_tap_master": 16,
+        "eth_10baset_fcs32_tx": 15,
+        "modbus_crc16_tx": 12,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 

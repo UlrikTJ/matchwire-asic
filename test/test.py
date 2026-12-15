@@ -37,6 +37,9 @@ CMD_POP_RX        = 0x06
 # Config addresses
 CFG_RUN_MERGE     = 0x00
 CFG_OD_MASK       = 0x01
+CFG_CRC_POLY_LO   = 0x02
+CFG_CRC_POLY_HI   = 0x03
+CFG_CRC_CTRL      = 0x04
 CFG_CLEAR_STICKY  = 0x06
 CFG_UIO_OUT_SEL0  = 0x10
 CFG_UO_OUT_SEL0   = 0x18
@@ -120,16 +123,10 @@ async def read_status(spi, idx):
     return rx[-1]
 
 
-async def read_timestamp(spi, max_retries=4):
-    """Tear-free hi -> lo -> hi 16-bit host SPI timestamp read across rollover."""
+async def read_timestamp(spi):
+    """Hardware-atomic 16-bit host SPI timestamp read via v1.2 spiTsHiLatch."""
+    lo = await read_status(spi, STAT_TS_LO)
     hi = await read_status(spi, STAT_TS_HI)
-    lo = 0
-    for _ in range(max_retries):
-        lo = await read_status(spi, STAT_TS_LO)
-        hi2 = await read_status(spi, STAT_TS_HI)
-        if hi2 == hi:
-            break
-        hi = hi2
     return (hi << 8) | lo
 
 
@@ -868,4 +865,428 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
             spi_rx = ((spi_rx << 1) | mosi) & 0xFF
         prev_sclk = sclk
     assert spi_rx == 0xA5
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_10baset_and_jtag_stretch_goals(dut):
+    """Exercise 3-engine 10BASE-T Ethernet (2+3 TX, 0xD5 SFD RX, NLP) and IEEE 1149.1 JTAG TAP Master."""
+    spi = await setup_dut(dut)
+
+    # Part A: 3-Engine 10BASE-T Ethernet (E0=TX, E1=SFD RX, E2=NLP)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x06, 0x07)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 1, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 2, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("eth_10baset_tx"), bank=0)
+
+    b1 = 0x50
+    await write_cfg(spi, b1 + 0x00, 2, 0)
+    await write_cfg(spi, b1 + 0x02, 4, 0)
+    await write_cfg(spi, b1 + 0x04, 0x07)
+    await write_cfg(spi, b1 + 0x05, 0xD5)
+    await write_cfg(spi, b1 + 0x06, 0x00)
+    await write_cfg(spi, b1 + 0x07, 0x00)
+    await write_cfg(spi, b1 + 0x0A, 0x01)
+    await load_program(spi, load_verified_rules("eth_10baset_sfd_rx"), bank=1)
+
+    b2 = 0x60
+    await write_cfg(spi, b2 + 0x00, 15, 0)
+    await write_cfg(spi, b2 + 0x02, 4, 0)
+    await write_cfg(spi, b2 + 0x04, 0x20)
+    await load_program(spi, load_verified_rules("eth_10baset_nlp"), bank=2)
+
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x55, 0xD5, 0xAB, 0x42])
+    dut.uio_in.value = 0
+
+    nlp_widths = []
+    cur_nlp = 0
+    diff_invalid = False
+    running = True
+
+    async def loop_eth():
+        nonlocal cur_nlp, diff_invalid
+        while running:
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            td_p = (uo >> 2) & 1
+            td_m = (uo >> 3) & 1
+            if td_p == 1 and td_m == 1:
+                diff_invalid = True
+            nlp_p = (uo >> 4) & 1
+            if nlp_p == 1:
+                cur_nlp += 1
+            elif cur_nlp > 0:
+                nlp_widths.append(cur_nlp)
+                cur_nlp = 0
+            dut.uio_in.value = td_p
+
+    eth_task = cocotb.start_soon(loop_eth())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x07)
+        await ClockCycles(dut.clk, 280)
+    finally:
+        running = False
+        await eth_task
+
+    assert not diff_invalid, "10BASE-T differential pair must never drive (1, 1)"
+    assert nlp_widths and all(w == 5 for w in nlp_widths), f"Expected 5-cycle NLP pulses, got {nlp_widths}"
+    b_ab = (await spi_xfer(spi, [CMD_POP_RX, 0x01, 0x00]))[-1]
+    b_42 = (await spi_xfer(spi, [CMD_POP_RX, 0x01, 0x00]))[-1]
+    assert [b_ab, b_42] == [0xAB, 0x42], f"Expected 10BASE-T RX [0xAB, 0x42], got {[hex(b_ab), hex(b_42)]}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+    # Part B: IEEE 1149.1 JTAG TAP Master (E0+E1 2x24) scanning IR=0x0E and 32-bit IDCODE=0x1BA00477
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)  # TMS, TDI, TCK
+    await write_cfg(spi, CFG_ENG0_T0_LO, 3, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 1, 0)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x00)
+    await load_program(spi, load_verified_rules("jtag_tap_master"), bank=0)
+
+    tap_state = 1  # Start in RTI
+    ir_reg = 0xFF
+    sh_reg = 0
+    tdo_bit = 0
+    prev_tck = 0
+    tap_active = True
+
+    def step_tap(tck, tms, tdi):
+        nonlocal tap_state, ir_reg, sh_reg, tdo_bit, prev_tck
+        if prev_tck == 0 and tck == 1:
+            if tap_state == 0:
+                tap_state = 1 if tms == 0 else 0
+            elif tap_state == 1:
+                tap_state = 2 if tms else 1
+            elif tap_state == 2:
+                tap_state = 9 if tms else 3
+            elif tap_state == 3:
+                sh_reg = 0x1BA00477 if ir_reg == 0x0E else 0xDEADBEEF
+                tap_state = 5 if tms else 4
+            elif tap_state == 4:
+                sh_reg = ((tdi & 1) << 31) | (sh_reg >> 1)
+                tap_state = 5 if tms else 4
+            elif tap_state == 5:
+                tap_state = 8 if tms else 6
+            elif tap_state == 6:
+                tap_state = 7 if tms else 6
+            elif tap_state == 7:
+                tap_state = 8 if tms else 4
+            elif tap_state == 8:
+                tap_state = 2 if tms else 1
+            elif tap_state == 9:
+                tap_state = 0 if tms else 10
+            elif tap_state == 10:
+                sh_reg = 0x01
+                tap_state = 12 if tms else 11
+            elif tap_state == 11:
+                sh_reg = ((tdi & 1) << 7) | (sh_reg >> 1)
+                tap_state = 12 if tms else 11
+            elif tap_state == 12:
+                tap_state = 15 if tms else 13
+            elif tap_state == 13:
+                tap_state = 14 if tms else 13
+            elif tap_state == 14:
+                tap_state = 15 if tms else 11
+            elif tap_state == 15:
+                ir_reg = sh_reg & 0xFF
+                tap_state = 2 if tms else 1
+        elif prev_tck == 1 and tck == 0:
+            tdo_bit = sh_reg & 1
+        prev_tck = tck
+        return tdo_bit
+
+    async def run_tap():
+        while tap_active:
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            dut.uio_in.value = step_tap((uo >> 4) & 1, (uo >> 2) & 1, (uo >> 3) & 1)
+
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x03)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x0E])
+
+    tap_task = cocotb.start_soon(run_tap())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 220)
+        assert ir_reg == 0x0E and tap_state == 1
+        assert (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] == 0x01
+
+        await write_cfg(spi, CFG_RUN_MERGE, 0x10)
+        await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)
+        await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x01)
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x00, 0x00, 0x00, 0x00])
+        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 500)
+        assert tap_state == 1
+    finally:
+        tap_active = False
+        await tap_task
+
+    idcode = [(await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] for _ in range(4)]
+    assert idcode == [0x77, 0x04, 0xA0, 0x1B], f"Expected ARM IDCODE bytes, got {[hex(x) for x in idcode]}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_usb_dpll_turnaround_and_can_arb(dut):
+    """Exercise 4-bank USB-LS fractional DPLL RX->ACK turnaround and CAN 2.0A open-drain stuffing + arb loss."""
+    spi = await setup_dut(dut)
+
+    # Part A: 4-Bank USB-LS Differential DPLL RX (E0+E1) -> evBus -> Differential ACK TX (E2+E3)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 32, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 15, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x57)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x80)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x05)
+    await load_program(spi, load_verified_rules("usb_ls_dpll_rx"), bank=0)
+
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x06, 0x07)
+    b2 = 0x60
+    await write_cfg(spi, b2 + 0x00, 31, 0)
+    await write_cfg(spi, b2 + 0x02, 65, 0)
+    await write_cfg(spi, b2 + 0x04, 0x57)
+    await write_cfg(spi, b2 + 0x07, 0x08)
+    await load_program(spi, load_verified_rules("usb_ls_diff_tx"), bank=2)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x02, 0x80, 0xD2])
+
+    dut.uio_in.value = 0x01  # Idle J (D-=1, D+=0)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x35)
+    await ClockCycles(dut.clk, 8)
+
+    raw_bits = [(b >> i) & 1 for b in (0x80, 0xE1, 0xFF, 0x55) for i in range(8)]
+    stuffed = []
+    ones = 0
+    for b in raw_bits:
+        stuffed.append(b)
+        if b == 1:
+            ones += 1
+            if ones == 6:
+                stuffed.append(0)
+                ones = 0
+        else:
+            ones = 0
+    cur_j = True
+    syms = []
+    for b in stuffed:
+        if b == 0:
+            cur_j = not cur_j
+        syms.append((1, 0) if cur_j else (0, 1))
+    syms.extend([(0, 0), (0, 0), (1, 0), (1, 0)])
+
+    tx_pairs = []
+    rec = True
+
+    async def sample_usb():
+        while rec:
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            tx_pairs.append(((uo >> 2) & 1, (uo >> 3) & 1))
+
+    samp_task = cocotb.start_soon(sample_usb())
+    se0_to_j_idx = None
+    try:
+        for sym_idx, (dm, dp) in enumerate(syms):
+            if sym_idx == len(syms) - 2:
+                se0_to_j_idx = len(tx_pairs)
+            dut.uio_in.value = (dp << 1) | dm
+            await ClockCycles(dut.clk, 34 if (sym_idx % 3 == 2) else 33)
+        dut.uio_in.value = 0x01
+        await ClockCycles(dut.clk, 750)
+    finally:
+        rec = False
+        await samp_task
+
+    rx_usb = [(await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] for _ in range(3)]
+    assert rx_usb == [0xE1, 0xFF, 0x55], f"USB DPLL RX mismatch: {[hex(x) for x in rx_usb]}"
+    assert (1, 1) not in tx_pairs
+    first_k = tx_pairs.index((0, 1))
+    assert 0 <= (first_k - se0_to_j_idx) <= 6, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    dec_bits = []
+    pos = first_k + 16
+    prev = (1, 0)
+    while pos < len(tx_pairs) and tx_pairs[pos] != (0, 0):
+        sym = tx_pairs[pos]
+        dec_bits.append(1 if sym == prev else 0)
+        prev = sym
+        pos += 33
+    ack = [sum(dec_bits[bi * 8 + k] << k for k in range(8)) for bi in range(len(dec_bits) // 8)]
+    assert ack == [0x80, 0xD2], f"USB Diff ACK mismatch: {[hex(x) for x in ack]}"
+
+    # Part B: CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Bitwise Arbitration on tb.v wired-AND bus
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_OD_MASK, 0x01)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 7, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 3, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x04)
+    await load_program(spi, load_verified_rules("can_20a_tx_arb"), bank=0)
+
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x00, 0xFF, 0x5A])
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    await ClockCycles(dut.clk, 6)
+
+    bus_log = []
+    can_rec = True
+
+    async def monitor_can():
+        while can_rec:
+            await ClockCycles(dut.clk, 1)
+            assert (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x01) == 0
+            bus_log.append(int(dut.i2c_sda_bus.value))
+
+    can_task = cocotb.start_soon(monitor_can())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 550)
+    finally:
+        can_rec = False
+        await can_task
+
+    sof = bus_log.index(0)
+    raw_can = []
+    pos = sof
+    while pos < len(bus_log):
+        cur = bus_log[pos]
+        end = pos
+        while end < len(bus_log) and bus_log[end] == cur:
+            end += 1
+        if end == len(bus_log):
+            break
+        raw_can.extend([cur] * ((end - pos + 6) // 13))
+        pos = end
+    assert raw_can[0] == 0
+    unstuffed = []
+    prev_b, same_cnt, skip = 0, 1, False
+    for b in raw_can[1:]:
+        if skip:
+            assert b != prev_b
+            prev_b, same_cnt, skip = b, 1, False
+            continue
+        unstuffed.append(b)
+        if b == prev_b:
+            same_cnt += 1
+            if same_cnt == 5:
+                skip = True
+        else:
+            prev_b, same_cnt = b, 1
+        if len(unstuffed) == 24:
+            break
+    can_bytes = [sum(unstuffed[i * 8 + (7 - k)] << k for k in range(8)) for i in range(3)]
+    assert can_bytes == [0x00, 0xFF, 0x5A], f"CAN decoded bytes mismatch: {[hex(x) for x in can_bytes]}"
+
+    # Arbitration loss test: competing dominant 0 on recessive bit 6 of 0x55
+    await write_cfg(spi, CFG_RUN_MERGE, 0x10)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x55])
+    await ClockCycles(dut.clk, 6)
+
+    since_sof = -1
+    arb_released = False
+    arb_active = True
+
+    async def inject_arb_loss():
+        nonlocal since_sof, arb_released
+        while arb_active:
+            await ClockCycles(dut.clk, 1)
+            bus_now = int(dut.i2c_sda_bus.value)
+            if since_sof < 0 and bus_now == 0:
+                since_sof = 0
+            elif since_sof >= 0:
+                since_sof += 1
+            dut.i2c_sda_slave_o.value = 0 if (26 <= since_sof <= 38) else 1
+            if since_sof == 42 and (int(dut.uio_oe.value) & 0x01) == 0:
+                arb_released = True
+
+    arb_task = cocotb.start_soon(inject_arb_loss())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 120)
+    finally:
+        arb_active = False
+        await arb_task
+        dut.i2c_sda_slave_o.value = 1
+        dut.i2c_bus_en.value = 0
+
+    assert arb_released, "Expected open-drain release on CAN arbitration loss"
+    assert await read_status(spi, STAT_ENG0_STATE) == 0
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_v13_hardware_crc_stretch_goals(dut):
+    """Exercise v1.3 E0 hardware Ethernet FCS-32 (10BASE-T TX) and reflected Modbus RTU CRC-16 TX."""
+    import zlib
+    spi = await setup_dut(dut)
+
+    # Part A: 10BASE-T Ethernet + Hardware E0 FCS-32 TX (2x24) sending b"Hi"
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01)
+    await write_cfg(spi, CFG_CRC_CTRL, 0x0B)  # crcInitOnes=1, crcXorout=1, crc32Mode=1
+    await write_cfg(spi, CFG_ENG0_T0_LO, 1, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 2, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xD5)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("eth_10baset_fcs32_tx"), bank=0)
+
+    # Pre-load payload while halted (40 cyc/byte < 80 cyc/byte Host SPI)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x48, 0x69])
+    td_log = []
+    rec = True
+
+    async def sample_td():
+        while rec:
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            td_p = (uo >> 2) & 1
+            td_m = (uo >> 3) & 1
+            assert not (td_p == 1 and td_m == 1)
+            td_log.append(td_p)
+
+    td_task = cocotb.start_soon(sample_td())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 360)
+    finally:
+        rec = False
+        await td_task
+
+    first_rise = td_log.index(1)
+    wire_bytes = [
+        sum(td_log[first_rise + 5 * (bi * 8 + k) + 1] << k for k in range(8))
+        for bi in range(7)
+    ]
+    exp_fcs = list(zlib.crc32(b"Hi").to_bytes(4, "little"))
+    assert wire_bytes == [0xD5, 0x48, 0x69] + exp_fcs, f"FCS-32 wire mismatch: {[hex(x) for x in wire_bytes]}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+    # Part B: Modbus RTU 8N1 UART + Hardware Reflected CRC-16 TX (1x12)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x05)  # poly=0xA001, init_ones=1, reflect=1
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)               # 16 cycles/bit = 3.125 Mbaud (160 cyc/byte > 80)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x17)              # auxCfg=1 (2 CRC bytes), nCfg=7
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("modbus_crc16_tx"), bank=0)
+
+    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 10)
+    assert int(dut.uart_tx_pin.value) == 1
+
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x01, 0x03, 0x00, 0x00])
+    rx = bytearray()
+    while len(rx) < 6:
+        rx.extend(await with_timeout(uart_sink.read(), 200, "us"))
+    assert list(rx) == [0x01, 0x03, 0x00, 0x00, 0xF1, 0xD8], f"Modbus RTU mismatch: {[hex(x) for x in rx]}"
     assert await read_status(spi, STAT_STICKY_ERR) == 0

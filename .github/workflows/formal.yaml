@@ -45,6 +45,7 @@ jobs:
           sby -f tcam_bank.sby
           sby -f safety_interlock.sby
           sby -f bank_ganging.sby
+          sby -f engine_datapath.sby
           timeout 120 yosys -l equiv_proofs.log -s equiv_proofs.ys
           grep -E "(Found |proven|Unproven|Equivalence|Warning:|ERROR)" equiv_proofs.log || true
           if grep -Eq "(implicitly declared|has no driver)" equiv_proofs.log; then
@@ -62,3 +63,4 @@ jobs:
             formal/tcam_bank_*
             formal/safety_interlock_*
             formal/bank_ganging_*
+            formal/engine_datapath_*

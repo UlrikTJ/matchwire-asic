@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 """
-MatchWire v1.1 Python / MicroPython Host SDK.
+MatchWire v1.3 Python / MicroPython Host SDK.
 
 Provides dependency-free bit-exact rule packing, verified JSON bitstream
 loading, SPI host command helpers, and reference protocol rule tables matching
@@ -25,7 +25,7 @@ class CfgAddr:
     OD_MASK      = 0x01  # [7:0]=od_mask
     CRC_POLY_LO  = 0x02
     CRC_POLY_HI  = 0x03
-    CRC_CTRL     = 0x04  # [0]=crc_init_ones, [1]=crc_xorout
+    CRC_CTRL     = 0x04  # [0]=crc_init_ones, [1]=crc_xorout, [2]=crc_reflect, [3]=crc_32_mode (E0 only)
     IRQ_EN       = 0x05  # [0]=rx_irq_en, [1]=eng_irq_en, [2]=wdog_irq_en
     CLEAR_STICKY = 0x06
     UIO_OUT_SEL0 = 0x10  # 0x10..0x17: uio[0..7] source select
@@ -364,21 +364,18 @@ class MatchWireHost:
     def whoami(self):
         return self.read_status(StatusIdx.WHOAMI)
 
-    def read_timestamp(self, max_retries=4):
-        """Tear-free 16-bit timestamp read over two 8-bit status reads.
+    def read_timestamp(self):
+        """Hardware-atomic 16-bit timestamp read via MatchWire v1.2 spiTsHiLatch.
 
-        TIMESTAMP_LO/HI are sampled in separate SPI transactions, so a 0x..FF -> 0x..00
-        rollover between them would tear by 256 counts. Read hi -> lo -> hi and retry
-        until hi is stable (zero RTL cost).
+        Reading StatusIdx.TIMESTAMP_LO (0x08) raises statusRdEn in HostSpiSlave and
+        atomically latches timestamp[15:8] into spiTsHiLatch inside MatchWireTop.
+        Reading StatusIdx.TIMESTAMP_HI (0x09) returns that latched upper byte,
+        eliminating 0x..FF -> 0x..00 rollover tearing in exactly 2 SPI reads.
+        Note: reverting to tapeout-v1.0-baseline silicon (without spiTsHiLatch)
+        requires a software hi -> lo -> hi retry loop.
         """
+        lo = self.read_status(StatusIdx.TIMESTAMP_LO) & 0xFF
         hi = self.read_status(StatusIdx.TIMESTAMP_HI) & 0xFF
-        lo = 0
-        for _ in range(max_retries):
-            lo = self.read_status(StatusIdx.TIMESTAMP_LO) & 0xFF
-            hi2 = self.read_status(StatusIdx.TIMESTAMP_HI) & 0xFF
-            if hi2 == hi:
-                break
-            hi = hi2
         return (hi << 8) | lo
 
     def set_run_merge(self, run_mask=0, merge_01=False, merge_23=False, merge_all=False):
@@ -482,6 +479,16 @@ class MatchWireHost:
 
     def set_open_drain_mask(self, mask):
         self.write_cfg(CfgAddr.OD_MASK, mask & 0xFF)
+
+    def set_crc(self, poly=0x1021, init_ones=False, xorout=False, reflect=False, crc32_mode=False):
+        """Configure shared CRC polynomial and v1.3 CRC_CTRL flags (crc_32_mode applies to E0)."""
+        ctrl = (
+            (1 if init_ones else 0)
+            | ((1 if xorout else 0) << 1)
+            | ((1 if reflect else 0) << 2)
+            | ((1 if crc32_mode else 0) << 3)
+        )
+        self.write_cfg(CfgAddr.CRC_POLY_LO, poly & 0xFF, (poly >> 8) & 0xFF, ctrl)
 
     def clear_sticky(self):
         self.write_cfg(CfgAddr.CLEAR_STICKY, 1)

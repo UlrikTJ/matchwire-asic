@@ -394,7 +394,22 @@ object ProtocolCatalog {
     ProtocolEntry("spi_snoop_trigger", "SPI Bus Snooper + Match Trigger", 1, Protocols.spiSnoopTriggerRules(), VerifyConfig(12)),
     ProtocolEntry("fault_injector", "Event-Triggered Fault Injector", 1, Protocols.faultInjectorRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
     ProtocolEntry("manchester_rx", "IEEE 802.3 Manchester RX", 1, Protocols.manchesterRxRules(), VerifyConfig(12)),
-    ProtocolEntry("usb_nrzi_unstuff_rx", "USB-LS NRZI + Bit-Unstuff RX (2x24)", 2, Protocols.usbNrziUnstuffRx2x24Rules(), VerifyConfig(24))
+    ProtocolEntry("usb_nrzi_unstuff_rx", "USB-LS NRZI + Bit-Unstuff RX (2x24)", 2, Protocols.usbNrziUnstuffRx2x24Rules(), VerifyConfig(24)),
+    ProtocolEntry("usb_ls_dpll_rx", "USB-LS Differential DPLL RX (2x24)", 2, Protocols.usbLsDpllRx2x24Rules(), VerifyConfig(24)),
+    ProtocolEntry("usb_ls_diff_tx", "USB-LS Differential Event TX (2x24)", 2, Protocols.usbLsDiffTx2x24Rules(), VerifyConfig(24)),
+    ProtocolEntry("eth_10baset_tx", "10BASE-T Ethernet 2+3 TX", 1, Protocols.eth10BaseTTxRules(), VerifyConfig(12)),
+    ProtocolEntry("eth_10baset_nlp", "10BASE-T Ethernet 16ms NLP", 1, Protocols.eth10BaseTNlpRules(), VerifyConfig(12)),
+    ProtocolEntry("eth_10baset_sfd_rx", "10BASE-T Manchester SFD Snooper", 1, Protocols.eth10BaseTSfdRxRules(), VerifyConfig(12)),
+    ProtocolEntry(
+      "can_20a_tx_arb",
+      "CAN 2.0A Open-Drain TX + Arb (2x24)",
+      2,
+      Protocols.can20aTxArb2x24Rules(),
+      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+    ),
+    ProtocolEntry("jtag_tap_master", "IEEE 1149.1 JTAG TAP Master (2x24)", 2, Protocols.jtagTapMaster2x24Rules(), VerifyConfig(24)),
+    ProtocolEntry("eth_10baset_fcs32_tx", "10BASE-T Ethernet + FCS-32 TX (2x24)", 2, Protocols.eth10BaseTFcs32Tx2x24Rules(), VerifyConfig(24)),
+    ProtocolEntry("modbus_crc16_tx", "Modbus RTU UART + CRC-16 TX", 1, Protocols.modbusCrc16TxRules(), VerifyConfig(12))
   )
 }
 

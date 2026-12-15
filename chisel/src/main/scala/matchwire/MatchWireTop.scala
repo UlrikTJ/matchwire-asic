@@ -28,6 +28,8 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val crcPoly     = RegInit(0x1021.U(16.W))
   val crcInitOnes = RegInit(false.B)
   val crcXorout   = RegInit(false.B)
+  val crcReflect  = RegInit(false.B)
+  val crc32Mode   = RegInit(false.B)
   val irqEn       = RegInit(0x07.U(3.W)) // [0]=rx, [1]=eng, [2]=wdog
 
   val uioOutSel   = RegInit(VecInit(Seq.fill(8)(14.U(4.W)))) // default HI-Z
@@ -61,7 +63,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val spi      = Module(new HostSpiSlave)
   val crossbar = Module(new PinCrossbarSafety(n))
   val banks    = Seq.fill(n)(Module(new TcamBank(p.rulesPerBank)))
-  val engines  = Seq.fill(n)(Module(new EngineDatapath(p.fifoDepth)))
+  val engines  = Seq.tabulate(n)(e => Module(new EngineDatapath(p.fifoDepth, hasCrc32 = (e == 0))))
 
   // Registered 8-bit cross-engine event bus (2 bits per engine)
   val evBus = RegInit(VecInit(Seq.fill(8)(false.B)))
@@ -91,7 +93,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
       is(CfgAddr.OdMask.U)    { odMask := d }
       is(CfgAddr.CrcPolyLo.U) { crcPoly := Cat(crcPoly(15, 8), d) }
       is(CfgAddr.CrcPolyHi.U) { crcPoly := Cat(d, crcPoly(7, 0)) }
-      is(CfgAddr.CrcCtrl.U)   { crcInitOnes := d(0); crcXorout := d(1) }
+      is(CfgAddr.CrcCtrl.U)   { crcInitOnes := d(0); crcXorout := d(1); crcReflect := d(2); crc32Mode := d(3) }
       is(CfgAddr.IrqEn.U)     { irqEn := d(2, 0) }
     }
     for (pIdx <- 0 until 8) {
@@ -215,6 +217,8 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     eng.io.crcPoly     := crcPoly
     eng.io.crcInitOnes := crcInitOnes
     eng.io.crcXorout   := crcXorout
+    eng.io.crcReflect  := crcReflect
+    eng.io.crc32Mode.foreach(_ := crc32Mode)
     eng.io.wdogLimit     := wdogLimit(e)
     eng.io.clearSticky   := clearStickyPulse
     eng.io.tsCaptureMode := tsCaptureMode(e)
@@ -300,9 +304,35 @@ object EmitVerilog extends App {
   )
 }
 
+/**
+ * Formal-only EngineDatapath wrapper exposing internal zero-flag and watchdog registers
+ * without modifying EngineDatapath or MatchWireTop silicon RTL.
+ */
+class EngineDatapathProbe(fifoDepth: Int = 4) extends EngineDatapath(fifoDepth, hasCrc32 = true) {
+  val dbg = IO(new Bundle {
+    val timer        = Output(UInt(16.W))
+    val bitcnt       = Output(UInt(4.W))
+    val aux          = Output(UInt(4.W))
+    val timerZeroReg = Output(Bool())
+    val cntZeroReg   = Output(Bool())
+    val auxZeroReg   = Output(Bool())
+    val wdogCnt      = Output(UInt(16.W))
+    val sr           = Output(UInt(8.W))
+  })
+  dbg.timer        := timer
+  dbg.bitcnt       := bitcnt
+  dbg.aux          := aux
+  dbg.timerZeroReg := timerZeroReg
+  dbg.cntZeroReg   := cntZeroReg
+  dbg.auxZeroReg   := auxZeroReg
+  dbg.wdogCnt      := wdogCnt
+  dbg.sr           := sr
+}
+
 object EmitFormal extends App {
   VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
   VerilogEmitter.emitTo(new TcamBank(12), "../formal/TcamBank.v")
   VerilogEmitter.emitTo(new PinCrossbarSafety(4), "../formal/PinCrossbarSafety.v")
   VerilogEmitter.emitTo(new BankGangingCluster(12), "../formal/BankGangingCluster.v")
+  VerilogEmitter.emitTo(new EngineDatapathProbe(4), "../formal/EngineDatapathProbe.v")
 }

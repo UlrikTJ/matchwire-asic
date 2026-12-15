@@ -8,8 +8,10 @@ class PinDrive extends Bundle {
   val oe = Bool()
 }
 
-class EngineDatapath(val fifoDepth: Int = 4) extends Module {
+class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false) extends Module {
   import MatchWireSpec._
+
+  private val crcWidth = if (hasCrc32) 32 else 16
 
   val io = IO(new Bundle {
     val runEn       = Input(Bool())
@@ -44,6 +46,8 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
     val crcPoly     = Input(UInt(16.W))
     val crcInitOnes = Input(Bool())
     val crcXorout   = Input(Bool())
+    val crcReflect  = Input(Bool())
+    val crc32Mode   = if (hasCrc32) Some(Input(Bool())) else None
     val wdogLimit     = Input(UInt(16.W))
     val clearSticky   = Input(Bool())
     val tsCaptureMode = Input(Bool())
@@ -71,7 +75,7 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
   val aux            = RegInit(0.U(4.W))
   val sr             = RegInit(0.U(8.W))
   val lastSampledBit = RegInit(false.B)
-  val crc            = RegInit(0.U(16.W))
+  val crc            = RegInit(0.U(crcWidth.W))
 
   val outAValReg = RegInit(false.B)
   val outAOeReg  = RegInit(false.B)
@@ -286,12 +290,31 @@ class EngineDatapath(val fifoDepth: Int = 4) extends Module {
         lastSampledBit := io.inA
       }
 
-      val crcBitIn = Mux(crcOp === CrcOp.StepInA.U, io.inA, srNextOutBit)
-      val crcStepped = Cat(crc(14, 0), 0.U(1.W)) ^ Mux(crc(15) ^ crcBitIn, io.crcPoly, 0.U(16.W))
-      switch(crcOp) {
-        is(CrcOp.StepInA.U)   { crc := crcStepped }
-        is(CrcOp.StepSrBit.U) { crc := crcStepped }
-        is(CrcOp.Reset.U)     { crc := Mux(io.crcInitOnes, 0xffff.U(16.W), 0.U(16.W)) }
+      val crcBitIn     = Mux(crcOp === CrcOp.StepInA.U, io.inA, srNextOutBit)
+      val crc16MsbStep = Cat(crc(14, 0), 0.U(1.W)) ^ Mux(crc(15) ^ crcBitIn, io.crcPoly, 0.U(16.W))
+      val crc16LsbStep = Cat(0.U(1.W), crc(15, 1)) ^ Mux(crc(0) ^ crcBitIn, io.crcPoly, 0.U(16.W))
+      val crc16Stepped = Mux(io.crcReflect, crc16LsbStep, crc16MsbStep)
+      val crc16Reset   = Mux(io.crcInitOnes, 0xffff.U(16.W), 0.U(16.W))
+      if (hasCrc32) {
+        val useCrc32     = io.crc32Mode.get
+        val crc32Stepped = Cat(0.U(1.W), crc(31, 1)) ^ Mux(crc(0) ^ crcBitIn, "hedb88320".U(32.W), 0.U(32.W))
+        val crc32Reset   = Mux(io.crcInitOnes, "hffffffff".U(32.W), 0.U(32.W))
+        switch(crcOp) {
+          is(CrcOp.StepInA.U)   { crc := Mux(useCrc32, crc32Stepped, Cat(0.U(16.W), crc16Stepped)) }
+          is(CrcOp.StepSrBit.U) { crc := Mux(useCrc32, crc32Stepped, Cat(0.U(16.W), crc16Stepped)) }
+          is(CrcOp.Reset.U)     { crc := Mux(useCrc32, crc32Reset,   Cat(0.U(16.W), crc16Reset)) }
+          is(CrcOp.Hold.U) {
+            when(useCrc32 && (srOp === SrOp.LoadCrcLo.U)) {
+              crc := Cat(0.U(8.W), crc(31, 8))
+            }
+          }
+        }
+      } else {
+        switch(crcOp) {
+          is(CrcOp.StepInA.U)   { crc := crc16Stepped }
+          is(CrcOp.StepSrBit.U) { crc := crc16Stepped }
+          is(CrcOp.Reset.U)     { crc := crc16Reset }
+        }
       }
 
       switch(evOutOp) {
