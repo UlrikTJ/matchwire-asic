@@ -25,6 +25,7 @@ formal/*_prove/
 formal/*_cover/
 formal/*.v
 formal/sync_fifo_*/
+formal/sync_fifo8_*/
 formal/tcam_bank_*/
 formal/safety_interlock_*/
 formal/bank_ganging_*/

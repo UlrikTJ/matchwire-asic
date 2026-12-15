@@ -28,8 +28,11 @@ from host.matchwire_sdk import (
 from host.tt_rp2040_bringup import (
     DemoBoardSpiTransport,
     bringup_check,
+    demo_eth_fcs32_tx,
     demo_i2c_bidir_read,
+    demo_i2c_target_slave,
     demo_photonic_coincidence,
+    demo_spi_snoop_fault,
     demo_uart_tx,
 )
 
@@ -157,7 +160,7 @@ def test_ganged_load_program_4x12_bank_mapping():
 
 def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
     rules = i2c_master_bidir_1x48_rules()
-    assert len(rules) == 33
+    assert len(rules) == 34
 
     committed_indices = []
 
@@ -305,7 +308,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "usb_nrzi_stuff_tx": 16,
         "photonic_timestamp": 11,
         "framed_crc16_tx": 19,
-        "i2c_master_bidir_1x48": 33,
+        "i2c_master_bidir_1x48": 34,
         "i2s_stereo_tx": 10,
         "spi_slave_mode0": 7,
         "dmx512_tx": 10,
@@ -325,6 +328,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "jtag_tap_master": 16,
         "eth_10baset_fcs32_tx": 15,
         "modbus_crc16_tx": 12,
+        "usb_ls_data_crc16_tx": 24,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 
@@ -333,6 +337,8 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         assert meta["verified_strict"] is True
         assert meta["rule_count"] == expected_len
         assert len(rules) == expected_len
+        for key in ("bidir_pin_a", "bidir_pin_b", "t0", "t1", "sr_eq_mode", "sr_eq_7bit", "nrzi_rx_mode", "phase_key_mode"):
+            assert key in meta
 
     # Cross-language bit-exact check across 55 rules shared with Python SDK
     assert extract_protocol_rules(bundle, "uart_tx")[0] == uart_tx_rules()
@@ -494,8 +500,52 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
                 "rule_count": 1,
                 "verified_strict": True,
                 "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
-            }
+            },
+            "i2c_target_slave": {
+                "name": "I2C Target Slave",
+                "banks_required": 2,
+                "bank_capacity": 24,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
+            },
+            "spi_snoop_trigger": {
+                "name": "SPI Snoop",
+                "banks_required": 1,
+                "bank_capacity": 12,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
+            },
+            "fault_injector": {
+                "name": "Fault Injector",
+                "banks_required": 1,
+                "bank_capacity": 12,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
+            },
+            "eth_10baset_fcs32_tx": {
+                "name": "10BASE-T FCS32",
+                "banks_required": 2,
+                "bank_capacity": 24,
+                "rule_count": 1,
+                "verified_strict": True,
+                "rules_hex": ["".join(f"{b:02X}" for b in pack_rule(valid=True, next_state=0))],
+            },
         },
     }
     demo_photonic_coincidence(host, bundle)
     assert [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 0x00] in tt.transactions
+
+    demo_i2c_target_slave(host, bundle, dev_addr_7bit=0x42)
+    assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x03] in tt.transactions
+
+    demo_spi_snoop_fault(host, bundle, target_opcode=0xA5, trigger_cycles=3, glitch_pin=2)
+    assert [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x04] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x03] in tt.transactions
+
+    demo_eth_fcs32_tx(host, bundle, payload=b"AB")
+    assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_POLY_LO, 0x00, 0x00, 0x0B] in tt.transactions
+    assert [SpiCmd.PUSH_TX, 0x00, ord("A"), ord("B")] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x11] in tt.transactions

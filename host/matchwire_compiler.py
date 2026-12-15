@@ -462,16 +462,21 @@ def _format_state(st, mask, state_names=None):
     return f"0x{st:02X}&0x{mask:02X}{{{matched[0]}..{matched[-1]}}}" if len(matched) > 1 else str(st)
 
 
-def _format_preds(u, state_names=None):
+def _format_preds(u, state_names=None, sr_eq_mode=False, phase_key_mode=False):
     kf = u["key_fields"]
     parts = []
     if "state" in kf:
         parts.append("st=" + _format_state(kf["state"], kf.get("state_mask", 0x1F), state_names))
     for _s, _w, name in _KEY_SINGLE_BITS:
+        disp = name
+        if name == "rx_ready" and sr_eq_mode:
+            disp = "sr_eq"
+        elif name == "same_bit" and phase_key_mode:
+            disp = "phase"
         if name in kf:
-            parts.append(f"{name}={kf[name]}")
+            parts.append(f"{disp}={kf[name]}")
         elif f"{name}_val" in kf:
-            parts.append(f"{name}=0x{kf[name + '_val']:X}&0x{kf[name + '_mask']:X}")
+            parts.append(f"{disp}=0x{kf[name + '_val']:X}&0x{kf[name + '_mask']:X}")
     return ", ".join(parts) if parts else "*"
 
 
@@ -502,31 +507,55 @@ def _format_actions(af, state_names=None):
     return ns_str, (" ".join(acts) if acts else "NOP")
 
 
-def disassemble_rule(rule_bytes, idx=0, state_names=None, rule_name=""):
+def disassemble_rule(rule_bytes, idx=0, state_names=None, rule_name="", sr_eq_mode=False, phase_key_mode=False):
     """Format a single 9-byte rule into a human-readable line."""
     u = unpack_rule(rule_bytes)
     prefix = f"[{idx:2d}]" + (f" {rule_name}:" if rule_name else "")
     if not u["valid"]:
         return f"{prefix} <INVALID>"
-    preds = _format_preds(u, state_names=state_names)
+    preds = _format_preds(u, state_names=state_names, sr_eq_mode=sr_eq_mode, phase_key_mode=phase_key_mode)
     ns_str, acts = _format_actions(u["action_fields"], state_names=state_names)
     return f"{prefix} ({preds}) -> st={ns_str} | {acts}"
 
 
-def disassemble_program(rules_bytes, name="", state_names=None, rule_names=None):
+def disassemble_program(rules_bytes, name="", state_names=None, rule_names=None, sr_eq_mode=False, phase_key_mode=False):
     """Format an entire rule list as a human-readable disassembly listing."""
     lines = []
     if name:
         lines.append(f"=== Disassembly: {name} ({len(rules_bytes)} rules) ===")
     for i, rb in enumerate(rules_bytes):
         rn = rule_names[i] if (rule_names and i < len(rule_names)) else ""
-        lines.append(disassemble_rule(rb, idx=i, state_names=state_names, rule_name=rn))
+        lines.append(
+            disassemble_rule(
+                rb,
+                idx=i,
+                state_names=state_names,
+                rule_name=rn,
+                sr_eq_mode=sr_eq_mode,
+                phase_key_mode=phase_key_mode,
+            )
+        )
     return "\n".join(lines)
 
 
-def to_mermaid(rules_bytes, state_names=None, rule_names=None):
+def to_mermaid(
+    rules_bytes,
+    state_names=None,
+    rule_names=None,
+    sr_eq_mode=False,
+    phase_key_mode=False,
+    reachable_states=None,
+):
     """Render a rule list as a Mermaid flowchart TD FSM graph."""
     out = ["flowchart TD"]
+    if reachable_states is None:
+        reachable = verify_rules(
+            rules_bytes,
+            VerifyConfig(bank_capacity=max(48, len(rules_bytes)), require_return_to_idle=False),
+        ).reachable_states
+    else:
+        reachable = set(reachable_states)
+
     edges = {}
     for i, rb in enumerate(rules_bytes):
         u = unpack_rule(rb)
@@ -536,17 +565,15 @@ def to_mermaid(rules_bytes, state_names=None, rule_names=None):
         if "state" in kf:
             sm = kf.get("state_mask", 0x1F)
             sv = kf["state"]
-            src_states = [s for s in range(32) if ((s ^ sv) & sm) == 0]
+            src_states = [s for s in sorted(reachable) if ((s ^ sv) & sm) == 0]
         else:
-            src_states = [0]
+            src_states = sorted(reachable)
         ns = u["action_fields"]["next_state"]
-        preds = _format_preds(u, state_names=None)
+        preds = _format_preds(u, state_names=None, sr_eq_mode=sr_eq_mode, phase_key_mode=phase_key_mode)
         _, acts = _format_actions(u["action_fields"], state_names=state_names)
         rn = f"{rule_names[i]}: " if (rule_names and i < len(rule_names) and rule_names[i]) else f"r{i}: "
         lbl = f"{rn}{preds} / {acts}".replace('"', "'")
         for s in src_states:
-            if len(src_states) > 1 and s not in {0}:
-                pass
             edges.setdefault((s, ns), []).append(lbl)
     seen_nodes = set()
     for (s, ns), lbls in edges.items():
@@ -599,13 +626,27 @@ class CompiledProtocol:
     def to_hex_list(self):
         return ["".join(f"{b:02X}" for b in r) for r in self.rules]
 
-    def to_table(self):
+    def to_table(self, sr_eq_mode=False, phase_key_mode=False):
         inv = {v: k for k, v in self.state_map.items()}
-        return disassemble_program(self.rules, name=self.name, state_names=inv, rule_names=self.rule_names)
+        return disassemble_program(
+            self.rules,
+            name=self.name,
+            state_names=inv,
+            rule_names=self.rule_names,
+            sr_eq_mode=sr_eq_mode,
+            phase_key_mode=phase_key_mode,
+        )
 
-    def to_mermaid(self):
+    def to_mermaid(self, sr_eq_mode=False, phase_key_mode=False):
         inv = {v: k for k, v in self.state_map.items()}
-        return to_mermaid(self.rules, state_names=inv, rule_names=self.rule_names)
+        return to_mermaid(
+            self.rules,
+            state_names=inv,
+            rule_names=self.rule_names,
+            sr_eq_mode=sr_eq_mode,
+            phase_key_mode=phase_key_mode,
+            reachable_states=self.report.reachable_states,
+        )
 
 
 class ProtocolBuilder:
@@ -641,24 +682,35 @@ class ProtocolBuilder:
     def _allocate_states(self):
         state_map = {"IDLE": 0}
         used = {0}
-        # Allocate disjoint aligned power-of-2 blocks first (excluding IDLE, unless included cleanly)
+        # Allocate disjoint aligned power-of-2 blocks (supporting IDLE at base 0 and continuing on failure)
         allocated_in_groups = set()
         for grp in sorted(self._aligned_groups, key=lambda g: -len(g)):
-            if any(sn == "IDLE" or sn in allocated_in_groups for sn in grp):
+            if any(sn in allocated_in_groups for sn in grp):
                 continue
             size = len(grp)
             placed = False
-            for base in range(size, 32, size):
-                block = range(base, base + size)
+            if "IDLE" in grp:
+                rest = [sn for sn in grp if sn != "IDLE"]
+                block = range(1, size)
                 if all(i not in used for i in block):
-                    for off, sn in enumerate(grp):
-                        state_map[sn] = base + off
-                        used.add(base + off)
+                    for off, sn in enumerate(rest, start=1):
+                        state_map[sn] = off
+                        used.add(off)
                         allocated_in_groups.add(sn)
+                    allocated_in_groups.add("IDLE")
                     placed = True
-                    break
+            else:
+                for base in range(size, 32, size):
+                    block = range(base, base + size)
+                    if all(i not in used for i in block):
+                        for off, sn in enumerate(grp):
+                            state_map[sn] = base + off
+                            used.add(base + off)
+                            allocated_in_groups.add(sn)
+                        placed = True
+                        break
             if not placed:
-                break
+                continue
 
         nxt = 1
         for sn in self._states_order:
@@ -687,7 +739,7 @@ class ProtocolBuilder:
                 collapsed = True
             elif (n & (n - 1)) == 0:
                 base = min(ids)
-                if (base & (n - 1)) == 0 and ids == list(range(base, base + n)):
+                if (base & (n - 1)) == 0 and sorted(ids) == list(range(base, base + n)):
                     sm = 0x1F ^ (n - 1)
                     kv, km = pack_key(state=base, state_mask=sm, **d.key_preds)
                     rules.append(pack_rule(kv, km, valid=d.valid, next_state=state_map[d.next_state], **d.action_ops))
@@ -714,20 +766,15 @@ class ProtocolBuilder:
 
 
 def _infer_verify_config(meta):
-    pid = meta.get("_id", "")
-    bidir_a = pid in ("i2c_master_tx", "i2c_master_bidir_1x48", "i2c_target_slave", "onewire_master_tx", "can_20a_tx_arb")
-    bidir_b = pid in ("i2c_master_tx", "i2c_master_bidir_1x48")
-    t0 = 7 if pid == "can_20a_tx_arb" else (4 if bidir_a else None)
-    t1 = 3 if pid == "can_20a_tx_arb" else (4 if bidir_b else None)
     od_a = bool(meta.get("open_drain_a", False))
     od_b = bool(meta.get("open_drain_b", False))
     return VerifyConfig(
         bank_capacity=meta["bank_capacity"],
         require_return_to_idle=True,
-        t0=t0,
-        t1=t1,
-        bidir_pin_a=bidir_a,
-        bidir_pin_b=bidir_b,
+        t0=meta.get("t0"),
+        t1=meta.get("t1"),
+        bidir_pin_a=bool(meta.get("bidir_pin_a", False)),
+        bidir_pin_b=bool(meta.get("bidir_pin_b", False)),
         open_drain_a=od_a,
         open_drain_b=od_b,
         od_mask_enabled=(od_a or od_b),
@@ -748,11 +795,11 @@ def main(argv=None):
     pids = [args.protocol] if args.protocol else list(bundle["protocols"].keys())
     for pid in pids:
         rules, meta = extract_protocol_rules(bundle, pid)
-        meta_with_id = dict(meta)
-        meta_with_id["_id"] = pid
-        print(disassemble_program(rules, name=f"{pid} ({meta['name']})"))
+        sr_eq = bool(meta.get("sr_eq_mode", False))
+        phase_key = bool(meta.get("phase_key_mode", False))
+        print(disassemble_program(rules, name=f"{pid} ({meta['name']})", sr_eq_mode=sr_eq, phase_key_mode=phase_key))
+        rep = verify_rules(rules, _infer_verify_config(meta)) if (args.verify or args.mermaid) else None
         if args.verify:
-            rep = verify_rules(rules, _infer_verify_config(meta_with_id))
             status = "PASS (STRICT)" if rep.is_strict_clean else ("WARN" if rep.is_clean else "FAIL")
             print(f"[{status}] states={len(rep.reachable_states)} rules={len(rules)}/{meta['bank_capacity']}")
             for w in rep.warnings:
@@ -761,7 +808,14 @@ def main(argv=None):
                 print(f"  [ERR]  {e}")
                 return 1
         if args.mermaid:
-            print(to_mermaid(rules))
+            print(
+                to_mermaid(
+                    rules,
+                    sr_eq_mode=sr_eq,
+                    phase_key_mode=phase_key,
+                    reachable_states=rep.reachable_states,
+                )
+            )
     return 0
 
 

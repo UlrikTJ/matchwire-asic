@@ -173,7 +173,7 @@ def demo_i2c_bidir_read(
     bundle=None,
     max_polls=5000,
 ):
-    """Load 33-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
+    """Load 34-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
     host.set_run_merge(run_mask=0)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "i2c_master_bidir_1x48")
@@ -210,3 +210,54 @@ def demo_i2c_bidir_read(
             if polls >= max_polls:
                 raise RuntimeError("Timed out waiting for I2C RX data from Engine 0")
     return rx_bytes
+
+
+def demo_i2c_target_slave(host, bundle, dev_addr_7bit=0x42, t0_wait=5, sda_pin=0, scl_pin=1):
+    """Configure Engine 0+1 (2x24) as a live I2C Target/Slave with hardware 7-bit address filtering."""
+    host.set_run_merge(run_mask=0)
+    host.load_verified_protocol(0, bundle, "i2c_target_slave")
+    host.set_open_drain_mask((1 << sda_pin) | (1 << scl_pin))
+    host.route_uio_out(sda_pin, 0)  # E0.outA
+    host.route_uio_out(scl_pin, 1)  # E0.outB
+    host.configure_engine(
+        0,
+        t0=t0_wait,
+        n_cfg=7,
+        const_cfg=(dev_addr_7bit & 0x7F) << 1,
+        in_a_sel=sda_pin,
+        in_b_sel=scl_pin,
+        msb_first=True,
+    )
+    host.set_match_mode(0, sr_eq_mode=True, sr_eq_7bit=True)
+    host.set_run_merge(run_mask=0x01, merge_01=True)
+
+
+def demo_spi_snoop_fault(
+    host, bundle, target_opcode=0xA5, trigger_cycles=3, mosi_pin=0, sclk_pin=1, glitch_pin=2
+):
+    """Arm E0 as an SPI opcode snooper firing ev_bus[0] into E1 open-drain glitch injector."""
+    host.set_run_merge(run_mask=0)
+    host.load_verified_protocol(0, bundle, "spi_snoop_trigger")
+    host.load_verified_protocol(1, bundle, "fault_injector")
+    host.set_open_drain_mask(1 << glitch_pin)
+    host.route_uio_out(glitch_pin, 3)  # uio[glitch_pin] <- E1.outA
+    host.configure_engine(
+        0, n_cfg=7, const_cfg=target_opcode & 0xFF, in_a_sel=mosi_pin, in_b_sel=sclk_pin, msb_first=True
+    )
+    host.set_match_mode(0, sr_eq_mode=True)
+    host.configure_engine(1, t0=trigger_cycles, ev_in0=0)
+    host.set_run_merge(run_mask=0x03)
+
+
+def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
+    """Stream an IEEE 802.3 10BASE-T frame with E0 hardware CRC-32 FCS (uses E0 8-deep TX FIFO)."""
+    if len(payload) > 8:
+        raise ValueError("Burst payload exceeds E0 8-byte TX FIFO depth")
+    host.set_run_merge(run_mask=0)
+    host.load_verified_protocol(0, bundle, "eth_10baset_fcs32_tx")
+    host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA (TD+)
+    host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)
+    host.set_crc(poly=0x0000, init_ones=True, xorout=True, reflect=False, crc32_mode=True)
+    host.configure_engine(0, t0=1, t1=2, n_cfg=7, aux_cfg=3, const_cfg=pid & 0xFF, msb_first=False)
+    host.push_tx(0, list(payload))
+    host.set_run_merge(run_mask=0x01, merge_01=True)

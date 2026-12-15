@@ -332,8 +332,11 @@ class EngineDatapathProbe(fifoDepth: Int = 4) extends EngineDatapath(fifoDepth, 
   dbg.sr           := sr
 }
 
+class SyncFifo8 extends SyncFifo(8, 8)
+
 object EmitFormal extends App {
   VerilogEmitter.emitTo(new SyncFifo(8, 4), "../formal/SyncFifo.v")
+  VerilogEmitter.emitTo(new SyncFifo8, "../formal/SyncFifo8.v")
   VerilogEmitter.emitTo(new TcamBank(12), "../formal/TcamBank.v")
   VerilogEmitter.emitTo(new PinCrossbarSafety(4), "../formal/PinCrossbarSafety.v")
   VerilogEmitter.emitTo(new BankGangingCluster(12), "../formal/BankGangingCluster.v")

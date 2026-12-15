@@ -36,6 +36,8 @@ object EmitBitstreams extends App {
       val hexRules = entry.rules
         .map(r => "\"" + r.stagingBytes.map(b => f"$b%02X").mkString + "\"")
         .mkString(",\n        ")
+      val t0Str = entry.verifyCfg.t0.map(_.toString).getOrElse("null")
+      val t1Str = entry.verifyCfg.t1.map(_.toString).getOrElse("null")
       s"""    "${escapeJson(entry.id)}": {
          |      "name": "${escapeJson(entry.name)}",
          |      "banks_required": ${entry.banksRequired},
@@ -46,6 +48,14 @@ object EmitBitstreams extends App {
          |      "verified_strict": ${report.isStrictClean},
          |      "open_drain_a": ${entry.verifyCfg.openDrainA},
          |      "open_drain_b": ${entry.verifyCfg.openDrainB},
+         |      "bidir_pin_a": ${entry.verifyCfg.bidirPinA},
+         |      "bidir_pin_b": ${entry.verifyCfg.bidirPinB},
+         |      "t0": $t0Str,
+         |      "t1": $t1Str,
+         |      "sr_eq_mode": ${entry.srEqMode},
+         |      "sr_eq_7bit": ${entry.srEq7Bit},
+         |      "nrzi_rx_mode": ${entry.nrziRxMode},
+         |      "phase_key_mode": ${entry.phaseKeyMode},
          |      "rules_hex": [
          |        $hexRules
          |      ]

@@ -299,14 +299,14 @@ def spi_mode0_rules():
 
 
 def i2c_master_bidir_1x48_rules():
-    """33-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules()."""
+    """34-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules()."""
     IDLE, START_HOLD = 0, 1
     TX_SCL_LO, TX_BIT_LOW, TX_BIT_WAIT_SCL, TX_BIT_HIGH = 2, 3, 4, 5
     TX_ACK_SCL_LO, TX_ACK_LOW, TX_ACK_WAIT_SCL, TX_ACK_HIGH = 6, 7, 8, 9
     RSTART_SCL_LO, RSTART_LOW, RSTART_WAIT_SCL, RSTART_HOLD = 10, 11, 12, 13
     RX_SCL_LO, RX_BIT_LOW, RX_BIT_WAIT_SCL, RX_BIT_HIGH = 14, 15, 16, 17
-    MACK_SCL_LO, MACK_LOW, MACK_HIGH = 18, 19, 20
-    STOP_0, STOP_1, STOP_WAIT_SCL = 21, 22, 23
+    MACK_SCL_LO, MACK_LOW, MACK_WAIT_SCL, MACK_HIGH = 18, 19, 20, 21
+    STOP_0, STOP_1, STOP_WAIT_SCL = 22, 23, 24
 
     return [
         # Bank 0 (0..11)
@@ -335,11 +335,12 @@ def i2c_master_bidir_1x48_rules():
         pack_rule(*pack_key(state=RX_BIT_LOW, timer_zero=1), next_state=RX_BIT_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=RX_BIT_WAIT_SCL, timer_zero=1, in_b=1), next_state=RX_BIT_HIGH, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=0), next_state=RX_BIT_LOW, out_a=OutOp.HI_Z, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
-        # Bank 2 (24..32)
+        # Bank 2 (24..33)
         pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=1), next_state=MACK_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.SHIFT, fifo=FifoOp.PUSH_RX),
         pack_rule(*pack_key(state=MACK_SCL_LO, timer_zero=1, aux_zero=0), next_state=MACK_LOW, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=MACK_SCL_LO, timer_zero=1, aux_zero=1), next_state=MACK_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=MACK_LOW, timer_zero=1), next_state=MACK_HIGH, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=MACK_LOW, timer_zero=1), next_state=MACK_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
+        pack_rule(*pack_key(state=MACK_WAIT_SCL, timer_zero=1, in_b=1), next_state=MACK_HIGH, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=MACK_HIGH, timer_zero=1, aux_zero=0), next_state=RX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, aux=AuxOp.DEC),
         pack_rule(*pack_key(state=MACK_HIGH, timer_zero=1, aux_zero=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=STOP_0, timer_zero=1), next_state=STOP_1, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),

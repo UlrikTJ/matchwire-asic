@@ -632,10 +632,11 @@ object Protocols {
     val RX_BIT_HIGH     = 17
     val MACK_SCL_LO     = 18
     val MACK_LOW        = 19
-    val MACK_HIGH       = 20
-    val STOP_0          = 21
-    val STOP_1          = 22
-    val STOP_WAIT_SCL   = 23
+    val MACK_WAIT_SCL   = 20
+    val MACK_HIGH       = 21
+    val STOP_0          = 22
+    val STOP_1          = 23
+    val STOP_WAIT_SCL   = 24
 
     Seq(
       // Bank 0 (rules 0..11)
@@ -731,7 +732,10 @@ object Protocols {
            Act(MACK_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "bi2c_mack_sda_one"),
       Rule(Key(state = Some(MACK_LOW), timerZero = Some(1)),
-           Act(MACK_HIGH, outB = OutOp.HiZ, timer = TimerOp.LoadT0),
+           Act(MACK_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "bi2c_mack_scl_rel"),
+      Rule(Key(state = Some(MACK_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
+           Act(MACK_HIGH, timer = TimerOp.LoadT0),
            name = "bi2c_mack_scl_high"),
       Rule(Key(state = Some(MACK_HIGH), timerZero = Some(1), auxZero = Some(0)),
            Act(RX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
@@ -1823,6 +1827,121 @@ object Protocols {
       Rule(Key(state = Some(CRC_STOP), timerZero = Some(1), auxZero = Some(1)),
            Act(IDLE, outA = OutOp.Drive1, evOut = EvOutOp.FireHostIrq),
            name = "mb_done")
+    )
+  }
+
+  /**
+   * 24-Rule USB Low-Speed Differential DATA0/DATA1 Packet TX with Hardware Reflected CRC-16/USB
+   * (fits cleanly in 2x24 bank mode, 11 states).
+   * Emits SYNC (0x80) -> PID (constCfg, e.g. 0xC3 DATA0) -> TX FIFO payload (1..N bytes) ->
+   * 16-bit reflected CRC-16/USB (Lo then Hi) -> 2-bit SE0 EOP -> J idle + Host IRQ, with full
+   * cross-boundary 6-consecutive-1s NRZI zero-bit stuffing across PID, payload, and CRC bytes.
+   * Requires CrcPoly=0xA001, CrcCtrl=0x07 (initOnes=1, xorout=1, reflect=1),
+   * OffMatchMode=0x08 (phaseKeyMode=1: Key[16]=outC), constCfg=PID, nCfg=7, auxCfg=5, msbFirst=0,
+   * T0=bit_cell-2 (31 @ 50 MHz), T1=2*bit_cell-1 (65 @ 50 MHz).
+   */
+  def usbLsDataCrc16Tx2x24Rules(): Seq[Rule] = {
+    val IDLE       = 0
+    val SYNC_W     = 1
+    val PID_W      = 2
+    val PID_DONE   = 3
+    val DATA_PREP  = 4
+    val DATA_W     = 5
+    val DATA_STUFF = 6
+    val CRC_PREP   = 7
+    val CRC_W      = 8
+    val CRC_STUFF  = 9
+    val EOP_W      = 10
+    Seq(
+      // Bank 0 (0..11)
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(SYNC_W, outA = OutOp.Drive1, outB = OutOp.Drive0, outC = OutCOp.Drive0,
+               timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, crc = CrcOp.Reset),
+           name = "udtx_start"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0, outC = OutCOp.Drive0),
+           name = "udtx_idle_j"),
+      Rule(Key(state = Some(SYNC_W), timerZero = Some(1), cntZero = Some(0)),
+           Act(SYNC_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_sync_zero"),
+      Rule(Key(state = Some(SYNC_W), timerZero = Some(1), cntZero = Some(1)),
+           Act(PID_W, outA = OutOp.Hold, outB = OutOp.Hold,
+               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst, aux = AuxOp.Dec),
+           name = "udtx_sync_one"),
+      Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(0), cntZero = Some(0)),
+           Act(PID_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_pid_zero"),
+      Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(1), cntZero = Some(0)),
+           Act(PID_W, outA = OutOp.Hold, outB = OutOp.Hold,
+               timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.Dec),
+           name = "udtx_pid_one"),
+      Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(0), cntZero = Some(1)),
+           Act(PID_DONE, outA = OutOp.Toggle, outB = OutOp.Toggle, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_pid_end_zero"),
+      Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(1), cntZero = Some(1)),
+           Act(PID_DONE, outA = OutOp.Hold, outB = OutOp.Hold, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "udtx_pid_end_one"),
+      Rule(Key(state = Some(PID_DONE), timerZero = Some(1)),
+           Act(DATA_PREP, timer = TimerOp.Pause),
+           name = "udtx_pid_done"),
+      Rule(Key(state = Some(DATA_PREP), srBit = Some(0)),
+           Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg, crc = CrcOp.StepSrBit),
+           name = "udtx_data_zero"),
+      Rule(Key(state = Some(DATA_PREP), srBit = Some(1), auxZero = Some(0)),
+           Act(DATA_W, outA = OutOp.Hold, outB = OutOp.Hold,
+               timer = TimerOp.LoadT0, aux = AuxOp.Dec, crc = CrcOp.StepSrBit),
+           name = "udtx_data_one"),
+      Rule(Key(state = Some(DATA_PREP), srBit = Some(1), auxZero = Some(1)),
+           Act(DATA_STUFF, outA = OutOp.Hold, outB = OutOp.Hold,
+               timer = TimerOp.LoadT0, crc = CrcOp.StepSrBit),
+           name = "udtx_data_sixth_one"),
+
+      // Bank 1 (12..23)
+      Rule(Key(state = Some(DATA_STUFF), timerZero = Some(1)),
+           Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_data_stuff"),
+      Rule(Key(state = Some(DATA_W), timerZero = Some(1), cntZero = Some(0)),
+           Act(DATA_PREP, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "udtx_data_next_bit"),
+      Rule(Key(state = Some(DATA_W), timerZero = Some(1), cntZero = Some(1), txValid = Some(1)),
+           Act(DATA_PREP, timer = TimerOp.Pause, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "udtx_data_next_byte"),
+      Rule(Key(state = Some(DATA_W), timerZero = Some(1), cntZero = Some(1), txValid = Some(0)),
+           Act(CRC_PREP, outC = OutCOp.Drive0, timer = TimerOp.Pause, sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg),
+           name = "udtx_to_crc_lo"),
+      Rule(Key(state = Some(CRC_PREP), srBit = Some(0)),
+           Act(CRC_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_crc_zero"),
+      Rule(Key(state = Some(CRC_PREP), srBit = Some(1), auxZero = Some(0)),
+           Act(CRC_W, outA = OutOp.Hold, outB = OutOp.Hold,
+               timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "udtx_crc_one"),
+      Rule(Key(state = Some(CRC_PREP), srBit = Some(1), auxZero = Some(1)),
+           Act(CRC_STUFF, outA = OutOp.Hold, outB = OutOp.Hold, timer = TimerOp.LoadT0),
+           name = "udtx_crc_sixth_one"),
+      Rule(Key(state = Some(CRC_STUFF), timerZero = Some(1)),
+           Act(CRC_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
+               timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "udtx_crc_stuff"),
+      Rule(Key(state = Some(CRC_W), timerZero = Some(1), cntZero = Some(0)),
+           Act(CRC_PREP, timer = TimerOp.Pause, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "udtx_crc_next_bit"),
+      Rule(Key(state = Some(CRC_W), timerZero = Some(1), cntZero = Some(1), sameBit = Some(0)),
+           Act(CRC_PREP, outC = OutCOp.Drive1, timer = TimerOp.Pause, sr = SrOp.LoadCrcHi, cnt = CntOp.LoadNCfg),
+           name = "udtx_to_crc_hi"),
+      Rule(Key(state = Some(CRC_W), timerZero = Some(1), cntZero = Some(1), sameBit = Some(1)),
+           Act(EOP_W, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
+           name = "udtx_eop"),
+      Rule(Key(state = Some(EOP_W), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0, outC = OutCOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           name = "udtx_done")
     )
   }
 }

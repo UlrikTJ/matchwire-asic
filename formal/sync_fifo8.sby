@@ -1,0 +1,25 @@
+[tasks]
+prove
+bmc_order
+cover
+
+[options]
+prove: mode prove
+prove: depth 12
+bmc_order: mode bmc
+bmc_order: depth 20
+cover: mode cover
+cover: depth 20
+
+[engines]
+smtbmc z3
+
+[script]
+bmc_order: read -formal -sv -DBMC_ORDER SyncFifo8.v sync_fifo8_formal.sv
+prove: read -formal -sv SyncFifo8.v sync_fifo8_formal.sv
+cover: read -formal -sv SyncFifo8.v sync_fifo8_formal.sv
+prep -top sync_fifo8_formal
+
+[files]
+SyncFifo8.v
+sync_fifo8_formal.sv

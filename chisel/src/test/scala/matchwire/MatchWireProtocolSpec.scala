@@ -979,7 +979,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1 (Key[16]=outC)
 
       val rules = Protocols.i2cMasterBidir1x48Rules()
-      rules.length should be (33)
+      rules.length should be (34)
       spi.loadProgram(0, rules)
 
       // External I2C EEPROM slave model (addr 0x50) supporting WRITE, Repeated-START, READ, and clock stretch
@@ -2253,6 +2253,52 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
       spi.popRxBurst(0, 4) should be (loopBytes)
       (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "emulate full 4-bank USB-LS DATA0 + hardware reflected CRC-16/USB TX into DPLL RX" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // E0+E1 (2x24): USB-LS DATA0 + Hardware Reflected CRC-16/USB TX -> uo_out[2]=D-, uo_out[3]=D+
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01)
+      spi.writeCfg(CfgAddr.CrcPolyLo, 0x01, 0xa0)
+      spi.writeCfg(CfgAddr.CrcCtrl, 0x07) // initOnes=1, xorout=1, reflect=1
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 31, 0)
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 65, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x57)
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0xc3) // USB DATA0 PID
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)   // lsbFirst
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1
+      spi.loadProgram(0, Protocols.usbLsDataCrc16Tx2x24Rules())
+
+      // E2+E3 (2x24): USB-LS Differential DPLL RX reading uio_in[0]=D-, uio_in[1]=D+
+      val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 32, 0)
+      spi.writeCfg(b2 + CfgAddr.OffT1Lo, 15, 0)
+      spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x57)
+      spi.writeCfg(b2 + CfgAddr.OffConstCfg, 0x80) // USB SYNC
+      spi.writeCfg(b2 + CfgAddr.OffInMux, 0x10)
+      spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x00)
+      spi.writeCfg(b2 + CfgAddr.OffMatchMode, 0x05) // srEqMode=1, nrziRxMode=1
+      spi.loadProgram(2, Protocols.usbLsDpllRx2x24Rules())
+
+      spi.onCycle = () => {
+        spi.setUioIn((dut.io.uo_out.peek().litValue.toInt >> 2) & 0x03)
+      }
+      spi.writeCfg(CfgAddr.RunMerge, 0x35) // E0+E1 TX, E2+E3 RX
+      spi.step(20)
+      spi.pushTx(0, Seq(0xff)) // Cross-boundary 6-ones bit-stuffing + CRC-16/USB(0xFF) = 0xFF00 -> Lo=0x00, Hi=0xFF
+      spi.step(1700)
+      spi.onCycle = () => ()
+
+      // Wait for E2 RX valid & decode PID (0xC3) + Payload (0xFF) + reflected CRC-16 (0x00, 0xFF)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x40) should be (0x40)
+      spi.popRxBurst(2, 4) should be (Seq(0xc3, 0xff, 0x00, 0xff))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x40) should be (0)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }

@@ -10,6 +10,7 @@ from host.matchwire_compiler import (
     cycles_for_ns,
     disassemble_program,
     main as compiler_main,
+    to_mermaid,
     unpack_rule,
     verify_rules,
     _infer_verify_config,
@@ -97,6 +98,61 @@ def test_on_any_collapses_power_of_2_states_via_state_mask():
     assert abort_u["key_fields"]["state"] == 4
     assert abort_u["key_fields"]["state_mask"] == 0x1C
 
+    # Regression checks: (1) IDLE in on_any aligns at base=0 (mask=0x1E);
+    # (2) reordered on_any still collapses (sorted(ids)); (3) continue (not break) if a large group cannot place;
+    # (4) to_mermaid filters unreachable states and expands state-wildcard rules across reachable states.
+    b2 = ProtocolBuilder("aligned_edge_cases", bank_capacity=12)
+    b2.on_any(["IDLE", "ARM"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="reset_idle_or_arm")
+    b2.on("IDLE", in_b_fall=0, tx_valid=1).do(out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0).goto("ARM")
+    b2.on("IDLE", in_b_fall=0).do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    b2.on("ARM", in_b_fall=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("RUN_0")
+    b2.on("RUN_0", in_b_fall=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("RUN_1")
+    b2.on("RUN_1", in_b_fall=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    # Reordered 2-state group [RUN_1, RUN_0]
+    b2.on_any(["RUN_1", "RUN_0"], in_a_rise=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="reordered_pair")
+    # Force fallback rules after abort_all so reordered group doesn't overlap RUN_* -> test clean subset
+    b3 = ProtocolBuilder("reordered_and_continue", bank_capacity=24)
+    b3._aligned_groups.append(tuple(f"BIG_{i}" for i in range(16)))  # too large once S0=IDLE + WAIT uses 1..15 slots, or check 32!
+    b3.on("IDLE", tx_valid=1).do(timer=TimerOp.LOAD_T0).goto("X0")
+    b3.on("IDLE").do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    b3.on_any(["X0", "X1", "X2", "X3"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="x_abort")
+    b3.on_any(["X3", "X1", "X2", "X0"], in_b_fall=0, in_a_rise=1).do(out_a=OutOp.DRIVE_0).goto("IDLE", name="x_reordered")
+    b3.on("X0", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X1")
+    b3.on("X1", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X2")
+    b3.on("X2", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X3")
+    b3.on("X3", in_b_fall=0, in_a_rise=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    # Fill 17 dummy states so 16-state BIG group fails placement, proving continue still aligns 4-state X0..X3
+    for i in range(17):
+        b3._register_state(f"FILL_{i}")
+    # Also test IDLE-aligned compile
+    b_idle = ProtocolBuilder("idle_pair", bank_capacity=12)
+    b_idle.on_any(["ARM", "IDLE"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE")
+    b_idle.on("IDLE", in_b_fall=0, tx_valid=1).do(out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0).goto("ARM")
+    b_idle.on("IDLE", in_b_fall=0).do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    b_idle.on("ARM", in_b_fall=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    c_idle = b_idle.compile()
+    assert c_idle.state_map["IDLE"] == 0 and c_idle.state_map["ARM"] == 1
+    assert unpack_rule(c_idle.rules[0])["key_fields"]["state_mask"] == 0x1E
+
+    # Reordered on_any + continue despite 16-state BIG failure (uses remaining aligned block at 16? 16..31 fits 16! Use 32-state impossible group!)
+    b3._aligned_groups = [tuple(f"BIG_{i}" for i in range(32)), ("X0", "X1", "X2", "X3")]
+    b3._states_order = [s for s in b3._states_order if not s.startswith("FILL_")]
+    c3 = b3.compile()
+    assert len(c3.rules) == 8
+    assert unpack_rule(c3.rules[3])["key_fields"]["state_mask"] == 0x1C
+
+    # Mermaid filters unreachable state edges & expands state wildcard
+    masked_with_gap = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=2),
+        pack_rule(*pack_key(state=2, state_mask=0x1E, in_b_fall=1), next_state=0),
+        pack_rule(*pack_key(state=2, in_b_fall=0, timer_zero=1), next_state=0),
+    ]
+    mm = to_mermaid(masked_with_gap)
+    assert "S3" not in mm and "S2" in mm
+    wild_rule = [pack_rule(*pack_key(state=0, tx_valid=1), next_state=1), pack_rule(*pack_key(in_a_rise=1), next_state=0), pack_rule(*pack_key(state=1, in_a_rise=0, timer_zero=1), next_state=0)]
+    mm_w = to_mermaid(wild_rule)
+    assert 'S1 -->|"r1:' in mm_w
+
 
 def test_negative_verifier_catches_bugs():
     # 1. Impossible physical edge (rise & fall simultaneous)
@@ -127,10 +183,10 @@ def test_negative_verifier_catches_bugs():
     assert any("2-FF self-readback" in w for w in r_race.warnings)
 
 
-def test_disassemble_and_verify_all_33_verified_bitstreams(capsys):
+def test_disassemble_and_verify_all_34_verified_bitstreams(capsys):
     bundle_path = os.path.join("host", "verified_bitstreams.json")
     bundle = load_bitstream_bundle(bundle_path)
-    assert len(bundle["protocols"]) == 33
+    assert len(bundle["protocols"]) == 34
 
     for pid, meta in bundle["protocols"].items():
         rules, _ = extract_protocol_rules(bundle, pid)
@@ -140,12 +196,15 @@ def test_disassemble_and_verify_all_33_verified_bitstreams(capsys):
             assert kv == u["key_val"] and km == u["key_mask"]
             repacked = pack_rule(kv, km, valid=u["valid"], **u["action_fields"])
             assert repacked == rb
-        m_id = dict(meta)
-        m_id["_id"] = pid
-        rep = verify_rules(rules, _infer_verify_config(m_id))
+        rep = verify_rules(rules, _infer_verify_config(meta))
         assert rep.is_strict_clean, f"{pid} failed strict verification: {rep.errors} {rep.warnings}"
 
     rc = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_master_bidir_1x48", "--verify", "--mermaid"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "PASS (STRICT)" in out and "rules=33/48" in out and "flowchart TD" in out
+    assert "PASS (STRICT)" in out and "rules=34/48" in out and "phase=" in out and "flowchart TD" in out
+
+    rc_tgt = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_target_slave", "--verify"])
+    assert rc_tgt == 0
+    out_tgt = capsys.readouterr().out
+    assert "sr_eq=" in out_tgt and "PASS (STRICT)" in out_tgt

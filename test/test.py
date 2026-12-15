@@ -349,7 +349,7 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08) # phase_key_mode=1 (Key[16]=outC)
 
     rules = load_verified_rules("i2c_master_bidir_1x48")
-    assert len(rules) == 33
+    assert len(rules) == 34
     await load_program(spi, rules, rules_per_bank=12)
 
     await write_cfg(spi, CFG_RUN_MERGE, 0x71)       # mergeAll=1, merge23=1, merge01=1, run_en[0]=1
@@ -1383,4 +1383,53 @@ async def test_streaming_burst_spi_and_e0_8deep_fifo(dut):
     got_burst = await pop_rx_burst(spi, 0, 4)
     assert got_burst == loop_bytes, f"pop_rx_burst mismatch: {[hex(b) for b in got_burst]}"
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
+    """4-bank USB-LS DATA0 + hardware reflected CRC-16/USB TX (E0+E1) -> DPLL RX (E2+E3)."""
+    spi = await setup_dut(dut)
+
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01)
+    await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x07)  # poly=0xA001, initOnes=1, xorout=1, reflect=1
+    await write_cfg(spi, CFG_ENG0_T0_LO, 31, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 65, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x57)
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xC3)           # USB DATA0 PID
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08)          # phase_key_mode=1
+    await load_program(spi, load_verified_rules("usb_ls_data_crc16_tx"), bank=0)
+
+    b2 = 0x60
+    await write_cfg(spi, b2 + 0x00, 32, 0)
+    await write_cfg(spi, b2 + 0x02, 15, 0)
+    await write_cfg(spi, b2 + 0x04, 0x57)
+    await write_cfg(spi, b2 + 0x05, 0x80)
+    await write_cfg(spi, b2 + 0x06, 0x10)
+    await write_cfg(spi, b2 + 0x07, 0x00)
+    await write_cfg(spi, b2 + 0x0A, 0x05)                    # sr_eq_mode=1, nrzi_rx_mode=1
+    await load_program(spi, load_verified_rules("usb_ls_dpll_rx"), bank=2)
+
+    loop_on = True
+
+    async def diff_loopback():
+        while loop_on:
+            await ClockCycles(dut.clk, 1)
+            dut.uio_in.value = (int(dut.uo_out.value) >> 2) & 0x03
+
+    loop_task = cocotb.start_soon(diff_loopback())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x35)            # E0+E1 TX, E2+E3 RX
+        await ClockCycles(dut.clk, 20)
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xFF])
+        await ClockCycles(dut.clk, 1750)
+    finally:
+        loop_on = False
+        await loop_task
+
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x40
+    pkt = await pop_rx_burst(spi, 2, 4)
+    assert pkt == [0xC3, 0xFF, 0x00, 0xFF], f"USB DATA0+CRC16 mismatch: {[hex(x) for x in pkt]}"
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x00
     assert await read_status(spi, STAT_STICKY_ERR) == 0

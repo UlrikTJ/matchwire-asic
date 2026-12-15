@@ -42,6 +42,7 @@ jobs:
         working-directory: formal
         run: |
           sby -f sync_fifo.sby
+          sby -f sync_fifo8.sby
           sby -f tcam_bank.sby
           sby -f safety_interlock.sby
           sby -f bank_ganging.sby
@@ -60,6 +61,7 @@ jobs:
           name: formal-results
           path: |
             formal/sync_fifo_*
+            formal/sync_fifo8_*
             formal/tcam_bank_*
             formal/safety_interlock_*
             formal/bank_ganging_*
