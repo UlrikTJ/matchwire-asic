@@ -580,8 +580,10 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           if (bitVal == 1) w should be (24) else w should be (12)
           if (idx < 15) {
             val lw = lowWidths(idx)
-            if (bitVal == 1) lw should be (12) else lw should be (24)
-            (w + lw) should be (36)
+            val extraByteCyc = if (bit == 7) 1 else 0 // LOW_LAST -> BIT_START adds 1 LOW cycle between bytes
+            val expLow = (if (bitVal == 1) 12 else 24) + extraByteCyc
+            lw should be (expLow)
+            (w + lw) should be (36 + extraByteCyc)
           }
           b = (b << 1) | bitVal
         }
@@ -782,8 +784,9 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val tsAfterHi  = spi.readStatus(StatusIdx.TimestampHi)
       val tsAfter    = (tsAfterHi << 8) | tsAfterLo
       val tsDelta = (tsAfter - tsBefore) & 0xffff
-      tsDelta should be >= 40
-      tsDelta should be <= 400
+      // Two 3-byte SPI status reads (~500 cycles at halfPeriod=5) + 40 explicit step cycles = 540 cycles
+      tsDelta should be >= 500
+      tsDelta should be <= 600
 
       // Configure Engine 0 for tsCaptureMode=1 (OffCtrlEv[6]=1 => 0x40), inA=DetA, inB=DetB, outA=Strobe
       spi.writeCfg(CfgAddr.UoOutSel0, 0x00)
@@ -795,10 +798,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       dut.clock.step(5)
 
-      // Align near 0x00E0..0x00F8 (accounting for ~85 SPI tail cycles after TimestampLo sample)
-      // so Detector A arrives before 0x..FF -> 0x..00 rollover and Detector B arrives after!
-      while ((spi.readStatus(StatusIdx.TimestampLo) & 0xe0) != 0x80) {
-        dut.clock.step(12)
+      // Align so Detector A arrives at timestamp[7:0] in 0xE7..0xF7 (before rollover) and
+      // Detector B (+32 cycles) arrives in 0x07..0x17 (after rollover), accounting for 88 SPI tail
+      // cycles after TimestampLo latches + ~3 sync/edge cycles on Detector A.
+      var loSample = spi.readStatus(StatusIdx.TimestampLo)
+      while (loSample < 0x8c || loSample > 0x9c) {
+        dut.clock.step(11) // 250 + 11 = 261 == +5 mod 256 (coprime to 256)
+        loSample = spi.readStatus(StatusIdx.TimestampLo)
       }
 
       val exactDelta = 32
@@ -2354,8 +2360,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         spi.setUioIn(tdP)
       }
       spi.writeCfg(CfgAddr.RunMerge, 0x15) // merge01=1, runEn[0]=1, runEn[2]=1
-      // Drain first 2 captured RX bytes mid-stream so depth-4 E2 RX FIFO never overflows across 6 payload+FCS bytes
-      spi.step(200)
+      // Drain first 2 captured RX bytes mid-stream immediately (pop #1 at t~169 after 3 bytes received,
+      // pop #2 at t~249 before byte 6 arrives at t~283) so depth-4 E2 RX FIFO never overflows or underflows
       val firstTwo = spi.popRxBurst(2, 2)
       spi.step(100)
       spi.onCycle = () => ()
