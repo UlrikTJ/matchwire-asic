@@ -82,8 +82,9 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val slot       = i % rulesPerBank
         commitRule((targetBank << 4) | slot, r)
       }
-      // Clear remaining slots in each occupied bank cleanly (never address slots >= rulesPerBank)
-      val numBanksUsed = (math.max(1, rules.length) + rulesPerBank - 1) / rulesPerBank
+      // Clear remaining slots in each occupied bank cleanly (round 1x48's 3-bank occupancy up to 4)
+      val rawBanks     = (math.max(1, rules.length) + rulesPerBank - 1) / rulesPerBank
+      val numBanksUsed = if (rawBanks == 3) 4 else rawBanks
       for (i <- rules.length until (numBanksUsed * rulesPerBank)) {
         val targetBank = bank + (i / rulesPerBank)
         val slot       = i % rulesPerBank
@@ -97,6 +98,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
     def popRx(eng: Int): Int = {
       xfer(Seq(SpiCmd.PopRx, eng, 0x00)).last
+    }
+
+    def popRxBurst(eng: Int, count: Int): Seq[Int] = {
+      if (count <= 0) Seq.empty
+      else if (count == 1) Seq(popRx(eng))
+      else xfer(Seq(SpiCmd.PopRx, eng) ++ Seq.fill(count - 1)(0x01) :+ 0x00).drop(2)
     }
   }
 
@@ -969,9 +976,10 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffConstCfg, 0xa1)  // Read address byte (0x50 << 1 | 1)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x10)     // inA=uio[0], inB=uio[1]
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first=1
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1 (Key[16]=outC)
 
       val rules = Protocols.i2cMasterBidir1x48Rules()
-      rules.length should be (42)
+      rules.length should be (33)
       spi.loadProgram(0, rules)
 
       // External I2C EEPROM slave model (addr 0x50) supporting WRITE, Repeated-START, READ, and clock stretch
@@ -2178,6 +2186,72 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       }
       // Modbus CRC-16([0x01, 0x03, 0x00, 0x00]) = 0xD8F1 -> Lo=0xF1, Hi=0xD8
       decoded.toSeq should be (Seq(0x01, 0x03, 0x00, 0x00, 0xf1, 0xd8))
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "support E0 8-deep TX FIFO bursting and streaming single-transaction POP_RX" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // 1. E0 holds 8 TX bytes (txReady=1 after 4, txReady=0 after 8) while E1 stays depth 4
+      spi.loadProgram(0, Protocols.uartTxRules())
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] <- E0.outA
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 7, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)
+
+      val burst = Seq(0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88)
+      spi.pushTx(0, burst.take(4))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (1)
+      spi.pushTx(1, Seq(0x01, 0x02, 0x03, 0x04))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x02) should be (0) // E1 full at 4
+      spi.pushTx(0, burst.drop(4))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0) // E0 full at 8
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+
+      // Transmit all 8 bytes back-to-back over UART TX
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
+      val txLog = ArrayBuffer[Int]()
+      spi.onCycle = () => { txLog += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) }
+      spi.step(700)
+      spi.onCycle = () => ()
+      txLog.head should be (1)
+      var idx = txLog.indexOf(0)
+      val uartRx = ArrayBuffer[Int]()
+      for (_ <- 0 until 8) {
+        idx should be >= 0
+        var b = 0
+        for (bit <- 0 until 8) b |= (txLog(idx + 8 * (bit + 1) + 4) << bit)
+        uartRx += b
+        if (uartRx.length < 8) idx = txLog.indexWhere(_ == 0, idx + 8 * 10 - 2)
+      }
+      uartRx.toSeq should be (burst)
+
+      // 2. Pop 4 SPI Master loopback bytes in one streaming POP_RX burst
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01, 0x02) // MOSI=uo[2], SCLK=uo[3], CS_N=uo[4]
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 3, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80) // msb_first=1
+      spi.loadProgram(0, Protocols.spiMasterRules(mode3 = false))
+      val loopBytes = Seq(0xc1, 0xc2, 0xc3, 0xc4)
+      spi.onCycle = () => {
+        val mosi = (dut.io.uo_out.peek().litValue.toInt >> 2) & 1
+        spi.setUioIn(mosi)
+      }
+      spi.pushTx(0, loopBytes)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(400)
+      spi.onCycle = () => ()
+
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
+      spi.popRxBurst(0, 4) should be (loopBytes)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }

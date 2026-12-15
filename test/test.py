@@ -135,12 +135,22 @@ async def commit_rule(spi, rule_idx, rule_bytes):
     await spi_xfer(spi, [CMD_COMMIT_RULE, rule_idx])
 
 
+async def pop_rx_burst(spi, eng, count):
+    if count <= 0:
+        return []
+    if count == 1:
+        return [(await spi_xfer(spi, [CMD_POP_RX, eng & 0x03, 0x00]))[-1]]
+    resp = await spi_xfer(spi, [CMD_POP_RX, eng & 0x03] + [0x01] * (count - 1) + [0x00])
+    return resp[2:]
+
+
 async def load_program(spi, rules, rules_per_bank=12, bank=0):
     for i, r in enumerate(rules):
         rule_idx = ((bank + (i // rules_per_bank)) << 4) | (i % rules_per_bank)
         await commit_rule(spi, rule_idx, r)
     blank = pack_rule(valid=False)
-    num_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+    raw_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+    num_banks = 4 if raw_banks == 3 else raw_banks
     for i in range(len(rules), num_banks * rules_per_bank):
         rule_idx = ((bank + (i // rules_per_bank)) << 4) | (i % rules_per_bank)
         await commit_rule(spi, rule_idx, blank)
@@ -336,9 +346,10 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)  # Slave 0x50 | R=1 for repeated START
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)     # inA=uio[0], inB=uio[1]
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)    # msb_first=1
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08) # phase_key_mode=1 (Key[16]=outC)
 
     rules = load_verified_rules("i2c_master_bidir_1x48")
-    assert len(rules) == 42
+    assert len(rules) == 33
     await load_program(spi, rules, rules_per_bank=12)
 
     await write_cfg(spi, CFG_RUN_MERGE, 0x71)       # mergeAll=1, merge23=1, merge01=1, run_en[0]=1
@@ -1289,4 +1300,64 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     while len(rx) < 6:
         rx.extend(await with_timeout(uart_sink.read(), 200, "us"))
     assert list(rx) == [0x01, 0x03, 0x00, 0x00, 0xF1, 0xD8], f"Modbus RTU mismatch: {[hex(x) for x in rx]}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_streaming_burst_spi_and_e0_8deep_fifo(dut):
+    spi = await setup_dut(dut)
+
+    # 1. Verify E0 8-deep TX FIFO vs E1 4-deep TX FIFO and burst 8 UART bytes
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)     # 16 cyc/bit = 3.125 Mbaud
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("uart_tx"), bank=0)
+
+    burst = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + burst[:4])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x01  # E0 still has 4 free slots
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x01, 0xAA, 0xBB, 0xCC, 0xDD])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x02) == 0x00  # E1 full at 4 bytes
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + burst[4:])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x00  # E0 full at 8 bytes
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    got_uart = bytearray()
+    while len(got_uart) < 8:
+        got_uart.extend(await with_timeout(uart_sink.read(), 250, "us"))
+    assert list(got_uart) == burst, f"8-byte UART burst mismatch: {[hex(b) for b in got_uart]}"
+
+    # 2. Verify streaming single-transaction CMD_POP_RX (4 bytes in one CS_N low pulse)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 5, 0)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await load_program(spi, load_verified_rules("spi_master_mode0"), bank=0)
+
+    loop_bytes = [0xC1, 0xC2, 0xC3, 0xC4]
+    loop_on = True
+
+    async def spi_loopback():
+        while loop_on:
+            await ClockCycles(dut.clk, 1)
+            dut.uio_in.value = (int(dut.uo_out.value) >> 2) & 1
+
+    loop_task = cocotb.start_soon(spi_loopback())
+    try:
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + loop_bytes)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+        await ClockCycles(dut.clk, 650)
+    finally:
+        loop_on = False
+        await loop_task
+
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x10
+    got_burst = await pop_rx_burst(spi, 0, 4)
+    assert got_burst == loop_bytes, f"pop_rx_burst mismatch: {[hex(b) for b in got_burst]}"
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00
     assert await read_status(spi, STAT_STICKY_ERR) == 0

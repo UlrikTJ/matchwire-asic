@@ -45,7 +45,9 @@ object GoldenModel {
     var srEqMode: Boolean      = false
     var srEq7Bit: Boolean      = false
     var nrziRxMode: Boolean    = false
+    var phaseKeyMode: Boolean  = false
     var wdogLimit: Int         = 0
+    var txFifoDepthOpt: Option[Int] = None
   }
 
   case class GlobalCfg(
@@ -79,6 +81,7 @@ object GoldenModel {
       (((e.sr >> 1) & 0x7f) == ((e.constCfg >> 1) & 0x7f)) &&
       (e.srEq7Bit || ((e.sr & 1) == (e.constCfg & 1)))
     val keyBit14 = if (e.srEqMode) (if (srEqMatch) 1 else 0) else (if (e.rxFifo.size < cfg.fifoDepth) 1 else 0)
+    val keyBit16 = if (e.phaseKeyMode) (if (e.outC.v) 1 else 0) else sameBit
     (e.state & 0x1f) |
     ((if (in.inA) 1 else 0) << 5) |
     ((if (in.inARise) 1 else 0) << 6) |
@@ -91,7 +94,7 @@ object GoldenModel {
     ((if (e.txFifo.nonEmpty) 1 else 0) << 13) |
     (keyBit14 << 14) |
     (srBit << 15) |
-    (sameBit << 16) |
+    (keyBit16 << 16) |
     ((if (e.aux == 0) 1 else 0) << 17) |
     ((in.evIn & 0x3) << 18)
   }
@@ -281,7 +284,7 @@ object GoldenModel {
 
     // Apply TX/RX FIFO updates matching SyncFifo exact simultaneous push/pop semantics
     val txValid = e.txFifo.nonEmpty
-    val txReady = e.txFifo.size < cfg.fifoDepth
+    val txReady = e.txFifo.size < e.txFifoDepthOpt.getOrElse(cfg.fifoDepth)
     val doTxPop = engPopTx && txValid
     val doTxPush = in.hostTxPush.isDefined && (txReady || doTxPop)
     if (doTxPop) e.txFifo.dequeue()

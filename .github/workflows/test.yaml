@@ -99,8 +99,8 @@ jobs:
         working-directory: chisel
         run: sbt --batch "runMain matchwire.EmitVerilog" "runMain matchwire.EmitBitstreams"
 
-      - name: Run Host Python SDK & bring-up unit tests
-        run: python -m pytest -v host/test_sdk.py
+      - name: Run Host Python SDK & compiler unit tests
+        run: python -m pytest -v host/test_sdk.py host/test_compiler.py
 
       - name: Run cocotb tests (Icarus Verilog)
         run: |

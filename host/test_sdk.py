@@ -42,6 +42,9 @@ def test_pack_rule_matches_scala_dsl():
     kv, km = pack_key(state=3, in_a=1)
     assert kv == 0x23
     assert km == 0x3F
+    kv_m, km_m = pack_key(state=5, state_mask=0x1C, in_a=1)
+    assert kv_m == (4 | 0x20)
+    assert km_m == (0x1C | 0x20)
     raw = pack_rule(kv, km, valid=True, next_state=7, out_a=OutOp.DRIVE_1)
     assert len(raw) == 9
     reconstructed = 0
@@ -108,7 +111,7 @@ def test_host_spi_command_serialization():
         if data[0] == SpiCmd.READ_STATUS and data[1] == StatusIdx.TIMESTAMP_HI:
             return [0, 0, 0x12]
         if data[0] == SpiCmd.POP_RX:
-            return [0, 0, 0x5A]
+            return [0, 0] + [0x5A] * max(1, len(data) - 2)
         return [0] * len(data)
 
     host = MatchWireHost(fake_xfer)
@@ -131,6 +134,10 @@ def test_host_spi_command_serialization():
     assert host.pop_rx(3) == 0x5A
     assert frames[-1] == [SpiCmd.POP_RX, 0x03, 0x00]
 
+    burst_rx = host.pop_rx_burst(2, 4)
+    assert frames[-1] == [SpiCmd.POP_RX, 0x02, 0x01, 0x01, 0x01, 0x00]
+    assert len(burst_rx) == 4
+
 
 def test_ganged_load_program_4x12_bank_mapping():
     committed_indices = []
@@ -150,7 +157,7 @@ def test_ganged_load_program_4x12_bank_mapping():
 
 def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
     rules = i2c_master_bidir_1x48_rules()
-    assert len(rules) == 42
+    assert len(rules) == 33
 
     committed_indices = []
 
@@ -298,7 +305,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "usb_nrzi_stuff_tx": 16,
         "photonic_timestamp": 11,
         "framed_crc16_tx": 19,
-        "i2c_master_bidir_1x48": 42,
+        "i2c_master_bidir_1x48": 33,
         "i2s_stereo_tx": 10,
         "spi_slave_mode0": 7,
         "dmx512_tx": 10,
@@ -471,6 +478,7 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     got = demo_i2c_bidir_read(host, dev_addr_7bit=0x50, reg_addr=0x0A, read_len=2, clock_hz=10_000_000)
     assert got == [0xDE, 0xAD]
     assert [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x03] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x08] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x71] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, 0xA0, 0x0A] in tt.transactions
     assert len(set(tt.upper_history)) == 1 and tt.upper_history[0] == 0xA8

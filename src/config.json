@@ -39,6 +39,7 @@
   "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.5,
   "PL_RESIZER_ALLOW_SETUP_VIOS": false,
   "PL_RESIZER_SETUP_MAX_BUFFER_PCT": 15,
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"],
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
   "RUN_LINTER": 1,

@@ -24,7 +24,7 @@ Practical operational rules, hardware constraints, CI tricks, and hard-won gotch
   ```powershell
   gh run list --limit 5 --json databaseId,workflowName,status,conclusion,headSha,url
   ```
-- **For `gds.yaml` (~2.5–3.5 h total: `gds` ~2.5 h, `precheck` ~1 h, `gl_test` ~7–12 min):** Dispatch with `gh workflow run gds.yaml --ref main`, verify its run ID/URL is `in_progress`, report it to the user, and stop — never block waiting for a full GDS run.
+- **For `gds.yaml` (~2.5–3.5 h total: `gds` ~2.5 h, `precheck` ~1 h, `gl_test` ~7–12 min):** Keep `cancel-in-progress: false` in `.github/workflows/gds.yaml` so a newly dispatched GDS never aborts an active `precheck` or `gds` job. Dispatch with `gh workflow run gds.yaml --ref main`, verify its run ID/URL is queued/`in_progress`, report it to the user, and stop — never block waiting for a full GDS run.
 - **Tag-trigger trap:** `.github/workflows/gds.yaml` triggers automatically on any `push` tag matching `gds-*` or `tapeout-*`. Whenever you push an archival baseline tag (e.g. `tapeout-v1.0-baseline`) for an already-hardened commit, immediately cancel the redundant auto-triggered run (`gh run cancel <id>`).
 - **Batch commits:** Every push runs `test.yaml`, `formal.yaml`, and `docs.yaml`. Batch related fixes together instead of pushing one-line iterations.
 - **CI sync guards (`test.yaml` & `fpga.yaml`):**
@@ -41,7 +41,7 @@ Practical operational rules, hardware constraints, CI tricks, and hard-won gotch
 - **Why TCAM uses flip-flops instead of SRAM:** All 48 ternary `(val, mask, valid, action)` rules (`3,312` bits) must compare in parallel every single 20 ns cycle; open-PDK SRAM macros read 1 word/cycle and burn ~25% tile halo overhead.
 - **Never edit `src/config.json` below `"!!! DO NOT CHANGE ANYTHING BELOW THIS POINT !!!"`** — Tiny Tapeout precheck rejects modifications below that banner.
 - **Setup vs. Hold resizer tension:** Fast corner (`nom_fast_1p32V_m40C`) inserts ~4,500+ `dlygate4sd3_1` hold delay buffers (`~0.6 ns` each) that consume slow-corner (`nom_slow_1p08V_125C`) setup slack. Pre-registering critical control/zero signals (`gAllReg`, `timerZeroReg`, `cntZeroReg`, `auxZeroReg`) is much cleaner than pushing `PL_RESIZER_SETUP_SLACK_MARGIN` too high.
-- **Keep known OpenROAD/Yosys workarounds in `src/config.json`:** `YOSYS_LOG_LEVEL: "WARNING"` (prevents CI stdout buffer stalls), `GPL_CELL_PADDING: 2`, and `GRT_OVERFLOW_ITERS: 100` (prevents `DRT-0218`). Keep `PL_RESIZER_ALLOW_SETUP_VIOS: false` for signoff builds.
+- **Keep known OpenROAD/Yosys workarounds in `src/config.json`:** `YOSYS_LOG_LEVEL: "WARNING"` (prevents CI stdout buffer stalls), `GPL_CELL_PADDING: 2`, `GRT_OVERFLOW_ITERS: 100` (prevents `DRT-0218`), and `"EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"]` (prevents Yosys/ABC from mapping internal high-fanout nets onto an `IOPadOut16mA` cell, which crashes OpenROAD `GlobalPlacement` with `[RSZ-2001] failed bnet construction`). Keep `PL_RESIZER_ALLOW_SETUP_VIOS: false` for signoff builds.
 - **Never gamble without a locked baseline tag:** Keep `tapeout-v1.0-baseline` (`727c21c` / GDS `49346351516`, `50.47 MHz`, `10/10` Precheck, `7/7` GLS) tagged before testing new RTL.
 
 ---

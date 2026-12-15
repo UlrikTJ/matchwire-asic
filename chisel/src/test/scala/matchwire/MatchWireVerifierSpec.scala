@@ -192,4 +192,25 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     )
     rCanRace.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
   }
+
+  behavior of "MatchWireVerifier stateMask wildcard support"
+
+  it should "prove stateMask rules cover multi-state blocks and catch redundant lower rules" in {
+    val cleanRules = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(4), name = "start_a"),
+      Rule(Key(state = Some(4), stateMask = Some(0x1c), inBFall = Some(1)), Act(0), name = "abort_4_to_7"),
+      Rule(Key(state = Some(4), inBFall = Some(0), timerZero = Some(1)), Act(5), name = "s4_to_s5"),
+      Rule(Key(state = Some(5), inBFall = Some(0), timerZero = Some(1)), Act(6), name = "s5_to_s6"),
+      Rule(Key(state = Some(6), inBFall = Some(0), timerZero = Some(1)), Act(7), name = "s6_to_s7"),
+      Rule(Key(state = Some(7), inBFall = Some(0), timerZero = Some(1)), Act(0), name = "s7_to_idle")
+    )
+    val rClean = MatchWireVerifier.verify(cleanRules, VerifyConfig(12))
+    rClean.isStrictClean should be (true)
+    rClean.reachableStates should be (Set(0, 4, 5, 6, 7))
+
+    val shadowed = cleanRules :+ Rule(Key(state = Some(5), inBFall = Some(1)), Act(0), name = "dead_s5_abort")
+    val rShadowed = MatchWireVerifier.verify(shadowed, VerifyConfig(12))
+    rShadowed.isClean should be (false)
+    rShadowed.errors.exists(_.contains("dead_s5_abort")) should be (true)
+  }
 }

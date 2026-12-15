@@ -43,7 +43,7 @@ class CfgAddr:
     OFF_CTRL_EV     = 0x07  # [2:0]=ev_in0, [5:3]=ev_in1, [6]=ts_capture_mode, [7]=msb_first
     OFF_WDOG_LO     = 0x08
     OFF_WDOG_HI     = 0x09
-    OFF_MATCH_MODE  = 0x0A  # [0]=sr_eq_mode, [1]=sr_eq_7bit, [2]=nrzi_rx_mode
+    OFF_MATCH_MODE  = 0x0A  # [0]=sr_eq_mode, [1]=sr_eq_7bit, [2]=nrzi_rx_mode, [3]=phase_key_mode
 
     @staticmethod
     def eng(engine_idx, offset):
@@ -141,6 +141,7 @@ WHOAMI_MAGIC = 0xA5
 
 def pack_key(
     state=None,
+    state_mask=None,
     in_a=None,
     in_a_rise=None,
     in_a_fall=None,
@@ -157,8 +158,20 @@ def pack_key(
     ev_in=None,
 ):
     """Return (key_val, key_mask) matching MatchWireDsl.Key.encode."""
+    key_val = 0
+    key_mask = 0
+    if state is None and state_mask is not None:
+        raise ValueError("state_mask requires state to be set")
+    if state is not None:
+        sm = 0x1F if state_mask is None else state_mask
+        if state & ~0x1F:
+            raise ValueError(f"Field state value {state} out of range for 5 bits")
+        if sm & ~0x1F:
+            raise ValueError(f"Field state_mask value {sm} out of range for 5 bits")
+        key_val |= state & sm
+        key_mask |= sm
+
     fields = (
-        (0, 5, state),
         (5, 1, in_a),
         (6, 1, in_a_rise),
         (7, 1, in_a_fall),
@@ -174,8 +187,6 @@ def pack_key(
         (17, 1, aux_zero),
         (18, 2, ev_in),
     )
-    key_val = 0
-    key_mask = 0
     for shift, width, val in fields:
         if val is not None:
             mask = (1 << width) - 1
@@ -288,21 +299,19 @@ def spi_mode0_rules():
 
 
 def i2c_master_bidir_1x48_rules():
-    """42-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules()."""
+    """33-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules()."""
     IDLE, START_HOLD = 0, 1
     TX_SCL_LO, TX_BIT_LOW, TX_BIT_WAIT_SCL, TX_BIT_HIGH = 2, 3, 4, 5
     TX_ACK_SCL_LO, TX_ACK_LOW, TX_ACK_WAIT_SCL, TX_ACK_HIGH = 6, 7, 8, 9
     RSTART_SCL_LO, RSTART_LOW, RSTART_WAIT_SCL, RSTART_HOLD = 10, 11, 12, 13
-    RADDR_SCL_LO, RADDR_BIT_LOW, RADDR_BIT_WAIT_SCL, RADDR_BIT_HIGH = 14, 15, 16, 17
-    RADDR_ACK_SCL_LO, RADDR_ACK_LOW, RADDR_ACK_WAIT_SCL, RADDR_ACK_HIGH = 18, 19, 20, 21
-    RX_SCL_LO, RX_BIT_LOW, RX_BIT_WAIT_SCL, RX_BIT_HIGH = 22, 23, 24, 25
-    MACK_SCL_LO, MACK_LOW, MACK_HIGH = 26, 27, 28
-    STOP_0, STOP_1, STOP_WAIT_SCL = 29, 30, 31
+    RX_SCL_LO, RX_BIT_LOW, RX_BIT_WAIT_SCL, RX_BIT_HIGH = 14, 15, 16, 17
+    MACK_SCL_LO, MACK_LOW, MACK_HIGH = 18, 19, 20
+    STOP_0, STOP_1, STOP_WAIT_SCL = 21, 22, 23
 
     return [
         # Bank 0 (0..11)
-        pack_rule(*pack_key(state=IDLE, tx_valid=1), next_state=START_HOLD, out_a=OutOp.DRIVE_0, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, aux=AuxOp.LOAD_AUX_CFG),
-        pack_rule(*pack_key(state=IDLE), next_state=IDLE, out_a=OutOp.HI_Z, out_b=OutOp.HI_Z),
+        pack_rule(*pack_key(state=IDLE, tx_valid=1), next_state=START_HOLD, out_a=OutOp.DRIVE_0, out_b=OutOp.HI_Z, out_c=OutCOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, aux=AuxOp.LOAD_AUX_CFG),
+        pack_rule(*pack_key(state=IDLE), next_state=IDLE, out_a=OutOp.HI_Z, out_b=OutOp.HI_Z, out_c=OutCOp.DRIVE_0),
         pack_rule(*pack_key(state=START_HOLD, timer_zero=1), next_state=TX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=TX_SCL_LO, timer_zero=1), next_state=TX_BIT_LOW, out_a=OutOp.DRIVE_SR_BIT, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=TX_BIT_LOW, timer_zero=1), next_state=TX_BIT_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
@@ -312,40 +321,30 @@ def i2c_master_bidir_1x48_rules():
         pack_rule(*pack_key(state=TX_ACK_SCL_LO, timer_zero=1), next_state=TX_ACK_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=TX_ACK_LOW, timer_zero=1), next_state=TX_ACK_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=TX_ACK_WAIT_SCL, timer_zero=1, in_b=1), next_state=TX_ACK_HIGH, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, tx_valid=1), next_state=TX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX),
+        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=0, tx_valid=1), next_state=TX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX),
         # Bank 1 (12..23)
-        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, tx_valid=0, aux_zero=0), next_state=RSTART_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, tx_valid=0, aux_zero=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=0, tx_valid=0, aux_zero=0), next_state=RSTART_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=0, tx_valid=0, aux_zero=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
+        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=1), next_state=RX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG),
         pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, ev_out=EvOutOp.FIRE_HOST_IRQ),
         pack_rule(*pack_key(state=RSTART_SCL_LO, timer_zero=1), next_state=RSTART_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RSTART_LOW, timer_zero=1), next_state=RSTART_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
-        pack_rule(*pack_key(state=RSTART_WAIT_SCL, timer_zero=1, in_b=1), next_state=RSTART_HOLD, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_CONST, aux=AuxOp.DEC),
-        pack_rule(*pack_key(state=RSTART_HOLD, timer_zero=1), next_state=RADDR_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RADDR_SCL_LO, timer_zero=1), next_state=RADDR_BIT_LOW, out_a=OutOp.DRIVE_SR_BIT, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RADDR_BIT_LOW, timer_zero=1), next_state=RADDR_BIT_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
-        pack_rule(*pack_key(state=RADDR_BIT_WAIT_SCL, timer_zero=1, in_b=1), next_state=RADDR_BIT_HIGH, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RADDR_BIT_HIGH, timer_zero=1, cnt_zero=0), next_state=RADDR_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
-        pack_rule(*pack_key(state=RADDR_BIT_HIGH, timer_zero=1, cnt_zero=1), next_state=RADDR_ACK_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
-        # Bank 2 (24..35)
-        pack_rule(*pack_key(state=RADDR_ACK_SCL_LO, timer_zero=1), next_state=RADDR_ACK_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RADDR_ACK_LOW, timer_zero=1), next_state=RADDR_ACK_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
-        pack_rule(*pack_key(state=RADDR_ACK_WAIT_SCL, timer_zero=1, in_b=1), next_state=RADDR_ACK_HIGH, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RADDR_ACK_HIGH, timer_zero=1, in_a=0), next_state=RX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG),
-        pack_rule(*pack_key(state=RADDR_ACK_HIGH, timer_zero=1, in_a=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, ev_out=EvOutOp.FIRE_HOST_IRQ),
+        pack_rule(*pack_key(state=RSTART_WAIT_SCL, timer_zero=1, in_b=1), next_state=RSTART_HOLD, out_a=OutOp.DRIVE_0, out_c=OutCOp.DRIVE_1, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_CONST, aux=AuxOp.DEC),
+        pack_rule(*pack_key(state=RSTART_HOLD, timer_zero=1), next_state=TX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RX_SCL_LO, timer_zero=1), next_state=RX_BIT_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RX_BIT_LOW, timer_zero=1), next_state=RX_BIT_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=RX_BIT_WAIT_SCL, timer_zero=1, in_b=1), next_state=RX_BIT_HIGH, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=0), next_state=RX_BIT_LOW, out_a=OutOp.HI_Z, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
+        # Bank 2 (24..32)
         pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=1), next_state=MACK_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.SHIFT, fifo=FifoOp.PUSH_RX),
         pack_rule(*pack_key(state=MACK_SCL_LO, timer_zero=1, aux_zero=0), next_state=MACK_LOW, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=MACK_SCL_LO, timer_zero=1, aux_zero=1), next_state=MACK_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
-        # Bank 3 (36..41)
         pack_rule(*pack_key(state=MACK_LOW, timer_zero=1), next_state=MACK_HIGH, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=MACK_HIGH, timer_zero=1, aux_zero=0), next_state=RX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, aux=AuxOp.DEC),
         pack_rule(*pack_key(state=MACK_HIGH, timer_zero=1, aux_zero=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=STOP_0, timer_zero=1), next_state=STOP_1, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=STOP_1, timer_zero=1), next_state=STOP_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
-        pack_rule(*pack_key(state=STOP_WAIT_SCL, timer_zero=1, in_b=1), next_state=IDLE, out_a=OutOp.HI_Z, out_b=OutOp.HI_Z),
+        pack_rule(*pack_key(state=STOP_WAIT_SCL, timer_zero=1, in_b=1), next_state=IDLE, out_a=OutOp.HI_Z, out_b=OutOp.HI_Z, out_c=OutCOp.DRIVE_0),
     ]
 
 
@@ -405,7 +404,8 @@ class MatchWireHost:
             slot = i % rules_per_bank
             self.commit_rule(((target_bank & 0x3) << 4) | slot, r)
         blank = pack_rule(valid=False, next_state=0)
-        num_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+        raw_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
+        num_banks = 4 if raw_banks == 3 else raw_banks
         for i in range(len(rules), num_banks * rules_per_bank):
             target_bank = (bank & 0x3) + (i // rules_per_bank)
             slot = i % rules_per_bank
@@ -458,12 +458,15 @@ class MatchWireHost:
         ]
         self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_T0_LO), *payload)
 
-    def set_match_mode(self, engine_idx, sr_eq_mode=False, sr_eq_7bit=False, nrzi_rx_mode=False):
-        """Configure per-engine OFF_MATCH_MODE ([0]=sr_eq, [1]=7bit_addr, [2]=nrzi_rx)."""
+    def set_match_mode(
+        self, engine_idx, sr_eq_mode=False, sr_eq_7bit=False, nrzi_rx_mode=False, phase_key_mode=False
+    ):
+        """Configure per-engine OFF_MATCH_MODE ([0]=sr_eq, [1]=7bit_addr, [2]=nrzi_rx, [3]=phase_key)."""
         val = (
             (1 if sr_eq_mode else 0)
             | ((1 if sr_eq_7bit else 0) << 1)
             | ((1 if nrzi_rx_mode else 0) << 2)
+            | ((1 if phase_key_mode else 0) << 3)
         )
         self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_MATCH_MODE), val)
 
@@ -508,3 +511,12 @@ class MatchWireHost:
 
     def pop_rx(self, engine_idx):
         return self._xfer([SpiCmd.POP_RX, engine_idx & 0x03, 0x00])[-1]
+
+    def pop_rx_burst(self, engine_idx, count):
+        """Pop `count` bytes in one streaming SPI POP_RX transaction (cs_n held low)."""
+        if count <= 0:
+            return []
+        if count == 1:
+            return [self.pop_rx(engine_idx)]
+        cmd = [SpiCmd.POP_RX, engine_idx & 0x03] + [0x01] * (count - 1) + [0x00]
+        return self._xfer(cmd)[2:]

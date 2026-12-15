@@ -113,6 +113,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.srEqMode.poke(false.B)
       dut.io.srEq7Bit.poke(false.B)
       dut.io.nrziRxMode.poke(false.B)
+      dut.io.phaseKeyMode.poke(false.B)
 
       // Reset CRC to 0xFFFF
       dut.io.hit.poke(true.B)
@@ -150,6 +151,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.io.srEqMode.poke(false.B)
       dut.io.srEq7Bit.poke(false.B)
       dut.io.nrziRxMode.poke(false.B)
+      dut.io.phaseKeyMode.poke(false.B)
 
       def runReflectedCheck(poly: Int, initOnes: Boolean, xorOut: Boolean, crc32: Boolean, bytesToPop: Int): Seq[Int] = {
         dut.io.crcPoly.poke(poly.U)
@@ -233,6 +235,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val srEqMode      = Input(Bool())
         val srEq7Bit      = Input(Bool())
         val nrziRxMode    = Input(Bool())
+        val phaseKeyMode  = Input(Bool())
         val timestamp     = Input(UInt(16.W))
         val crcPoly       = Input(UInt(16.W))
         val crcInitOnes   = Input(Bool())
@@ -256,7 +259,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       })
 
       val bank = Module(new TcamBank(12))
-      val eng  = Module(new EngineDatapath(4, hasCrc32 = true))
+      val eng  = Module(new EngineDatapath(4, hasCrc32 = true, txFifoDepthOpt = Some(8)))
 
       bank.io.liveKey := eng.io.liveKey
       bank.io.locked  := io.runEn
@@ -284,6 +287,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       eng.io.srEqMode      := io.srEqMode
       eng.io.srEq7Bit      := io.srEq7Bit
       eng.io.nrziRxMode    := io.nrziRxMode
+      eng.io.phaseKeyMode  := io.phaseKeyMode
       eng.io.timestamp     := io.timestamp
       eng.io.crcPoly       := io.crcPoly
       eng.io.crcInitOnes   := io.crcInitOnes
@@ -315,6 +319,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val rulesArr = Array.fill(12)((0, 0, false, 0))
       val gs = new GoldenModel.EngineState
       gs.hasCrc32 = true
+      gs.txFifoDepthOpt = Some(8)
       var gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = 0x1021, crcInitOnes = true, crcXorout = true)
       var simTimestamp = 0x00fa
 
@@ -337,11 +342,13 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val eqMode     = rng.nextBoolean()
         val eq7Bit     = rng.nextBoolean()
         val nrziRx     = rng.nextBoolean()
+        val phaseKey   = rng.nextBoolean()
         gs.tsCaptureMode = tsMode
         gs.msbFirst      = msb
         gs.srEqMode      = eqMode
         gs.srEq7Bit      = eq7Bit
         gs.nrziRxMode    = nrziRx
+        gs.phaseKeyMode  = phaseKey
         gs.wdogLimit     = wdog
         gCfg = GoldenModel.GlobalCfg(fifoDepth = 4, crcPoly = poly, crcInitOnes = initOnes, crcXorout = xorOut, crcReflect = reflect, crc32Mode = crc32)
         dut.io.tsCaptureMode.poke(tsMode.B)
@@ -349,6 +356,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.srEqMode.poke(eqMode.B)
         dut.io.srEq7Bit.poke(eq7Bit.B)
         dut.io.nrziRxMode.poke(nrziRx.B)
+        dut.io.phaseKeyMode.poke(phaseKey.B)
         dut.io.crcPoly.poke(poly.U)
         dut.io.crcInitOnes.poke(initOnes.B)
         dut.io.crcXorout.poke(xorOut.B)
@@ -426,7 +434,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         dut.io.ev0Out.expect(gs.ev0Out.B)
         dut.io.ev1Out.expect(gs.ev1Out.B)
         dut.io.irqOut.expect(gs.irqOut.B)
-        dut.io.txReady.expect((gs.txFifo.size < 4).B)
+        dut.io.txReady.expect((gs.txFifo.size < 8).B)
         dut.io.rxValid.expect(gs.rxFifo.nonEmpty.B)
         dut.io.fifoErr.expect(gs.fifoErr.B)
         dut.io.wdogFault.expect(gs.wdogFault.B)
@@ -476,6 +484,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val srEqMode      = Input(Bool())
         val srEq7Bit      = Input(Bool())
         val nrziRxMode    = Input(Bool())
+        val phaseKeyMode  = Input(Bool())
         val timestamp     = Input(UInt(16.W))
         val inA           = Input(Vec(4, Bool()))
         val hostTxPush    = Input(UInt(4.W))
@@ -492,7 +501,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       })
 
       val banks   = Seq.fill(4)(Module(new TcamBank(12)))
-      val engines = Seq.tabulate(4)(e => Module(new EngineDatapath(4, hasCrc32 = (e == 0))))
+      val engines = Seq.tabulate(4)(e => Module(new EngineDatapath(4, hasCrc32 = (e == 0), txFifoDepthOpt = if (e == 0) Some(8) else None)))
       val evBus   = RegInit(VecInit(Seq.fill(8)(false.B)))
 
       val (bankLocked, engHit, engAction) = BankGanging.connect(
@@ -533,6 +542,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
         eng.io.srEqMode      := io.srEqMode
         eng.io.srEq7Bit      := io.srEq7Bit
         eng.io.nrziRxMode    := io.nrziRxMode
+        eng.io.phaseKeyMode  := io.phaseKeyMode
         eng.io.timestamp     := io.timestamp
         eng.io.crcPoly       := 0x1021.U
         eng.io.crcInitOnes   := false.B
@@ -568,6 +578,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val evBus  = Array.fill(8)(false)
       val gCfg   = GoldenModel.GlobalCfg(fifoDepth = 4)
       states(0).hasCrc32 = true
+      states(0).txFifoDepthOpt = Some(8)
       states.foreach { e => e.t0 = 2; e.t1 = 1; e.nCfg = 7; e.auxCfg = 3; e.constCfg = 0x5a }
       var simTs = 0x00f8
 
@@ -626,16 +637,19 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
           val eqMode   = rng.nextBoolean()
           val eq7Bit   = rng.nextBoolean()
           val nrziRx   = rng.nextBoolean()
+          val phaseKey = rng.nextBoolean()
           states.foreach { e =>
             e.tsCaptureMode = tsMode
             e.srEqMode      = eqMode
             e.srEq7Bit      = eq7Bit
             e.nrziRxMode    = nrziRx
+            e.phaseKeyMode  = phaseKey
           }
           dut.io.tsCaptureMode.poke(tsMode.B)
           dut.io.srEqMode.poke(eqMode.B)
           dut.io.srEq7Bit.poke(eq7Bit.B)
           dut.io.nrziRxMode.poke(nrziRx.B)
+          dut.io.phaseKeyMode.poke(phaseKey.B)
           dut.io.merge01.poke(m01.B); dut.io.merge23.poke(m23.B); dut.io.mergeAll.poke(mAll.B)
 
           // Load 48 sparse wildcard rules across all 4 banks
@@ -693,7 +707,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
           dut.io.wrEn.poke(false.B)
         }
 
-        val expTxReady = (0 until 4).foldLeft(0)((m, e) => m | (if (states(e).txFifo.size < 4) (1 << e) else 0))
+        val expTxReady = (0 until 4).foldLeft(0)((m, e) => m | (if (states(e).txFifo.size < states(e).txFifoDepthOpt.getOrElse(4)) (1 << e) else 0))
         val expRxValid = (0 until 4).foldLeft(0)((m, e) => m | (if (states(e).rxFifo.nonEmpty) (1 << e) else 0))
         val expFifoErr = (0 until 4).foldLeft(0)((m, e) => m | (if (states(e).fifoErr) (1 << e) else 0))
         dut.io.txReady.expect(expTxReady.U)

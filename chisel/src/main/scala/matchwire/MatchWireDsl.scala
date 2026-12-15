@@ -8,6 +8,7 @@ object MatchWireDsl {
 
   case class Key(
     state:     Option[Int] = None,
+    stateMask: Option[Int] = None,
     inA:       Option[Int] = None,
     inARise:   Option[Int] = None,
     inAFall:   Option[Int] = None,
@@ -34,7 +35,14 @@ object MatchWireDsl {
         m |= mask << shift
       }
 
-      putField(0, 5, state)
+      require(state.isDefined || stateMask.isEmpty, "stateMask requires state to be set")
+      state.foreach { s =>
+        val sm = stateMask.getOrElse(0x1f)
+        require((s & ~0x1f) == 0, s"Value $s out of range for 5-bit state")
+        require((sm & ~0x1f) == 0, s"Mask $sm out of range for 5-bit stateMask")
+        v |= (s & sm)
+        m |= sm
+      }
       putField(5, 1, inA)
       putField(6, 1, inARise)
       putField(7, 1, inAFall)

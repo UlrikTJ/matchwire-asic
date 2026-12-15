@@ -8,9 +8,10 @@ class PinDrive extends Bundle {
   val oe = Bool()
 }
 
-class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false) extends Module {
+class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false, val txFifoDepthOpt: Option[Int] = None) extends Module {
   import MatchWireSpec._
 
+  private val txDepth  = txFifoDepthOpt.getOrElse(fifoDepth)
   private val crcWidth = if (hasCrc32) 32 else 16
 
   val io = IO(new Bundle {
@@ -54,6 +55,7 @@ class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false) exte
     val srEqMode      = Input(Bool())
     val srEq7Bit      = Input(Bool())
     val nrziRxMode    = Input(Bool())
+    val phaseKeyMode  = Input(Bool())
     val timestamp     = Input(UInt(16.W))
 
     // Host FIFO & status interface
@@ -92,7 +94,7 @@ class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false) exte
   val wdogFaultReg = RegInit(false.B)
   val tsHiLatch    = RegInit(0.U(8.W))
 
-  val txFifo = Module(new SyncFifo(8, fifoDepth))
+  val txFifo = Module(new SyncFifo(8, txDepth))
   val rxFifo = Module(new SyncFifo(8, fifoDepth))
 
   txFifo.io.push        := io.hostTxPush
@@ -119,11 +121,12 @@ class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false) exte
   val srOutBitReg = Mux(io.msbFirst, sr(7), sr(0))
   val srEqMatch   = (sr(7, 1) === io.constCfg(7, 1)) && (io.srEq7Bit || (sr(0) === io.constCfg(0)))
   val keyBit14    = Mux(io.srEqMode, srEqMatch, rxFifo.io.ready)
+  val keyBit16    = Mux(io.phaseKeyMode, outCValReg, io.inA === lastSampledBit)
 
   io.liveKey := Cat(
     io.evIn,
     auxZeroReg,
-    io.inA === lastSampledBit,
+    keyBit16,
     srOutBitReg,
     keyBit14,
     txFifo.io.valid,

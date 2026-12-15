@@ -50,6 +50,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val srEqMode      = RegInit(VecInit(Seq.fill(n)(false.B)))
   val srEq7Bit      = RegInit(VecInit(Seq.fill(n)(false.B)))
   val nrziRxMode    = RegInit(VecInit(Seq.fill(n)(false.B)))
+  val phaseKeyMode  = RegInit(VecInit(Seq.fill(n)(false.B)))
   val wdogLimit     = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
 
   val writeLockedErr = RegInit(false.B)
@@ -63,7 +64,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val spi      = Module(new HostSpiSlave)
   val crossbar = Module(new PinCrossbarSafety(n))
   val banks    = Seq.fill(n)(Module(new TcamBank(p.rulesPerBank)))
-  val engines  = Seq.tabulate(n)(e => Module(new EngineDatapath(p.fifoDepth, hasCrc32 = (e == 0))))
+  val engines  = Seq.tabulate(n)(e => Module(new EngineDatapath(p.fifoDepth, hasCrc32 = (e == 0), txFifoDepthOpt = if (e == 0) Some(p.fifoDepth * 2) else None)))
 
   // Registered 8-bit cross-engine event bus (2 bits per engine)
   val evBus = RegInit(VecInit(Seq.fill(8)(false.B)))
@@ -124,9 +125,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
       when(a === (base + CfgAddr.OffWdogLo).U)    { wdogLimit(e) := Cat(wdogLimit(e)(15, 8), d) }
       when(a === (base + CfgAddr.OffWdogHi).U)    { wdogLimit(e) := Cat(d, wdogLimit(e)(7, 0)) }
       when(a === (base + CfgAddr.OffMatchMode).U) {
-        srEqMode(e)   := d(0)
-        srEq7Bit(e)   := d(1)
-        nrziRxMode(e) := d(2)
+        srEqMode(e)     := d(0)
+        srEq7Bit(e)     := d(1)
+        nrziRxMode(e)   := d(2)
+        phaseKeyMode(e) := d(3)
       }
     }
   }
@@ -225,6 +227,7 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     eng.io.srEqMode      := srEqMode(e)
     eng.io.srEq7Bit      := srEq7Bit(e)
     eng.io.nrziRxMode    := nrziRxMode(e)
+    eng.io.phaseKeyMode  := phaseKeyMode(e)
     eng.io.timestamp     := timestamp
 
     eng.io.hostTxPush  := spi.io.txPushEn && (spi.io.txPushEng === e.U)
@@ -308,7 +311,7 @@ object EmitVerilog extends App {
  * Formal-only EngineDatapath wrapper exposing internal zero-flag and watchdog registers
  * without modifying EngineDatapath or MatchWireTop silicon RTL.
  */
-class EngineDatapathProbe(fifoDepth: Int = 4) extends EngineDatapath(fifoDepth, hasCrc32 = true) {
+class EngineDatapathProbe(fifoDepth: Int = 4) extends EngineDatapath(fifoDepth, hasCrc32 = true, txFifoDepthOpt = Some(fifoDepth * 2)) {
   val dbg = IO(new Bundle {
     val timer        = Output(UInt(16.W))
     val bitcnt       = Output(UInt(4.W))

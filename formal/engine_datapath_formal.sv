@@ -30,6 +30,7 @@ module engine_datapath_formal (
     input wire        io_srEqMode,
     input wire        io_srEq7Bit,
     input wire        io_nrziRxMode,
+    input wire        io_phaseKeyMode,
     input wire [15:0] io_timestamp,
     input wire        io_hostTxPush,
     input wire [7:0]  io_hostTxData,
@@ -94,6 +95,7 @@ module engine_datapath_formal (
       .io_srEqMode     (io_srEqMode),
       .io_srEq7Bit     (io_srEq7Bit),
       .io_nrziRxMode   (io_nrziRxMode),
+      .io_phaseKeyMode (io_phaseKeyMode),
       .io_timestamp    (io_timestamp),
       .io_hostTxPush   (io_hostTxPush),
       .io_hostTxData   (io_hostTxData),
@@ -137,6 +139,9 @@ module engine_datapath_formal (
         assert (io_liveKey[14] == ((dbg_sr[7:1] == io_constCfg[7:1]) &&
                                    (io_srEq7Bit || (dbg_sr[0] == io_constCfg[0]))));
       end
+      if (io_phaseKeyMode) begin
+        assert (io_liveKey[16] == io_outC_v);
+      end
     end
   end
 
@@ -164,6 +169,7 @@ module engine_datapath_formal (
            ($past(dbg_aux) == 4'hF) && (dbg_aux == 4'h0) && dbg_auxZeroReg);
     cover (f_past_valid && !reset && io_srEqMode && io_srEq7Bit &&
            (dbg_sr[0] != io_constCfg[0]) && io_liveKey[14]);
+    cover (f_past_valid && !reset && io_phaseKeyMode && io_liveKey[16]);
     cover (f_past_valid && !reset && io_wdogFault && io_irqOut && (io_stateOut == 5'd0));
   end
 `endif

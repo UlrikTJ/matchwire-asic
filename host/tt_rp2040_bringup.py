@@ -173,7 +173,7 @@ def demo_i2c_bidir_read(
     bundle=None,
     max_polls=5000,
 ):
-    """Load 42-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
+    """Load 33-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
     host.set_run_merge(run_mask=0)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "i2c_master_bidir_1x48")
@@ -195,6 +195,7 @@ def demo_i2c_bidir_read(
         in_b_sel=1,  # uio_in[1]
         msb_first=True,
     )
+    host.set_match_mode(0, phase_key_mode=True)
     host.set_run_merge(run_mask=0x01, merge_01=True, merge_23=True, merge_all=True)  # 0x71 -> 1x48
     host.push_tx(0, [(dev_addr_7bit & 0x7F) << 1, reg_addr & 0xFF])
 

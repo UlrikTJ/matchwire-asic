@@ -119,8 +119,8 @@ To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416
 | `0x02` | `COMMIT_RULE` | `[rule_idx[5:0]]` | 1-hot writes staging register into rule `rule_idx` (`bank = rule_idx[5:4]`), gated by `!bank_locked[bank]` |
 | `0x03` | `WRITE_CFG` | `[addr, data_bytes...]` | Writes global (`run_en`, `merge_*`, `od_mask`, pin muxes, `crc_poly[15:0]`, `CrcCtrl` `0x04`: `[0]=crc_init_ones`, `[1]=crc_xorout`, `[2]=crc_reflect`, `[3]=crc_32_mode`) or per-engine (`T0`, `T1`, `N_cfg`, `AUX_cfg`, `CONST_cfg`, `msb_first`, `ev_in_sel`, `wdog_limit`, `OffMatchMode`) registers |
 | `0x04` | `READ_STATUS` | `[status_addr] → byte` | Reads `RunWdog` (`0x00`), `FifoFlags` (`0x01`), `StickyErr` (`0x02`), `Eng0..3State` (`0x03`, `0x05..0x07`), `WhoAmI` (`0x04`=`0xA5`), `TimestampLo/Hi` (`0x08/0x09`, atomic latch) |
-| `0x05` | `PUSH_TX` | `[engine_id[1:0]], byte` | Pushes 1 byte into `E[engine_id]` TX FIFO |
-| `0x06` | `POP_RX` | `[engine_id[1:0]] → byte` | Pops 1 byte from `E[engine_id]` RX FIFO onto `host_miso` |
+| `0x05` | `PUSH_TX` | `[engine_id[1:0]], bytes...` | Streaming burst push into `E[engine_id]` TX FIFO (`8` deep on `E0`, `4` deep on `E1..E3`) |
+| `0x06` | `POP_RX` | `[engine_id[1:0], cont...] → bytes` | Pops 1st byte on byte 1; streaming mode pops on subsequent bytes while `mosi[0]==1` (`cs_n` low) |
 
 ### Per-Engine Register Offsets (`EngBase = 0x40 + e * 0x10`, Auto-Incrementing)
 | Offset | Name | Fields |
@@ -132,7 +132,7 @@ To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416
 | `0x06` | `OffInMux` | `[3:0]=inA_sel`, `[7:4]=inB_sel` |
 | `0x07` | `OffCtrlEv` | `[2:0]=ev_in0_sel`, `[5:3]=ev_in1_sel`, `[6]=ts_capture_mode`, `[7]=msb_first` |
 | `0x08..0x09` | `OffWdogLo/Hi` | 16-bit watchdog timeout `wdog_limit` |
-| `0x0a` | `OffMatchMode` | `[0]=sr_eq_mode` (Key[14]=`sr_eq_match`), `[1]=sr_eq_7bit` (mask bit 0), `[2]=nrzi_rx_mode` |
+| `0x0a` | `OffMatchMode` | `[0]=sr_eq_mode` (Key[14]=`sr==constCfg`), `[1]=sr_eq_7bit`, `[2]=nrzi_rx_mode`, `[3]=phase_key_mode` (Key[16]=`outC`) |
 
 ---
 
@@ -149,12 +149,13 @@ Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
   * 8-bit shift register (configurable `msb_first`) and 1-bit `same_bit = (inA == last_sampled_bit)` comparator.
   * **`sr_eq_mode` (`OffMatchMode[0]`) + `sr_eq_7bit` (`OffMatchMode[1]`):** Re-purposes Match Key bit `14` (without adding any TCAM flip-flops) to equal `sr_eq_match = (sr[7:1] == CONST_cfg[7:1]) && (sr_eq_7bit || (sr[0] == CONST_cfg[0]))`, enabling 1-cycle hardware I²C 7-bit address matching (`sr_eq_7bit = 1`) and SPI/packet opcode snooping (`sr_eq_7bit = 0`).
   * **`nrzi_rx_mode` (`OffMatchMode[2]`):** Shifts `(inA == last_sampled_bit)` directly into `sr` during `SrOp.Shift` (1-cycle hardware USB-LS NRZI differential decoding) and captures `inA` into `last_sampled_bit` on both `SrOp.Shift` and `AuxOp.LoadAuxCfg`.
+  * **`phase_key_mode` (`OffMatchMode[3]`, `v1.3`):** Muxes `outCValReg` onto Key bit 16 (replacing `same_bit`), turning dedicated output bit `outC` into a 1-bit readable subroutine/phase flag with zero added TCAM flip-flops (compacting `i2c_master_bidir_1x48` from 42/32 to 33/24 rules/states).
 * **Programmable Hardware CRC (`crc` + `CrcCtrl` `0x04`):** `16`-bit programmable LFSR on `E1..E3` and **`32`-bit dual-mode (`16/32`) LFSR on `E0` only** (`hasCrc32 = true`, saving area/routing on `E1..E3`):
   * **`CrcCtrl[0]` (`crc_init_ones`):** Seeds `0xFFFFFFFF` (`crc_32_mode && E0`) or `0xFFFF` on `CrcOp.Reset` (`0` otherwise).
   * **`CrcCtrl[1]` (`crc_xorout`):** Bitwise inverts CRC output bytes on `SrOp.LoadCrcLo` / `LoadCrcHi`.
   * **`CrcCtrl[2]` (`crc_reflect`, `v1.3`):** Switches from MSB-first left-shift LFSR to **LSB-first right-shift** (`crc >> 1 ^ (lsb ^ bitIn ? poly : 0)`), enabling native reflected CRC-8/15/16/32 (Modbus `0xA001`, USB `0xA001`/`0x14`, 1-Wire `0x8C`, Ethernet `0xEDB88320`).
   * **`CrcCtrl[3]` (`crc_32_mode`, `E0` only, `v1.3`):** Runs IEEE 802.3 Ethernet CRC-32 (`0xEDB88320` LSB-first); combined with `SrOp.LoadCrcLo` (`CrcOp.Hold`), `E0` auto-shifts `crc := crc >> 8` so successive `LoadCrcLo` actions stream all 4 FCS bytes cleanly (`crc[7:0]`, `[15:8]`, `[23:16]`, `[31:24]`).
-* **4-deep TX FIFO & 4-deep RX FIFO:** 8-bit byte FIFOs per engine with sticky overflow/underflow status flags.
+* **TX / RX FIFOs (`8`-deep `E0` TX FIFO / `4`-deep elsewhere):** `8`-byte `E0` TX buffer for longer wire bursts (`10BASE-T`/`CAN`/`SPI`/`I²C`) + `4`-byte FIFOs elsewhere with sticky overflow/underflow status flags.
 * **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable atomically over Host SPI via `spiTsHiLatch` (`0x08` snapshots `timestamp[15:8]` for `0x09`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` in `tsHiLatch` for tear-free `LOAD_TIMER_HI`).
 * **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
 
@@ -180,7 +181,7 @@ A rule matches iff `valid && (((live_key ^ key_val) & key_mask) == 0)`.
 | `13` | `tx_valid` | 1 | TX FIFO not empty |
 | `14` | `rx_ready / sr_eq` | 1 | `rx_ready` (`sr_eq_mode=0`) or `(sr[7:1]==CONST_cfg[7:1]) && (sr_eq_7bit \|\| sr[0]==CONST_cfg[0])` (`sr_eq_mode=1`) |
 | `15` | `sr_bit` | 1 | Outgoing bit of registered `sr` (`msb_first ? sr[7] : sr[0]`) |
-| `16` | `same_bit` | 1 | `inA == last_sampled_bit` |
+| `16` | `same_bit / phase` | 1 | `inA == last_sampled_bit` (`phase_key_mode=0`) or `outCValReg` (`phase_key_mode=1`) |
 | `17` | `aux_zero` | 1 | Pre-registered `auxZeroReg` (`aux == 0`) |
 | `19:18` | `ev_in` | 2 | Registered 1-cycle triggers selected from `ev_bus[7:0]` |
 
@@ -239,7 +240,7 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 | `spi_master_mode0` / `mode3` | `1×12` | 6/12 | 4 | Single `SHIFT` handles full-duplex TX/RX |
 | `spi_slave_mode0` | `1×12` | 7/12 | 4 | External `SCLK` (`inB`) / `CS_N` slave emulation |
 | `i2c_master_tx` | `2×24` | 14/24 | 12 | Open-drain `od_mask`, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | `1×48` | 42/48 | 32 | Multi-byte Write + Repeated START + Read (`cocotbext-i2c` `I2cMemory`) |
+| `i2c_master_bidir_1x48` | `1×48` | 33/48 | 24 | Uses **`phase_key_mode`** (`OffMatchMode[3]`) to merge TX & RADDR subroutines (down from `42/32`), `cocotbext-i2c` `I2cMemory` |
 | `i2c_target_slave` | `2×24` | 24/24 | 13 | Uses `sr_eq_mode` + `sr_eq_7bit` hardware 7-bit address filter (`cocotbext-i2c` `I2cMaster`) |
 | `spi_snoop_trigger` + `fault_injector` | `2× 1×12` | 10+4 | 5+3 | Passive `sr_eq_mode` byte match → `ev_bus` → 60 ns deterministic bus glitch/trigger |
 | `ws2812b_tx` | `1×12` | 12/12 | 5 | Asymmetric `T0`/`T1` duty-cycle PWM |
@@ -260,12 +261,12 @@ Before emitting a rule bitstream, the Scala compiler/verifier checks:
 ### Silicon Area & Signoff Record (`ihp-sg13cmos5l`, `8×4` Tiles = `1.225 mm²` Die / `1.208 mm²` Core)
 * **Locked Baseline (`tapeout-v1.0-baseline` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516)):** `40,351` active stdcells (`4,622` FFs, `51.04%` core utilization), **`50.4671 MHz`** worst slow corner (`+0.1851 ns` setup WS, `+0.4933 ns` hold WS), `80.7389 MHz` nom, `122.4203 MHz` fast (`+0.0594 ns` hold WS), `Metal2 49.55%` / **`Metal3 55.64%`** / `Metal4 1.84%` (`0` overflow), `1,865,533 µm` routed wirelength, `19.09 mW` nominal power, `0` DRC/LVS/Antenna/Slew/Cap/Hold errors, **`10/10` Precheck**, **`7/7` `gl_test` (`400.3 s`)**.
 * **Frozen MatchWire v1.2 (`tapeout-v1.2-frozen` / GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513)):** `42,143` stdcells (`4,654` FFs, `51.83%` core utilization), **`51.0406 MHz`** worst slow corner (`+0.4077 ns` setup WS, `+0.5001 ns` hold WS), `81.4885 MHz` nom, `124.6751 MHz` fast (`+0.0264 ns` hold WS), `Metal2 55.18%` / **`Metal3 62.55%`** / `Metal4 3.92%` (`0` overflow), `2,116,462 µm` routed wirelength, `19.22 mW` nominal power, `0` DRC/Magic DRC/LVS/Antenna errors, **`10/10` `gl_test`**, `viewer` pass, strict `"PL_RESIZER_ALLOW_SETUP_VIOS": false` + zero-flag pre-registration.
-* **MatchWire v1.3 (Track B on `main`):** Adds `crc_reflect` (`CrcCtrl[2]`), `E0`-only `crc_32_mode` (`CrcCtrl[3]`), `eth_10baset_fcs32_tx`, and `modbus_crc16_tx`.
+* **MatchWire v1.3 (Track B on `main`):** Adds `crc_reflect` (`CrcCtrl[2]`), `E0`-only `crc_32_mode` (`CrcCtrl[3]`), **`E0` 8-deep TX FIFO**, **streaming `POP_RX`**, **`phase_key_mode` (`OffMatchMode[3]`)**, **`stateMask` DSL**, **`host/matchwire_compiler.py`**, `eth_10baset_fcs32_tx`, `modbus_crc16_tx`, `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]`, and `cancel-in-progress: false` in `gds.yaml`.
 
 ### Layered Verification Suite (MatchWire v1.3)
-1. **Static Rule Verifier (`MatchWireVerifier` + Mutation Suite):** Exact 20-bit ternary cube solver (**`33/33`** `[PASS (STRICT)]`) plus automated negative mutation tests (`MatchWireVerifierSpec`) planting dead rules, missing 2-FF waits, open-drain hazards, deadlock sinks, and watchdog traps.
-2. **Differential Fuzzing (`ChiselSim` + Verilator, `47` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`, including randomized `crcReflect`/`crc32Mode`) plus `verilator --lint-only -Wall` and end-to-end USB-LS DPLL, 10BASE-T + FCS-32, Modbus CRC-16, CAN 2.0A, and JTAG specs.
-3. **Dual-Simulator Protocol Suites (`13` `cocotb` suites on Verilator & Icarus Verilog + `9/9` `pytest` SDK):** `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (`I2cMemory` EEPROM + `I2cMaster` driving `i2c_target_slave`), SPI bus snooper + 60 ns fault injector, live Bank 2 hot-swapping, 10BASE-T + FCS-32, Modbus CRC-16, JTAG, and USB-LS DPLL/CAN 2.0A suites.
+1. **Static Rule Verifier (`MatchWireVerifier` + Compiler + Mutation Suite):** Exact 20-bit ternary cube solver (**`33/33`** `[PASS (STRICT)]` across both Scala and [host/matchwire_compiler.py](host/matchwire_compiler.py)) plus automated `stateMask` & negative mutation tests (`MatchWireVerifierSpec`) planting dead rules, missing 2-FF waits, open-drain hazards, deadlock sinks, and watchdog traps.
+2. **Differential Fuzzing (`ChiselSim` + Verilator, `49` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`, including `phaseKeyMode`, `E0` 8-deep TX FIFO, `crcReflect`, and `crc32Mode`) plus `verilator --lint-only -Wall` and end-to-end USB-LS DPLL, 10BASE-T + FCS-32, Modbus CRC-16, CAN 2.0A, JTAG, and `E0` 8-deep FIFO / streaming `POP_RX` specs.
+3. **Dual-Simulator Protocol Suites (`14` `cocotb` suites on Verilator & Icarus Verilog + `14/14` `pytest` SDK & Compiler):** `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (`I2cMemory` EEPROM + `I2cMaster` driving `i2c_target_slave`), SPI bus snooper + 60 ns fault injector, live Bank 2 hot-swapping, 10BASE-T + FCS-32, Modbus CRC-16, JTAG, USB-LS DPLL/CAN 2.0A, and streaming `POP_RX` / `E0` 8-deep TX suites.
 4. **Formal Verification (13 SymbiYosys Tasks + 2 Yosys Unbounded Equivalence Proofs):**
    * **SymbiYosys (`sync_fifo`, `tcam_bank`, `safety_interlock`, `bank_ganging`, `engine_datapath`):** `5` unbounded `prove` tasks, `3` bounded `bmc` tasks (`d=16` ZipCPU FIFO ordering, `d=5` priority/equiv), and `5` `cover` tasks (`engine_datapath` proves `timerZeroReg`/`cntZeroReg`/`auxZeroReg` and watchdog safe-idle unboundedly).
    * **Yosys `equiv_*` (`formal/equiv_proofs.ys`):** Proves `TcamBank` (`862/862` `$equiv` cells across all $2^{828}$ 12-rule tables) and `BankGangingCluster` (`3,684/3,684` `$equiv` cells across all $2^{3312}$ 48-rule tables) equivalent to monolithic linear-scan golden specs for all inputs and all rule images.

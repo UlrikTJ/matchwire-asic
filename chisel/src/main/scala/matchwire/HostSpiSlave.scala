@@ -57,7 +57,7 @@ class HostSpiSlave extends Module {
   // Combinational status/pop readback lookup from current received byte (when byteIdx == 1)
   val rxNextByte = Cat(rxShift, mosiSync)
   io.statusAddr := rxNextByte
-  io.rxPopEng   := rxNextByte(1, 0)
+  io.rxPopEng   := Mux(byteIdx === 1.U, rxNextByte(1, 0), engSel)
 
   // Single-cycle pulse outputs
   val ruleWrEnReg   = RegInit(false.B)
@@ -131,6 +131,11 @@ class HostSpiSlave extends Module {
             }
             is(SpiCmd.PopRx.U) {
               when(byteIdx === 1.U) {
+                engSel      := rxNextByte(1, 0)
+                rxPopEnWire := true.B
+                misoReg     := io.rxPopData
+                misoHold    := true.B
+              }.elsewhen(rxNextByte(0)) {
                 rxPopEnWire := true.B
                 misoReg     := io.rxPopData
                 misoHold    := true.B
