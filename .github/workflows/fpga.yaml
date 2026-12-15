@@ -28,8 +28,9 @@ jobs:
 
       - name: Synthesize, Place & Route (ECP5-25F), and Pack Bitstream
         run: |
+          set -o pipefail
           mkdir -p build
-          yosys -l build/yosys_ecp5.log -p "read_verilog src/project.v src/MatchWireTop.v; synth_ecp5 -top tt_um_matchwire -json build/matchwire_ecp5.json"
+          yosys -l build/yosys_ecp5.log -p "read_verilog -sv src/project.v src/MatchWireTop.v; synth_ecp5 -top tt_um_matchwire -json build/matchwire_ecp5.json"
           nextpnr-ecp5 --25k --package CABGA256 --speed 6 \
             --freq 50 --timing-allow-fail --lpf-allow-unconstrained \
             --json build/matchwire_ecp5.json \
