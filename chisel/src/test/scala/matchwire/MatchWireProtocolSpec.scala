@@ -2196,12 +2196,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val spi = new HostSpiDriver(dut)
 
       // 1. E0 holds 8 TX bytes (txReady=1 after 4, txReady=0 after 8) while E1 stays depth 4
-      spi.loadProgram(0, Protocols.uartTxRules())
-      spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] <- E0.outA
+      spi.loadProgram(0, Protocols.i2sStereoTxRules())
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01, 0x02) // SD=uo[2], BCLK=uo[3], LRCLK=uo[4]
       val b0 = CfgAddr.EngBase
-      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 7, 0)
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 1, 0)         // 2 cyc/half-bit (4 cyc/bit)
       spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
-      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)       // msb_first=1
 
       val burst = Seq(0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88)
       spi.pushTx(0, burst.take(4))
@@ -2212,24 +2212,25 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0) // E0 full at 8
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
 
-      // Transmit all 8 bytes back-to-back over UART TX
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
-      spi.step(5)
-      val txLog = ArrayBuffer[Int]()
-      spi.onCycle = () => { txLog += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) }
-      spi.step(700)
-      spi.onCycle = () => ()
-      txLog.head should be (1)
-      var idx = txLog.indexOf(0)
-      val uartRx = ArrayBuffer[Int]()
-      for (_ <- 0 until 8) {
-        idx should be >= 0
-        var b = 0
-        for (bit <- 0 until 8) b |= (txLog(idx + 8 * (bit + 1) + 4) << bit)
-        uartRx += b
-        if (uartRx.length < 8) idx = txLog.indexWhere(_ == 0, idx + 8 * 10 - 2)
+      // Transmit all 8 bytes back-to-back over BCLK-locked I2S (no ambiguity on start)
+      val i2sBits = ArrayBuffer[Int]()
+      var prevBclk = 0
+      spi.onCycle = () => {
+        val uo = dut.io.uo_out.peek().litValue.toInt
+        val sd = (uo >> 2) & 1
+        val bclk = (uo >> 3) & 1
+        if (prevBclk == 0 && bclk == 1) i2sBits += sd
+        prevBclk = bclk
       }
-      uartRx.toSeq should be (burst)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(350)
+      spi.onCycle = () => ()
+      i2sBits.length should be (64)
+      val i2sBytes = (0 until 8).map { bi =>
+        (0 until 8).foldLeft(0)((acc, k) => (acc << 1) | i2sBits(bi * 8 + k))
+      }
+      i2sBytes should be (burst)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
 
       // 2. Pop 4 SPI Master loopback bytes in one streaming POP_RX burst
       spi.writeCfg(CfgAddr.RunMerge, 0x00)

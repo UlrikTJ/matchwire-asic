@@ -42,7 +42,8 @@ module HostSpiSlave(
   reg  [7:0]  misoReg;
   reg         misoHold;
   wire [7:0]  rxNextByte = {rxShift, mosiSync};
-  wire [1:0]  io_rxPopEng_0 = {rxShift[0], mosiSync};
+  wire        _io_rxPopEng_T = byteIdx == 4'h1;
+  wire [1:0]  _engSel_T_1 = {rxShift[0], mosiSync};
   reg         ruleWrEnReg;
   reg  [5:0]  ruleWrIdxReg;
   reg         cfgWrEnReg;
@@ -57,19 +58,18 @@ module HostSpiSlave(
   wire        _GEN_2 = cmdReg == 8'h1;
   wire        _GEN_3 = sclkRise & _GEN_0;
   wire        _GEN_4 = cmdReg == 8'h2;
-  wire        _GEN_5 = byteIdx == 4'h1;
-  wire        _GEN_6 = cmdReg == 8'h3;
-  wire        _GEN_7 = cmdReg == 8'h4;
-  wire        _GEN_8 = _GEN_1 | _GEN_2 | _GEN_4 | _GEN_6;
-  wire        _GEN_9 = cmdReg == 8'h5;
-  wire        _GEN_10 = cmdReg == 8'h6;
+  wire        _GEN_5 = cmdReg == 8'h3;
+  wire        _GEN_6 = cmdReg == 8'h4;
+  wire        _GEN_7 = _GEN_1 | _GEN_2 | _GEN_4 | _GEN_5;
+  wire        _GEN_8 = cmdReg == 8'h5;
+  wire        _GEN_9 = cmdReg == 8'h6;
   wire        sclkFall = ~csSync & ~sclkSync & sclkPrev;
-  wire        _GEN_11 = _GEN_1 | _GEN_2;
-  wire        _GEN_12 = byteIdx != 4'h1;
-  wire        _GEN_13 = _GEN_1 | _GEN_2 | _GEN_4;
-  wire        _GEN_14 = _GEN_1 | _GEN_2 | _GEN_4 | _GEN_6 | _GEN_7;
-  wire        _GEN_15 = _GEN_10 & _GEN_5;
-  wire        _GEN_16 = ~_GEN_0 | _GEN_8;
+  wire        _GEN_10 = _GEN_1 | _GEN_2;
+  wire        _GEN_11 = byteIdx != 4'h1;
+  wire        _GEN_12 = _GEN_1 | _GEN_2 | _GEN_4;
+  wire        _GEN_13 = _GEN_1 | _GEN_2 | _GEN_4 | _GEN_5 | _GEN_6;
+  wire        _GEN_14 = _GEN_9 & (_io_rxPopEng_T | mosiSync);
+  wire        _GEN_15 = ~_GEN_0 | _GEN_7;
   always @(posedge clock) begin
     if (reset) begin
       csSync_REG <= 1'h1;
@@ -116,13 +116,13 @@ module HostSpiSlave(
       else begin
         if (sclkRise) begin
           bitIdx <= _GEN_0 ? 3'h0 : bitIdx + 3'h1;
-          if (_GEN_16) begin
+          if (_GEN_15) begin
           end
-          else if (_GEN_7) begin
-            if (_GEN_5)
+          else if (_GEN_6) begin
+            if (_io_rxPopEng_T)
               misoReg <= io_statusData;
           end
-          else if (_GEN_9 | ~_GEN_15) begin
+          else if (_GEN_8 | ~_GEN_14) begin
           end
           else
             misoReg <= io_rxPopData;
@@ -140,14 +140,14 @@ module HostSpiSlave(
       end
       else
         rxShift <= {rxShift[5:0], mosiSync};
-      if (_GEN | ~_GEN_3 | _GEN_13 | ~_GEN_6) begin
+      if (_GEN | ~_GEN_3 | _GEN_12 | ~_GEN_5) begin
       end
       else
-        cfgAddr <= _GEN_5 ? rxNextByte : cfgAddr + 8'h1;
-      if (_GEN | ~_GEN_3 | _GEN_14 | ~(_GEN_9 & _GEN_5)) begin
+        cfgAddr <= _io_rxPopEng_T ? rxNextByte : cfgAddr + 8'h1;
+      if (_GEN | ~_GEN_3 | _GEN_13 | ~((_GEN_8 | _GEN_9) & _io_rxPopEng_T)) begin
       end
       else
-        engSel <= io_rxPopEng_0;
+        engSel <= _engSel_T_1;
       if (_GEN | ~_GEN_3 | _GEN_1 | ~_GEN_2) begin
       end
       else
@@ -155,24 +155,24 @@ module HostSpiSlave(
       misoHold <=
         ~_GEN
         & (sclkRise
-             ? (_GEN_16
+             ? (_GEN_15
                   ? misoHold
-                  : _GEN_7 ? _GEN_5 | misoHold : ~_GEN_9 & _GEN_15 | misoHold)
+                  : _GEN_6 ? _io_rxPopEng_T | misoHold : ~_GEN_8 & _GEN_14 | misoHold)
              : ~(sclkFall & misoHold) & misoHold);
-      ruleWrEnReg <= ~_GEN & _GEN_3 & ~_GEN_11 & _GEN_4 & _GEN_5;
-      if (_GEN | ~_GEN_3 | _GEN_11 | ~(_GEN_4 & _GEN_5)) begin
+      ruleWrEnReg <= ~_GEN & _GEN_3 & ~_GEN_10 & _GEN_4 & _io_rxPopEng_T;
+      if (_GEN | ~_GEN_3 | _GEN_10 | ~(_GEN_4 & _io_rxPopEng_T)) begin
       end
       else
         ruleWrIdxReg <= {rxShift[4:0], mosiSync};
-      cfgWrEnReg <= ~_GEN & _GEN_3 & ~_GEN_13 & _GEN_6 & _GEN_12;
-      if (_GEN | ~_GEN_3 | _GEN_13 | ~_GEN_6 | _GEN_5) begin
+      cfgWrEnReg <= ~_GEN & _GEN_3 & ~_GEN_12 & _GEN_5 & _GEN_11;
+      if (_GEN | ~_GEN_3 | _GEN_12 | ~_GEN_5 | _io_rxPopEng_T) begin
       end
       else begin
         cfgWrAddrReg <= cfgAddr;
         cfgWrDataReg <= rxNextByte;
       end
-      txPushEnReg <= ~_GEN & _GEN_3 & ~_GEN_14 & _GEN_9 & _GEN_12;
-      if (_GEN | ~_GEN_3 | _GEN_14 | ~_GEN_9 | _GEN_5) begin
+      txPushEnReg <= ~_GEN & _GEN_3 & ~_GEN_13 & _GEN_8 & _GEN_11;
+      if (_GEN | ~_GEN_3 | _GEN_13 | ~_GEN_8 | _io_rxPopEng_T) begin
       end
       else begin
         txPushEngReg <= engSel;
@@ -191,11 +191,11 @@ module HostSpiSlave(
   assign io_txPushEng = txPushEngReg;
   assign io_txPushData = txPushDataReg;
   assign io_rxPopEn =
-    ~_GEN & _GEN_3 & ~(_GEN_1 | _GEN_2 | _GEN_4 | _GEN_6 | _GEN_7 | _GEN_9) & _GEN_10
-    & _GEN_5;
-  assign io_rxPopEng = io_rxPopEng_0;
+    ~_GEN & _GEN_3 & ~(_GEN_1 | _GEN_2 | _GEN_4 | _GEN_5 | _GEN_6 | _GEN_8) & _GEN_9
+    & (_io_rxPopEng_T | mosiSync);
+  assign io_rxPopEng = _io_rxPopEng_T ? _engSel_T_1 : engSel;
   assign io_statusAddr = rxNextByte;
-  assign io_statusRdEn = ~_GEN & _GEN_3 & ~_GEN_8 & _GEN_7 & _GEN_5;
+  assign io_statusRdEn = ~_GEN & _GEN_3 & ~_GEN_7 & _GEN_6 & _io_rxPopEng_T;
 endmodule
 
 module PinCrossbarSafety(
@@ -2586,6 +2586,110 @@ module SyncFifo(
   reg  [7:0] mem_1;
   reg  [7:0] mem_2;
   reg  [7:0] mem_3;
+  reg  [7:0] mem_4;
+  reg  [7:0] mem_5;
+  reg  [7:0] mem_6;
+  reg  [7:0] mem_7;
+  reg  [2:0] rdPtr;
+  reg  [2:0] wrPtr;
+  reg  [3:0] countReg;
+  reg        ovfReg;
+  reg        udfReg;
+  wire       validWire = |countReg;
+  wire       readyWire = countReg != 4'h8;
+  reg  [7:0] casez_tmp;
+  always_comb begin
+    casez (rdPtr)
+      3'b000:
+        casez_tmp = mem_0;
+      3'b001:
+        casez_tmp = mem_1;
+      3'b010:
+        casez_tmp = mem_2;
+      3'b011:
+        casez_tmp = mem_3;
+      3'b100:
+        casez_tmp = mem_4;
+      3'b101:
+        casez_tmp = mem_5;
+      3'b110:
+        casez_tmp = mem_6;
+      default:
+        casez_tmp = mem_7;
+    endcase
+  end // always_comb
+  wire       doPop = io_pop & validWire;
+  wire       doPush = io_push & (readyWire | doPop);
+  always @(posedge clock) begin
+    if (reset) begin
+      mem_0 <= 8'h0;
+      mem_1 <= 8'h0;
+      mem_2 <= 8'h0;
+      mem_3 <= 8'h0;
+      mem_4 <= 8'h0;
+      mem_5 <= 8'h0;
+      mem_6 <= 8'h0;
+      mem_7 <= 8'h0;
+      rdPtr <= 3'h0;
+      wrPtr <= 3'h0;
+      countReg <= 4'h0;
+      ovfReg <= 1'h0;
+      udfReg <= 1'h0;
+    end
+    else begin
+      if (doPush & wrPtr == 3'h0)
+        mem_0 <= io_pushData;
+      if (doPush & wrPtr == 3'h1)
+        mem_1 <= io_pushData;
+      if (doPush & wrPtr == 3'h2)
+        mem_2 <= io_pushData;
+      if (doPush & wrPtr == 3'h3)
+        mem_3 <= io_pushData;
+      if (doPush & wrPtr == 3'h4)
+        mem_4 <= io_pushData;
+      if (doPush & wrPtr == 3'h5)
+        mem_5 <= io_pushData;
+      if (doPush & wrPtr == 3'h6)
+        mem_6 <= io_pushData;
+      if (doPush & (&wrPtr))
+        mem_7 <= io_pushData;
+      if (doPop)
+        rdPtr <= rdPtr + 3'h1;
+      if (doPush)
+        wrPtr <= wrPtr + 3'h1;
+      if (doPush & ~doPop)
+        countReg <= countReg + 4'h1;
+      else if (~doPush & doPop)
+        countReg <= countReg - 4'h1;
+      ovfReg <= ~io_clearSticky & (io_push & countReg == 4'h8 & ~doPop | ovfReg);
+      udfReg <= ~io_clearSticky & (io_pop & ~validWire | udfReg);
+    end
+  end // always @(posedge)
+  assign io_popData = validWire ? casez_tmp : 8'h0;
+  assign io_valid = validWire;
+  assign io_ready = readyWire;
+  assign io_overflow = ovfReg;
+  assign io_underflow = udfReg;
+endmodule
+
+module SyncFifo_1(
+  input        clock,
+               reset,
+               io_push,
+  input  [7:0] io_pushData,
+  input        io_pop,
+  output [7:0] io_popData,
+  output       io_valid,
+               io_ready,
+  input        io_clearSticky,
+  output       io_overflow,
+               io_underflow
+);
+
+  reg  [7:0] mem_0;
+  reg  [7:0] mem_1;
+  reg  [7:0] mem_2;
+  reg  [7:0] mem_3;
   reg  [1:0] rdPtr;
   reg  [1:0] wrPtr;
   reg  [2:0] countReg;
@@ -2688,6 +2792,7 @@ module EngineDatapath(
                 io_srEqMode,
                 io_srEq7Bit,
                 io_nrziRxMode,
+                io_phaseKeyMode,
   input  [15:0] io_timestamp,
   input         io_hostTxPush,
   input  [7:0]  io_hostTxData,
@@ -3003,7 +3108,7 @@ module EngineDatapath(
     .io_overflow    (_txFifo_io_overflow),
     .io_underflow   (_txFifo_io_underflow)
   );
-  SyncFifo rxFifo (
+  SyncFifo_1 rxFifo (
     .clock          (clock),
     .reset          (reset),
     .io_push        (engDoExec & (io_action[21:20] == 2'h2 | _rxFifo_io_push_T_1)),
@@ -3019,7 +3124,7 @@ module EngineDatapath(
   assign io_liveKey =
     {io_evIn,
      auxZeroReg,
-     _shiftInBit_T,
+     io_phaseKeyMode ? outCValReg : _shiftInBit_T,
      io_msbFirst ? sr[7] : sr[0],
      io_srEqMode
        ? sr[7:1] == io_constCfg[7:1] & (io_srEq7Bit | sr[0] == io_constCfg[0])
@@ -3089,6 +3194,7 @@ module EngineDatapath_1(
                 io_srEqMode,
                 io_srEq7Bit,
                 io_nrziRxMode,
+                io_phaseKeyMode,
   input  [15:0] io_timestamp,
   input         io_hostTxPush,
   input  [7:0]  io_hostTxData,
@@ -3376,7 +3482,7 @@ module EngineDatapath_1(
       auxZeroReg <= ~io_runEn | (_GEN_21 ? auxZeroReg : casez_tmp_3);
     end
   end // always @(posedge)
-  SyncFifo txFifo (
+  SyncFifo_1 txFifo (
     .clock          (clock),
     .reset          (reset),
     .io_push        (io_hostTxPush),
@@ -3389,7 +3495,7 @@ module EngineDatapath_1(
     .io_overflow    (_txFifo_io_overflow),
     .io_underflow   (_txFifo_io_underflow)
   );
-  SyncFifo rxFifo (
+  SyncFifo_1 rxFifo (
     .clock          (clock),
     .reset          (reset),
     .io_push        (engDoExec & (io_action[21:20] == 2'h2 | _rxFifo_io_push_T_1)),
@@ -3405,7 +3511,7 @@ module EngineDatapath_1(
   assign io_liveKey =
     {io_evIn,
      auxZeroReg,
-     _shiftInBit_T,
+     io_phaseKeyMode ? outCValReg : _shiftInBit_T,
      io_msbFirst ? sr[7] : sr[0],
      io_srEqMode
        ? sr[7:1] == io_constCfg[7:1] & (io_srEq7Bit | sr[0] == io_constCfg[0])
@@ -3642,6 +3748,10 @@ module MatchWireTop(
   reg         nrziRxMode_1;
   reg         nrziRxMode_2;
   reg         nrziRxMode_3;
+  reg         phaseKeyMode_0;
+  reg         phaseKeyMode_1;
+  reg         phaseKeyMode_2;
+  reg         phaseKeyMode_3;
   reg  [15:0] wdogLimit_0;
   reg  [15:0] wdogLimit_1;
   reg  [15:0] wdogLimit_2;
@@ -3932,6 +4042,10 @@ module MatchWireTop(
       nrziRxMode_1 <= 1'h0;
       nrziRxMode_2 <= 1'h0;
       nrziRxMode_3 <= 1'h0;
+      phaseKeyMode_0 <= 1'h0;
+      phaseKeyMode_1 <= 1'h0;
+      phaseKeyMode_2 <= 1'h0;
+      phaseKeyMode_3 <= 1'h0;
       wdogLimit_0 <= 16'h0;
       wdogLimit_1 <= 16'h0;
       wdogLimit_2 <= 16'h0;
@@ -4125,21 +4239,25 @@ module MatchWireTop(
         srEqMode_0 <= _spi_io_cfgWrData[0];
         srEq7Bit_0 <= _spi_io_cfgWrData[1];
         nrziRxMode_0 <= _spi_io_cfgWrData[2];
+        phaseKeyMode_0 <= _spi_io_cfgWrData[3];
       end
       if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h5A) begin
         srEqMode_1 <= _spi_io_cfgWrData[0];
         srEq7Bit_1 <= _spi_io_cfgWrData[1];
         nrziRxMode_1 <= _spi_io_cfgWrData[2];
+        phaseKeyMode_1 <= _spi_io_cfgWrData[3];
       end
       if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h6A) begin
         srEqMode_2 <= _spi_io_cfgWrData[0];
         srEq7Bit_2 <= _spi_io_cfgWrData[1];
         nrziRxMode_2 <= _spi_io_cfgWrData[2];
+        phaseKeyMode_2 <= _spi_io_cfgWrData[3];
       end
       if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h7A) begin
         srEqMode_3 <= _spi_io_cfgWrData[0];
         srEq7Bit_3 <= _spi_io_cfgWrData[1];
         nrziRxMode_3 <= _spi_io_cfgWrData[2];
+        phaseKeyMode_3 <= _spi_io_cfgWrData[3];
       end
       writeLockedErr <=
         _banks_3_io_wrRejected | _banks_2_io_wrRejected | _banks_1_io_wrRejected
@@ -4403,6 +4521,7 @@ module MatchWireTop(
     .io_srEqMode      (srEqMode_0),
     .io_srEq7Bit      (srEq7Bit_0),
     .io_nrziRxMode    (nrziRxMode_0),
+    .io_phaseKeyMode  (phaseKeyMode_0),
     .io_timestamp     (timestamp),
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h0),
     .io_hostTxData    (_spi_io_txPushData),
@@ -4453,6 +4572,7 @@ module MatchWireTop(
     .io_srEqMode      (srEqMode_1),
     .io_srEq7Bit      (srEq7Bit_1),
     .io_nrziRxMode    (nrziRxMode_1),
+    .io_phaseKeyMode  (phaseKeyMode_1),
     .io_timestamp     (timestamp),
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h1),
     .io_hostTxData    (_spi_io_txPushData),
@@ -4503,6 +4623,7 @@ module MatchWireTop(
     .io_srEqMode      (srEqMode_2),
     .io_srEq7Bit      (srEq7Bit_2),
     .io_nrziRxMode    (nrziRxMode_2),
+    .io_phaseKeyMode  (phaseKeyMode_2),
     .io_timestamp     (timestamp),
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h2),
     .io_hostTxData    (_spi_io_txPushData),
@@ -4553,6 +4674,7 @@ module MatchWireTop(
     .io_srEqMode      (srEqMode_3),
     .io_srEq7Bit      (srEq7Bit_3),
     .io_nrziRxMode    (nrziRxMode_3),
+    .io_phaseKeyMode  (phaseKeyMode_3),
     .io_timestamp     (timestamp),
     .io_hostTxPush    (_spi_io_txPushEn & (&_spi_io_txPushEng)),
     .io_hostTxData    (_spi_io_txPushData),

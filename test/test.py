@@ -1307,12 +1307,12 @@ async def test_v13_hardware_crc_stretch_goals(dut):
 async def test_streaming_burst_spi_and_e0_8deep_fifo(dut):
     spi = await setup_dut(dut)
 
-    # 1. Verify E0 8-deep TX FIFO vs E1 4-deep TX FIFO and burst 8 UART bytes
-    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
-    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)     # 16 cyc/bit = 3.125 Mbaud
+    # 1. Verify E0 8-deep TX FIFO vs E1 4-deep TX FIFO and burst 8 BCLK-locked I2S bytes
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)  # SD=uo[2], BCLK=uo[3], LRCLK=uo[4]
+    await write_cfg(spi, CFG_ENG0_T0_LO, 1, 0)               # 2 cyc/half-bit (4 cyc/bit)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
-    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
-    await load_program(spi, load_verified_rules("uart_tx"), bank=0)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)             # msb_first=1
+    await load_program(spi, load_verified_rules("i2s_stereo_tx"), bank=0)
 
     burst = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + burst[:4])
@@ -1323,12 +1323,35 @@ async def test_streaming_burst_spi_and_e0_8deep_fifo(dut):
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x00  # E0 full at 8 bytes
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
-    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)
-    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
-    got_uart = bytearray()
-    while len(got_uart) < 8:
-        got_uart.extend(await with_timeout(uart_sink.read(), 250, "us"))
-    assert list(got_uart) == burst, f"8-byte UART burst mismatch: {[hex(b) for b in got_uart]}"
+    i2s_bits = []
+    rec_i2s = True
+
+    async def sample_i2s():
+        prev_bclk = 0
+        while rec_i2s:
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            sd = (uo >> 2) & 1
+            bclk = (uo >> 3) & 1
+            if prev_bclk == 0 and bclk == 1:
+                i2s_bits.append(sd)
+            prev_bclk = bclk
+
+    i2s_task = cocotb.start_soon(sample_i2s())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+        await ClockCycles(dut.clk, 360)
+    finally:
+        rec_i2s = False
+        await i2s_task
+
+    assert len(i2s_bits) == 64, f"Expected 64 I2S bits, got {len(i2s_bits)}"
+    got_i2s = [
+        sum(i2s_bits[bi * 8 + k] << (7 - k) for k in range(8))
+        for bi in range(8)
+    ]
+    assert got_i2s == burst, f"8-byte I2S burst mismatch: {[hex(b) for b in got_i2s]}"
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
 
     # 2. Verify streaming single-transaction CMD_POP_RX (4 bytes in one CS_N low pulse)
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
