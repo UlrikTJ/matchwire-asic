@@ -1,5 +1,10 @@
 name: fpga
 
+# NOTE: Tiny Tapeout's default iCE40UP5K target (5,280 ICESTORM_LCs) overflows at 198%
+# utilization (10,463 LCs: 6,043 SB_LUT4 + 4,711 FFs) on an 8x4-tile ASIC like MatchWire.
+# We target Lattice ECP5-25F (24,288 LUT4s, CABGA256, speed grade 6) via OSS CAD Suite,
+# synthesizing directly from checked-in src/project.v and src/MatchWireTop.v.
+
 on:
   push:
     # Comment out (or remove) the following line to run the FPGA workflow on every push:
@@ -8,12 +13,41 @@ on:
 
 jobs:
   fpga:
-    runs-on: ubuntu-26.04
+    name: FPGA Bitstream (Lattice ECP5-25F)
+    runs-on: ubuntu-24.04
     steps:
-      - name: checkout repo
+      - name: Checkout repo
         uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: FPGA bitstream for TT ASIC Sim (ICE40UP5K)
-        uses: TinyTapeout/tt-gds-action/fpga/ice40up5k@ttihp27a
+      - name: Setup OSS CAD Suite
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Synthesize, Place & Route (ECP5-25F), and Pack Bitstream
+        run: |
+          mkdir -p build
+          yosys -l build/yosys_ecp5.log -p "read_verilog src/project.v src/MatchWireTop.v; synth_ecp5 -top tt_um_matchwire -json build/matchwire_ecp5.json"
+          nextpnr-ecp5 --25k --package CABGA256 --speed 6 \
+            --freq 50 --timing-allow-fail --lpf-allow-unconstrained \
+            --json build/matchwire_ecp5.json \
+            --textcfg build/matchwire_ecp5.config \
+            --report build/matchwire_ecp5_report.json \
+            2>&1 | tee build/nextpnr_ecp5.log
+          ecppack --compress build/matchwire_ecp5.config build/matchwire_ecp5.bit
+
+      - name: Utilization & Fmax Summary
+        run: |
+          echo "### Lattice ECP5-25F (CABGA256, -6) Utilization & Timing" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "Device utilisation:|TRELLIS_|Max frequency for clock" build/nextpnr_ecp5.log | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ECP5-25F Bitstream & Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fpga_bitstream_ecp5
+          path: build/*
