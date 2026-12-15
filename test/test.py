@@ -6,7 +6,7 @@ import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, Timer, with_timeout
+from cocotb.triggers import ClockCycles, FallingEdge, Timer, with_timeout
 from cocotbext.i2c import I2cMaster, I2cMemory
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 from cocotbext.uart import UartSink, UartSource
@@ -334,6 +334,16 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
             self.read_stretches += 1
             await Timer(400, unit="ns")
             return await super().handle_read()
+
+        async def _send_byte_ack(self, b):
+            await self._send_byte(b)
+            ack = await self._recv_bit()
+            # cocotbext-i2c 0.1.2 returns from _recv_bit() on RisingEdge(scl);
+            # per NXP UM10204 s3.1.9, wait for SCL to fall before clock-stretching
+            # SCL low for the next handle_read() byte.
+            if not ack and int(self.scl.value):
+                await FallingEdge(self.scl)
+            return ack
 
     spi = await setup_dut(dut)
 
