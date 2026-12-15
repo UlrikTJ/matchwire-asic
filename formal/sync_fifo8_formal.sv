@@ -35,6 +35,9 @@ module sync_fifo8_formal (
   reg f_past_valid = 1'b0;
   always @(posedge clock) f_past_valid <= 1'b1;
 
+  wire f_do_pop  = !reset && io_pop && io_valid;
+  wire f_do_push = !reset && io_push && (io_ready || f_do_pop);
+
   always @(*) begin
     if (!f_past_valid) assume (reset);
 
@@ -42,6 +45,7 @@ module sync_fifo8_formal (
       assert (io_count <= 4'd8);
       assert (io_valid == (io_count != 4'd0));
       assert (io_ready == (io_count != 4'd8));
+      if (!io_valid) assert (io_popData == 8'd0);
     end
   end
 
@@ -50,6 +54,18 @@ module sync_fifo8_formal (
       assert (io_count == 4'd0);
       assert (!io_overflow);
       assert (!io_underflow);
+    end else if (f_past_valid && !$past(reset)) begin
+      if ($past(f_do_push && !f_do_pop))
+        assert (io_count == ($past(io_count) + 4'd1));
+      else if ($past(!f_do_push && f_do_pop))
+        assert (io_count == ($past(io_count) - 4'd1));
+      else
+        assert (io_count == $past(io_count));
+
+      assert (io_overflow == ($past(io_clearSticky) ? 1'b0 :
+              ($past(io_overflow) || ($past(io_push) && !$past(io_ready) && !$past(f_do_pop)))));
+      assert (io_underflow == ($past(io_clearSticky) ? 1'b0 :
+              ($past(io_underflow) || ($past(io_pop) && !$past(io_valid)))));
     end
   end
 
@@ -62,9 +78,6 @@ module sync_fifo8_formal (
   reg [3:0] f_wr_addr = 4'd0;
   reg [3:0] f_rd_addr = 4'd0;
   reg [1:0] f_state   = 2'd0;
-
-  wire f_do_pop  = !reset && io_pop && io_valid;
-  wire f_do_push = !reset && io_push && (io_ready || f_do_pop);
 
   always @(posedge clock) begin
     if (reset) begin
@@ -83,7 +96,10 @@ module sync_fifo8_formal (
         2'd1: begin
           if (f_do_pop && (f_rd_addr == f_addr1)) begin
             assert (io_popData == f_data1);
-            f_state <= 2'd0;
+            if (f_do_push && (f_wr_addr == f_addr2) && (io_pushData == f_data2))
+              f_state <= 2'd3;
+            else
+              f_state <= 2'd0;
           end else if (f_do_push && (f_wr_addr == f_addr2) && (io_pushData == f_data2)) begin
             f_state <= 2'd2;
           end
@@ -111,6 +127,8 @@ module sync_fifo8_formal (
     else if (!io_ready && io_push && io_pop) f_saw_sim_full <= 1'b1;
 
     cover (f_saw_sim_full && !io_valid);
+    cover (f_past_valid && !$past(reset) && $past(io_overflow) && !io_overflow);
+    cover (f_past_valid && !$past(reset) && $past(io_underflow) && !io_underflow);
   end
 `endif
 

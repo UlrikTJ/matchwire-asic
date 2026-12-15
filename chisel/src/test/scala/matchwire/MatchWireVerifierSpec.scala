@@ -44,6 +44,16 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "detect single-rule shadowing and multi-rule union shadowing" in {
+    // Single-rule shadowing: more general rule at higher priority shadows specific rule below
+    val singleShadow = Seq(
+      Rule(Key(state = Some(0)), Act(0), name = "general_idle"),
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1), name = "dead_specific"),
+      Rule(Key(state = Some(1), timerZero = Some(1)), Act(0), name = "ret_idle")
+    )
+    val rSingle = MatchWireVerifier.verify(singleShadow)
+    rSingle.isClean should be (false)
+    rSingle.errors.exists(_.contains("dead_specific")) should be (true)
+
     // Multi-rule union: txValid=1 and txValid=0 together cover all of IDLE (0) before fallback
     val unionShadow = Seq(
       Rule(Key(state = Some(0), txValid = Some(1)), Act(1), name = "branch_tx1"),
@@ -65,6 +75,15 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     val report = MatchWireVerifier.verify(ambig)
     report.isClean should be (true)
     report.warnings.exists(_.contains("Cross-cutting overlap")) should be (true)
+
+    val fallback = Seq(
+      Rule(Key(state = Some(0), inA = Some(1), timerZero = Some(1)), Act(1, outA = OutOp.Drive1), name = "specific"),
+      Rule(Key(state = Some(0)), Act(0, outA = OutOp.Drive0), name = "fallback"),
+      Rule(Key(state = Some(1), timerZero = Some(1)), Act(0), name = "done")
+    )
+    val rClean = MatchWireVerifier.verify(fallback)
+    rClean.isStrictClean should be (true)
+    rClean.warnings shouldBe empty
   }
 
   it should "detect unreachable rules and deadlock sink states" in {
@@ -108,6 +127,26 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     )
     val r = MatchWireVerifier.verify(rules, VerifyConfig(12, bidirPinA = true))
     r.warnings.exists(w => w.contains("2-FF self-readback hazard on outA/inA") && w.contains("ungated_presence_sample")) should be (true)
+  }
+
+  it should "flag bidirectional readback when timer is not reloaded and catch all active-HIGH open-drain ops" in {
+    val noReload = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.HiZ, timer = TimerOp.AutoDec), name = "release_no_reload"),
+      Rule(Key(state = Some(1), timerZero = Some(1), inA = Some(1)), Act(0, outA = OutOp.Drive0), name = "sample_no_wait")
+    )
+    val rNoReload = MatchWireVerifier.verify(noReload, VerifyConfig(12, t0 = Some(5), bidirPinA = true))
+    rNoReload.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
+
+    for (op <- Seq(OutOp.DriveSrBit, OutOp.DriveInvSr, OutOp.DriveInA)) {
+      val odRules = Seq(
+        Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = op), name = s"active_op_$op"),
+        Rule(Key(state = Some(1)), Act(0, outA = OutOp.Drive0), name = "ret")
+      )
+      val rOd = MatchWireVerifier.verify(odRules, VerifyConfig(12, openDrainA = true, odMaskEnabled = false))
+      withClue(s"Expected open-drain warning for op=$op: ") {
+        rOd.warnings.exists(_.contains("Open-drain hazard on outA")) should be (true)
+      }
+    }
   }
 
   behavior of "MatchWireVerifier negative mutation suite on production protocols"

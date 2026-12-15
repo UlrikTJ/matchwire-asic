@@ -27,6 +27,7 @@ from host.matchwire_sdk import (
 )
 from host.tt_rp2040_bringup import (
     DemoBoardSpiTransport,
+    MachineSpiTransport,
     bringup_check,
     demo_eth_fcs32_tx,
     demo_i2c_bidir_read,
@@ -41,7 +42,7 @@ def test_pack_rule_matches_scala_dsl():
     # Rule(Key(state=3, inA=1), Act(nextState=7, outA=Drive1)):
     # kv = 3 | (1 << 5) = 0x23, km = 0x1F | (1 << 5) = 0x3F
     # act = 7 | (2 << 5) = 0x47
-    # packed = 0x23 | (0x3F << 20) | (1 << 40) | (0x47 << 41) = 0x00_0000_8F00_03F0_0023? Wait: let's check exact shift!
+    # packed = 0x23 | (0x3F << 20) | (1 << 40) | (0x47 << 41) = 0x008E_0000_0100_03F0_0023 (9 bytes)
     kv, km = pack_key(state=3, in_a=1)
     assert kv == 0x23
     assert km == 0x3F
@@ -324,7 +325,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "eth_10baset_tx": 8,
         "eth_10baset_nlp": 4,
         "eth_10baset_sfd_rx": 12,
-        "can_20a_tx_arb": 23,
+        "can_20a_tx_arb": 24,
         "jtag_tap_master": 16,
         "eth_10baset_fcs32_tx": 15,
         "modbus_crc16_tx": 12,
@@ -340,7 +341,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         for key in ("bidir_pin_a", "bidir_pin_b", "t0", "t1", "sr_eq_mode", "sr_eq_7bit", "nrzi_rx_mode", "phase_key_mode"):
             assert key in meta
 
-    # Cross-language bit-exact check across 55 rules shared with Python SDK
+    # Cross-language bit-exact check across 47 rules shared with Python SDK
     assert extract_protocol_rules(bundle, "uart_tx")[0] == uart_tx_rules()
     assert extract_protocol_rules(bundle, "spi_master_mode0")[0] == spi_mode0_rules()
     assert extract_protocol_rules(bundle, "i2c_master_bidir_1x48")[0] == i2c_master_bidir_1x48_rules()
@@ -537,15 +538,201 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     }
     demo_photonic_coincidence(host, bundle)
     assert [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0, 0x00] in tt.transactions
+    assert [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
+        10, 0, 6, 0, 0x07, 0x00, 0x98, 0x00, 0x00, 0x00,
+    ] in tt.transactions
 
     demo_i2c_target_slave(host, bundle, dev_addr_7bit=0x42)
     assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x03] in tt.transactions
 
-    demo_spi_snoop_fault(host, bundle, target_opcode=0xA5, trigger_cycles=3, glitch_pin=2)
+    demo_spi_snoop_fault(
+        host, bundle, target_opcode=0xA5, trigger_cycles=3, glitch_cycles=5, snoop_timeout=80, glitch_pin=2, trigger_uo_pin=1
+    )
     assert [SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x04] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.UO_OUT_SEL0 + 1, 0x04] in tt.transactions
+    assert [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
+        80, 0, 0, 0, 0x07, 0xA5, 0x10, 0x80, 0x00, 0x00,
+    ] in tt.transactions
+    assert [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(1, CfgAddr.OFF_T0_LO),
+        3, 0, 5, 0, 0x07, 0x00, 0xDD, 0x08, 0x00, 0x00,
+    ] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x03] in tt.transactions
+
+    # High i2c_hz clamps quarter_period >= 3 (T0+1 >= 4 cycles for 2-FF self-readback)
+    tt.transactions.clear()
+    tt._rx_queue = [0x12]
+    got_fast = demo_i2c_bidir_read(
+        host, dev_addr_7bit=0x50, reg_addr=0x00, read_len=1, clock_hz=10_000_000, i2c_hz=1_000_000
+    )
+    assert got_fast == [0x12]
+    assert [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
+        3, 0, 3, 0, 0x17, 0xA1, 0x10, 0x80, 0x00, 0x00,
+    ] in tt.transactions
 
     demo_eth_fcs32_tx(host, bundle, payload=b"AB")
     assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_POLY_LO, 0x00, 0x00, 0x0B] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, ord("A"), ord("B")] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x11] in tt.transactions
+
+
+def test_machine_spi_transport_and_bringup_error_paths():
+    class _CsPin:
+        def __init__(self):
+            self.history = []
+
+        def value(self, v):
+            self.history.append(v)
+
+    class _MockSpi:
+        def __init__(self, fail=False):
+            self.fail = fail
+            self.seen_tx = []
+
+        def write_readinto(self, tx, rx):
+            self.seen_tx.append(list(tx))
+            if self.fail:
+                raise OSError("SPI bus fault")
+            for i in range(len(rx)):
+                rx[i] = (tx[i] ^ 0xFF) & 0xFF
+
+    cs = _CsPin()
+    spi_ok = _MockSpi(fail=False)
+    tr = MachineSpiTransport(spi_ok, cs)
+    assert tr([0x04, 0x04, 0x00]) == [0xFB, 0xFB, 0xFF]
+    assert spi_ok.seen_tx == [[0x04, 0x04, 0x00]]
+    assert cs.history == [1, 0, 1]
+
+    spi_bad = _MockSpi(fail=True)
+    tr_bad = MachineSpiTransport(spi_bad, cs)
+    with pytest.raises(OSError):
+        tr_bad([0x01])
+    assert cs.history[-2:] == [0, 1]
+
+    # Polling retry & timeout paths for demo_uart_tx and demo_i2c_bidir_read
+    fifo_seq = iter([0x00, 0x00, 0x01, 0x00, 0x01])
+    pushed = []
+
+    def uart_xfer(data):
+        if data[0] == SpiCmd.READ_STATUS and data[1] == StatusIdx.FIFO_FLAGS:
+            return [0, 0, next(fifo_seq, 0x00)]
+        if data[0] == SpiCmd.PUSH_TX:
+            pushed.append(list(data))
+        return [0] * len(data)
+
+    demo_uart_tx(MatchWireHost(uart_xfer), message=b"AB", baud=1_000_000, clock_hz=10_000_000, max_polls=5)
+    assert pushed == [[SpiCmd.PUSH_TX, 0x00, ord("A")], [SpiCmd.PUSH_TX, 0x00, ord("B")]]
+
+    with pytest.raises(RuntimeError):
+        demo_uart_tx(
+            MatchWireHost(lambda data: [0] * len(data)),
+            message=b"X",
+            baud=1_000_000,
+            clock_hz=10_000_000,
+            max_polls=3,
+        )
+
+    rx_seq = iter([0x00, 0x10, 0x00, 0x10])
+    pop_vals = iter([0xAA, 0x55])
+
+    def i2c_xfer(data):
+        if data[0] == SpiCmd.READ_STATUS and data[1] == StatusIdx.FIFO_FLAGS:
+            return [0, 0, next(rx_seq, 0x00)]
+        if data[0] == SpiCmd.POP_RX:
+            return [0, 0, next(pop_vals)]
+        return [0] * len(data)
+
+    assert demo_i2c_bidir_read(MatchWireHost(i2c_xfer), 0x50, 0x10, read_len=2, max_polls=5) == [0xAA, 0x55]
+    with pytest.raises(RuntimeError):
+        demo_i2c_bidir_read(
+            MatchWireHost(lambda data: [0] * len(data)), 0x50, 0x10, read_len=1, max_polls=3
+        )
+
+    # bringup_check error paths: wrong WHOAMI, STICKY_ERR != 0, RUN_WDOG != 0, stalled timestamp
+    class _StubBoard:
+        def __init__(self, whoami=WHOAMI_MAGIC, sticky=0, wdog=0, stall_ts=False):
+            self._whoami = whoami
+            self._sticky = sticky
+            self._wdog = wdog
+            self._stall_ts = stall_ts
+            self._ts_calls = 0
+
+            class _Pin:
+                def __init__(self, v=0):
+                    self.value = v
+
+            self.ui_in = _Pin(0x02)
+            self.uo_out = _Pin(0x00)
+            self._tx_bits = []
+            self._resp = []
+            self._bit_pos = 0
+            self._prev_sclk = 0
+            self._prev_cs = 1
+
+        def _drive(self):
+            v = self.ui_in.value
+            sclk, cs_n, mosi = v & 1, (v >> 1) & 1, (v >> 2) & 1
+            if cs_n:
+                self._tx_bits = []
+                self._bit_pos = 0
+                self.uo_out.value = 0
+            else:
+                if self._prev_cs == 1:
+                    self._tx_bits = []
+                    self._bit_pos = 0
+                    self._resp = []
+                if sclk == 1 and self._prev_sclk == 0:
+                    self._tx_bits.append(mosi)
+                    if len(self._tx_bits) == 16:
+                        cmd = int("".join(str(b) for b in self._tx_bits[:8]), 2)
+                        addr = int("".join(str(b) for b in self._tx_bits[8:16]), 2)
+                        resp = 0
+                        if cmd == SpiCmd.READ_STATUS:
+                            if addr == StatusIdx.WHOAMI:
+                                resp = self._whoami
+                            elif addr == StatusIdx.STICKY_ERR:
+                                resp = self._sticky
+                            elif addr == StatusIdx.RUN_WDOG:
+                                resp = self._wdog
+                            elif addr == StatusIdx.TIMESTAMP_LO:
+                                self._ts_calls += 1
+                                resp = 0x10 if self._stall_ts else (0x10 + self._ts_calls)
+                        self._resp = [0, 0, resp]
+                if sclk == 0 and self._prev_sclk == 1:
+                    self._bit_pos += 1
+                bi, bti = self._bit_pos // 8, 7 - (self._bit_pos % 8)
+                self.uo_out.value = ((self._resp[bi] >> bti) & 1) if bi < len(self._resp) else 0
+            self._prev_sclk = sclk
+            self._prev_cs = cs_n
+
+    def _run_bringup_with(board):
+        orig_ui = board.ui_in
+
+        class _HookPin:
+            @property
+            def value(self):
+                return orig_ui.value
+
+            @value.setter
+            def value(self, x):
+                orig_ui.value = x
+                board._drive()
+
+        board.ui_in = _HookPin()
+        return bringup_check(board, clock_hz=10_000_000)
+
+    with pytest.raises(RuntimeError):
+        _run_bringup_with(_StubBoard(whoami=0x00))
+    with pytest.raises(RuntimeError):
+        _run_bringup_with(_StubBoard(sticky=0x01))
+    with pytest.raises(RuntimeError):
+        _run_bringup_with(_StubBoard(wdog=0x10))
+    with pytest.raises(RuntimeError):
+        _run_bringup_with(_StubBoard(stall_ts=True))

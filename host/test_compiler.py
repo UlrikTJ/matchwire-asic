@@ -98,33 +98,7 @@ def test_on_any_collapses_power_of_2_states_via_state_mask():
     assert abort_u["key_fields"]["state"] == 4
     assert abort_u["key_fields"]["state_mask"] == 0x1C
 
-    # Regression checks: (1) IDLE in on_any aligns at base=0 (mask=0x1E);
-    # (2) reordered on_any still collapses (sorted(ids)); (3) continue (not break) if a large group cannot place;
-    # (4) to_mermaid filters unreachable states and expands state-wildcard rules across reachable states.
-    b2 = ProtocolBuilder("aligned_edge_cases", bank_capacity=12)
-    b2.on_any(["IDLE", "ARM"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="reset_idle_or_arm")
-    b2.on("IDLE", in_b_fall=0, tx_valid=1).do(out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0).goto("ARM")
-    b2.on("IDLE", in_b_fall=0).do(out_a=OutOp.DRIVE_1).goto("IDLE")
-    b2.on("ARM", in_b_fall=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("RUN_0")
-    b2.on("RUN_0", in_b_fall=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("RUN_1")
-    b2.on("RUN_1", in_b_fall=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
-    # Reordered 2-state group [RUN_1, RUN_0]
-    b2.on_any(["RUN_1", "RUN_0"], in_a_rise=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="reordered_pair")
-    # Force fallback rules after abort_all so reordered group doesn't overlap RUN_* -> test clean subset
-    b3 = ProtocolBuilder("reordered_and_continue", bank_capacity=24)
-    b3._aligned_groups.append(tuple(f"BIG_{i}" for i in range(16)))  # too large once S0=IDLE + WAIT uses 1..15 slots, or check 32!
-    b3.on("IDLE", tx_valid=1).do(timer=TimerOp.LOAD_T0).goto("X0")
-    b3.on("IDLE").do(out_a=OutOp.DRIVE_1).goto("IDLE")
-    b3.on_any(["X0", "X1", "X2", "X3"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="x_abort")
-    b3.on_any(["X3", "X1", "X2", "X0"], in_b_fall=0, in_a_rise=1).do(out_a=OutOp.DRIVE_0).goto("IDLE", name="x_reordered")
-    b3.on("X0", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X1")
-    b3.on("X1", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X2")
-    b3.on("X2", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X3")
-    b3.on("X3", in_b_fall=0, in_a_rise=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
-    # Fill 17 dummy states so 16-state BIG group fails placement, proving continue still aligns 4-state X0..X3
-    for i in range(17):
-        b3._register_state(f"FILL_{i}")
-    # Also test IDLE-aligned compile
+    # 1. IDLE in on_any aligns at base=0 (mask=0x1E)
     b_idle = ProtocolBuilder("idle_pair", bank_capacity=12)
     b_idle.on_any(["ARM", "IDLE"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE")
     b_idle.on("IDLE", in_b_fall=0, tx_valid=1).do(out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0).goto("ARM")
@@ -134,14 +108,23 @@ def test_on_any_collapses_power_of_2_states_via_state_mask():
     assert c_idle.state_map["IDLE"] == 0 and c_idle.state_map["ARM"] == 1
     assert unpack_rule(c_idle.rules[0])["key_fields"]["state_mask"] == 0x1E
 
-    # Reordered on_any + continue despite 16-state BIG failure (uses remaining aligned block at 16? 16..31 fits 16! Use 32-state impossible group!)
-    b3._aligned_groups = [tuple(f"BIG_{i}" for i in range(32)), ("X0", "X1", "X2", "X3")]
-    b3._states_order = [s for s in b3._states_order if not s.startswith("FILL_")]
+    # 2. Reordered on_any still collapses (sorted ids) and continues past an unplaceable 32-state group
+    b3 = ProtocolBuilder("reordered_and_continue", bank_capacity=24)
+    b3._aligned_groups.append(tuple(f"BIG_{i}" for i in range(32)))
+    b3.on("IDLE", tx_valid=1).do(timer=TimerOp.LOAD_T0).goto("X0")
+    b3.on("IDLE").do(out_a=OutOp.DRIVE_1).goto("IDLE")
+    b3.on_any(["X0", "X1", "X2", "X3"], in_b_fall=1).do(out_a=OutOp.HI_Z).goto("IDLE", name="x_abort")
+    b3.on_any(["X3", "X1", "X2", "X0"], in_b_fall=0, in_a_rise=1).do(out_a=OutOp.DRIVE_0).goto("IDLE", name="x_reordered")
+    b3.on("X0", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X1")
+    b3.on("X1", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X2")
+    b3.on("X2", in_b_fall=0, in_a_rise=0, timer_zero=1).do(timer=TimerOp.LOAD_T0).goto("X3")
+    b3.on("X3", in_b_fall=0, in_a_rise=0, timer_zero=1).do(out_a=OutOp.DRIVE_1).goto("IDLE")
     c3 = b3.compile()
     assert len(c3.rules) == 8
+    assert unpack_rule(c3.rules[2])["key_fields"]["state_mask"] == 0x1C
     assert unpack_rule(c3.rules[3])["key_fields"]["state_mask"] == 0x1C
 
-    # Mermaid filters unreachable state edges & expands state wildcard
+    # 3. Mermaid filters unreachable state edges & expands state wildcard
     masked_with_gap = [
         pack_rule(*pack_key(state=0, tx_valid=1), next_state=2),
         pack_rule(*pack_key(state=2, state_mask=0x1E, in_b_fall=1), next_state=0),
@@ -149,7 +132,11 @@ def test_on_any_collapses_power_of_2_states_via_state_mask():
     ]
     mm = to_mermaid(masked_with_gap)
     assert "S3" not in mm and "S2" in mm
-    wild_rule = [pack_rule(*pack_key(state=0, tx_valid=1), next_state=1), pack_rule(*pack_key(in_a_rise=1), next_state=0), pack_rule(*pack_key(state=1, in_a_rise=0, timer_zero=1), next_state=0)]
+    wild_rule = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1),
+        pack_rule(*pack_key(in_a_rise=1), next_state=0),
+        pack_rule(*pack_key(state=1, in_a_rise=0, timer_zero=1), next_state=0),
+    ]
     mm_w = to_mermaid(wild_rule)
     assert 'S1 -->|"r1:' in mm_w
 
@@ -182,9 +169,25 @@ def test_negative_verifier_catches_bugs():
     r_race = verify_rules(bidir_bad, VerifyConfig(12, bidir_pin_a=True))
     assert any("2-FF self-readback" in w for w in r_race.warnings)
 
+    # 5. Bidirectional readback with timer_zero=1 but no timer reload in prior rule
+    bidir_no_reload = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.HI_Z, timer=TimerOp.AUTO_DEC),
+        pack_rule(*pack_key(state=1, timer_zero=1, in_a=1), next_state=0, out_a=OutOp.DRIVE_0),
+    ]
+    r_no_reload = verify_rules(bidir_no_reload, VerifyConfig(12, t0=5, bidir_pin_a=True))
+    assert any("2-FF self-readback" in w for w in r_no_reload.warnings)
+
+    # 6. Active-HIGH DriveSrBit on open-drain pin without od_mask_enabled
+    od_sr = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.DRIVE_SR_BIT),
+        pack_rule(*pack_key(state=1), next_state=0, out_a=OutOp.DRIVE_0),
+    ]
+    r_od = verify_rules(od_sr, VerifyConfig(12, open_drain_a=True, od_mask_enabled=False))
+    assert any("Open-drain hazard on outA" in w for w in r_od.warnings)
+
 
 def test_disassemble_and_verify_all_34_verified_bitstreams(capsys):
-    bundle_path = os.path.join("host", "verified_bitstreams.json")
+    bundle_path = os.path.join(os.path.dirname(__file__), "verified_bitstreams.json")
     bundle = load_bitstream_bundle(bundle_path)
     assert len(bundle["protocols"]) == 34
 

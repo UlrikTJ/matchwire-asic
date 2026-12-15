@@ -154,11 +154,13 @@ def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_0
                 raise RuntimeError("Timed out waiting for Engine 0 TX FIFO space")
 
 
-def demo_photonic_coincidence(host, bundle, in_a_sel=8, in_b_sel=9):
+def demo_photonic_coincidence(
+    host, bundle, in_a_sel=8, in_b_sel=9, window_cycles=10, strobe_cycles=6
+):
     """Configure Engine 0 as a single-cycle coincidence trigger on ui_in[3] & ui_in[4] -> uo_out[2]."""
     host.set_run_merge(run_mask=0)
     host.load_verified_protocol(0, bundle, "photonic_coincidence")
-    host.configure_engine(0, t0=1, in_a_sel=in_a_sel, in_b_sel=in_b_sel)
+    host.configure_engine(0, t0=window_cycles, t1=strobe_cycles, in_a_sel=in_a_sel, in_b_sel=in_b_sel)
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA
     host.set_run_merge(run_mask=0x01)
 
@@ -180,7 +182,7 @@ def demo_i2c_bidir_read(
     else:
         host.load_program(0, i2c_master_bidir_1x48_rules(), rules_per_bank=12)
 
-    quarter_period = max(2, int(round(clock_hz / (4.0 * i2c_hz))) - 1)
+    quarter_period = max(3, int(round(clock_hz / (4.0 * i2c_hz))) - 1)
     host.set_open_drain_mask(0x03)  # uio[0]=SDA, uio[1]=SCL open-drain enforced at pad edge
     host.route_uio_out(0, 0)        # uio[0] <- E0.outA (SDA)
     host.route_uio_out(1, 1)        # uio[1] <- E0.outB (SCL)
@@ -233,7 +235,16 @@ def demo_i2c_target_slave(host, bundle, dev_addr_7bit=0x42, t0_wait=5, sda_pin=0
 
 
 def demo_spi_snoop_fault(
-    host, bundle, target_opcode=0xA5, trigger_cycles=3, mosi_pin=0, sclk_pin=1, glitch_pin=2
+    host,
+    bundle,
+    target_opcode=0xA5,
+    trigger_cycles=3,
+    glitch_cycles=5,
+    snoop_timeout=80,
+    mosi_pin=0,
+    sclk_pin=1,
+    glitch_pin=2,
+    trigger_uo_pin=None,
 ):
     """Arm E0 as an SPI opcode snooper firing ev_bus[0] into E1 open-drain glitch injector."""
     host.set_run_merge(run_mask=0)
@@ -241,11 +252,19 @@ def demo_spi_snoop_fault(
     host.load_verified_protocol(1, bundle, "fault_injector")
     host.set_open_drain_mask(1 << glitch_pin)
     host.route_uio_out(glitch_pin, 3)  # uio[glitch_pin] <- E1.outA
+    if trigger_uo_pin is not None:
+        host.route_uo_out(trigger_uo_pin, 4)  # uo_out[2+trigger_uo_pin] <- E1.outB
     host.configure_engine(
-        0, n_cfg=7, const_cfg=target_opcode & 0xFF, in_a_sel=mosi_pin, in_b_sel=sclk_pin, msb_first=True
+        0,
+        t0=snoop_timeout,
+        n_cfg=7,
+        const_cfg=target_opcode & 0xFF,
+        in_a_sel=mosi_pin,
+        in_b_sel=sclk_pin,
+        msb_first=True,
     )
     host.set_match_mode(0, sr_eq_mode=True)
-    host.configure_engine(1, t0=trigger_cycles, ev_in0=0)
+    host.configure_engine(1, t0=trigger_cycles, t1=glitch_cycles, ev_in0=0, ev_in1=1)
     host.set_run_merge(run_mask=0x03)
 
 

@@ -131,7 +131,8 @@ module bank_ganging_formal (
     end
   end
 
-  // 7. Monolithic 48-rule shadow TCAM equivalence check in BMC
+  // 7. Monolithic 48-rule shadow TCAM check in depth-5 BMC (up to 4 sequential rule writes;
+  // full 2^3312-state unbounded equivalence is proved by Yosys equiv_proofs.ys)
 `ifdef BMC_EQUIV
   reg [19:0] f_kv    [0:47];
   reg [19:0] f_km    [0:47];

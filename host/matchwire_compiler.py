@@ -395,6 +395,7 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
             ns = p_af["next_state"]
             if ns not in reachable or p_af[out_key] == OutOp.HOLD:
                 continue
+            reloaded_timer = p_af["timer"] in (TimerOp.LOAD_T0, TimerOp.LOAD_T1)
             timer_wait = None
             if p_af["timer"] == TimerOp.LOAD_T0 and cfg.t0 is not None:
                 timer_wait = cfg.t0 + 1
@@ -406,10 +407,10 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
                 nv, nm = n_cube
                 if (nm & ch_mask) != 0 or dp_reads(n_af):
                     gated = ((nm >> 11) & 1) != 0 and ((nv >> 11) & 1) == 1
-                    if not gated:
+                    if not gated or not reloaded_timer:
                         warnings.append(
                             f"Bidirectional 2-FF self-readback hazard on {ch_name}: {label(p_idx)} modifies "
-                            f"{ch_name} and enters state {ns} where {label(n_idx)} reads {ch_name} without waiting on timerZero=1."
+                            f"{ch_name} and enters state {ns} where {label(n_idx)} reads {ch_name} without reloading timer and waiting on timerZero=1."
                         )
                     elif timer_wait is not None and timer_wait < 4:
                         warnings.append(
@@ -425,7 +426,13 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
     def check_open_drain(ch_name, out_key):
         if not cfg.od_mask_enabled:
             for idx, _kv, _km, _c, _a, af in parsed:
-                if af[out_key] in (OutOp.DRIVE_1, OutOp.TOGGLE):
+                if af[out_key] in (
+                    OutOp.DRIVE_1,
+                    OutOp.TOGGLE,
+                    OutOp.DRIVE_SR_BIT,
+                    OutOp.DRIVE_INV_SR,
+                    OutOp.DRIVE_IN_A,
+                ):
                     warnings.append(
                         f"Open-drain hazard on {ch_name}: {label(idx)} emits active HIGH/TOGGLE ({af[out_key]}) with od_mask_enabled=False."
                     )
@@ -436,11 +443,11 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
         check_open_drain("outB", "out_b")
 
     info.append(
-        f"Checked {len(rules_bytes)} rule slot(s) ({len(parsed)} valid) across {len(reachable)} reachable state(s)."
+        f"Checked {len(rules_bytes)} rule slot(s) ({len(parsed)} valid) across {len(reachable)} reachable FSM state(s)."
     )
     info.append("Bounded reaction latency: 1 cycle internal (20 ns @ 50 MHz), 3 cycles synchronized pin-to-pin (60 ns @ 50 MHz).")
     if cfg.pin_safety_checked:
-        info.append("Pad-edge open-drain guard + watchdog timeout interlock verified active.")
+        info.append("Pad-edge open-drain guard + watchdog timeout interlock configured in VerifyConfig.")
 
     return VerifyReport(
         errors=errors,
@@ -793,6 +800,7 @@ def main(argv=None):
 
     bundle = load_bitstream_bundle(args.bundle)
     pids = [args.protocol] if args.protocol else list(bundle["protocols"].keys())
+    any_failure = False
     for pid in pids:
         rules, meta = extract_protocol_rules(bundle, pid)
         sr_eq = bool(meta.get("sr_eq_mode", False))
@@ -803,10 +811,11 @@ def main(argv=None):
             status = "PASS (STRICT)" if rep.is_strict_clean else ("WARN" if rep.is_clean else "FAIL")
             print(f"[{status}] states={len(rep.reachable_states)} rules={len(rules)}/{meta['bank_capacity']}")
             for w in rep.warnings:
+                any_failure = True
                 print(f"  [WARN] {w}")
             for e in rep.errors:
+                any_failure = True
                 print(f"  [ERR]  {e}")
-                return 1
         if args.mermaid:
             print(
                 to_mermaid(
@@ -816,7 +825,7 @@ def main(argv=None):
                     reachable_states=rep.reachable_states,
                 )
             )
-    return 0
+    return 1 if any_failure else 0
 
 
 if __name__ == "__main__":

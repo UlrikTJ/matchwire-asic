@@ -1534,12 +1534,12 @@ object Protocols {
   }
 
   /**
-   * 23-Rule CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Bitwise Arbitration (fits in 2x24 ganged banks).
+   * 24-Rule CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Bitwise Arbitration (fits in 2x24 ganged banks).
    * Requires odMask on outA/inA, msbFirst=1, nrziRxMode=1 (OffMatchMode=0x04 so AuxOp.LoadAuxCfg snapshots
    * lastSampledBit without shifting sr), nCfg=7, auxCfg=3 (5 consecutive identical bits), T0 >= 3, T1 >= 3.
+   * Every nominal and stuffed bit cell lasts an exact, jitter-free (T0 + T1 + 2) cycles (12 cycles for T0=7, T1=3),
+   * and the final data bit holds through its full SEG2 before EOF_REL releases open-drain HiZ.
    * Immediately releases open-drain output and pulses Ev0 if a competing node pulls dominant during a recessive bit.
-   * Note: if a 5th identical bit falls on the final transmitted bit, `can_fifth_eof` transitions straight to
-   * recessive `EOF_WAIT` without an extra trailing stuff state (assuming normal Bosch CAN EOF follows).
    */
   def can20aTxArb2x24Rules(): Seq[Rule] = {
     val IDLE             = 0
@@ -1553,6 +1553,7 @@ object Protocols {
     val STUFF_DOM_SAMPLE = 8
     val EOF_WAIT         = 9
     val ARB_BACKOFF      = 10
+    val EOF_REL          = 11
     Seq(
       Rule(Key(state = Some(IDLE), txValid = Some(1), inA = Some(1)),
            Act(SOF_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0,
@@ -1568,43 +1569,43 @@ object Protocols {
            Act(BIT_REC_SAMPLE, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "can_drive_rec"),
       Rule(Key(state = Some(BIT_DOM_SAMPLE), timerZero = Some(1)),
-           Act(BIT_CHECK),
+           Act(BIT_CHECK, timer = TimerOp.LoadT1),
            name = "can_dom_ok"),
       Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
            Act(ARB_BACKOFF, outA = OutOp.HiZ, timer = TimerOp.LoadT0, evOut = EvOutOp.FireEv0),
            name = "can_rec_arb_lost"),
       Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
-           Act(BIT_CHECK),
+           Act(BIT_CHECK, timer = TimerOp.LoadT1),
            name = "can_rec_won"),
 
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(0)),
-           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.LoadAuxCfg),
+           Act(SEG2_NEXT, timer = TimerOp.AutoDec, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.LoadAuxCfg),
            name = "can_diff_mid"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(1), txValid = Some(1)),
-           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
+           Act(SEG2_NEXT, timer = TimerOp.AutoDec, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
            name = "can_diff_next_byte"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(0), cntZero = Some(1), txValid = Some(0)),
-           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           Act(EOF_WAIT, timer = TimerOp.AutoDec, aux = AuxOp.LoadAuxCfg),
            name = "can_diff_eof"),
 
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(0)),
-           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.Dec),
+           Act(SEG2_NEXT, timer = TimerOp.AutoDec, cnt = CntOp.Dec, sr = SrOp.Shift, aux = AuxOp.Dec),
            name = "can_same_mid"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1), txValid = Some(1)),
-           Act(SEG2_NEXT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.Dec),
+           Act(SEG2_NEXT, timer = TimerOp.AutoDec, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.Dec),
            name = "can_same_next_byte"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(0), cntZero = Some(1), txValid = Some(0)),
-           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           Act(EOF_WAIT, timer = TimerOp.AutoDec),
            name = "can_same_eof"),
 
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(0)),
-           Act(SEG2_STUFF, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift),
+           Act(SEG2_STUFF, timer = TimerOp.AutoDec, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "can_fifth_mid"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(1)),
-           Act(SEG2_STUFF, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           Act(SEG2_STUFF, timer = TimerOp.AutoDec, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
            name = "can_fifth_next_byte"),
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(0)),
-           Act(EOF_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           Act(EOF_WAIT, timer = TimerOp.AutoDec),
            name = "can_fifth_eof"),
 
       Rule(Key(state = Some(SEG2_STUFF), timerZero = Some(1), inA = Some(0)),
@@ -1624,6 +1625,9 @@ object Protocols {
            name = "can_stuff_dom_ok"),
 
       Rule(Key(state = Some(EOF_WAIT), timerZero = Some(1)),
+           Act(EOF_REL, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "can_eof_rel"),
+      Rule(Key(state = Some(EOF_REL), timerZero = Some(1)),
            Act(IDLE, evOut = EvOutOp.FireHostIrq),
            name = "can_eof_done"),
       Rule(Key(state = Some(ARB_BACKOFF), timerZero = Some(1)),

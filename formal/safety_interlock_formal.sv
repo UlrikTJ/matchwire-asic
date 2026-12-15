@@ -146,8 +146,12 @@ module safety_interlock_formal (
   );
 
 `ifdef FORMAL
-  reg f_past_valid = 1'b0;
-  always @(posedge clock) f_past_valid <= 1'b1;
+  reg       f_past_valid = 1'b0;
+  reg [1:0] f_past_cnt   = 2'd0;
+  always @(posedge clock) begin
+    f_past_valid <= 1'b1;
+    if (f_past_cnt < 2'd2) f_past_cnt <= f_past_cnt + 2'd1;
+  end
 
   integer p;
   always @(*) begin
@@ -159,6 +163,29 @@ module safety_interlock_formal (
         assert (!(io_uioOe[p] && io_uioOut[p]));
       end
     end
+
+    // Functional liveness + open-drain equivalence on uio[0] when routed to E0.outA
+    if (io_uioOutSel_0 == 4'd0) begin
+      if (io_odMask[0]) begin
+        assert (!io_uioOut[0]);
+        assert (io_uioOe[0] == (io_engOutA_0_oe && !io_engOutA_0_v));
+      end else begin
+        assert (io_uioOut[0] == io_engOutA_0_v);
+        assert (io_uioOe[0] == io_engOutA_0_oe);
+      end
+    end
+
+    // Edge mutual exclusion & edge-implies-level consistency across all 4 engines
+    assert (!(io_engInARise_0 && io_engInAFall_0));
+    assert (!(io_engInARise_1 && io_engInAFall_1));
+    assert (!(io_engInARise_2 && io_engInAFall_2));
+    assert (!(io_engInARise_3 && io_engInAFall_3));
+    assert (!(io_engInBRise_0 && io_engInBFall_0));
+    assert (!(io_engInBRise_1 && io_engInBFall_1));
+    assert (!(io_engInBRise_2 && io_engInBFall_2));
+    assert (!(io_engInBRise_3 && io_engInBFall_3));
+    if (io_engInARise_0) assert (io_engInA_0);
+    if (io_engInAFall_0) assert (!io_engInA_0);
 
     // Push-pull dedicated output Hi-Z safely drives 0
     if (io_uoOutSel_0 >= 4'd14) assert (!io_protoUoOut[0]);
@@ -182,8 +209,15 @@ module safety_interlock_formal (
       if (io_inBSel_3 <= 4'd12) begin assert (!io_engInB_3 && !io_engInBRise_3 && !io_engInBFall_3); end
     end
 
-    // Cover an open-drain pin transitioning between drive-0 and Hi-Z while engine 0 or 3 requests DRIVE_1
-    cover (f_past_valid && !reset && io_odMask[0] && (io_uioOutSel_0 == 4'd0) && io_engOutA_0_oe && io_engOutA_0_v && !io_uioOe[0]);
+    // Unbounded 2-FF input synchronizer latency contract on uio_in[0] -> engInA[0]
+    if ((f_past_cnt == 2'd2) && !$past(reset, 1) && !$past(reset, 2) && (io_inASel_0 == 4'd0)) begin
+      assert (io_engInA_0 == $past(io_protoUioIn[0], 2));
+    end
+
+    // Cover open-drain Drive0 pulling low, masked Drive1 -> Hi-Z, and a 2-cycle Drive0 -> Drive1 transition
+    cover (f_past_valid && !reset && io_odMask[0] && (io_uioOutSel_0 == 4'd0) && io_engOutA_0_oe && !io_engOutA_0_v && io_uioOe[0] && !io_uioOut[0]);
+    cover (f_past_valid && !reset && !$past(reset) && io_odMask[0] && (io_uioOutSel_0 == 4'd0) &&
+           $past(io_uioOe[0] && !io_uioOut[0]) && io_engOutA_0_oe && io_engOutA_0_v && !io_uioOe[0]);
     cover (f_past_valid && !reset && io_odMask[7] && (io_uioOutSel_7 == 4'd9) && io_engOutA_3_oe && io_engOutA_3_v && !io_uioOe[7]);
   end
 `endif

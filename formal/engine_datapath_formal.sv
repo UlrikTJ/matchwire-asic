@@ -135,6 +135,9 @@ module engine_datapath_formal (
       assert (io_liveKey[12]   == (dbg_bitcnt == 4'd0));
       assert (io_liveKey[17]   == (dbg_aux == 4'd0));
       assert (io_liveKey[4:0]  == io_stateOut);
+      assert (io_liveKey[10:5] == {io_inBFall, io_inBRise, io_inB, io_inAFall, io_inARise, io_inA});
+      assert (io_liveKey[15]   == (io_msbFirst ? dbg_sr[7] : dbg_sr[0]));
+      assert (io_liveKey[19:18] == io_evIn);
       if (io_srEqMode) begin
         assert (io_liveKey[14] == ((dbg_sr[7:1] == io_constCfg[7:1]) &&
                                    (io_srEq7Bit || (dbg_sr[0] == io_constCfg[0]))));
@@ -156,6 +159,9 @@ module engine_datapath_formal (
       if (!$past(reset) && $past(f_wdog_trip)) begin
         assert (io_wdogFault);
         assert (io_irqOut);
+      end
+      if (!$past(reset) && $past(io_clearSticky) && !$past(f_wdog_trip)) begin
+        assert (!io_wdogFault);
       end
     end
   end

@@ -48,15 +48,18 @@ module tcam_bank_formal (
       assert (io_action == 28'd0);
     end
 
-    // Unbounded write-lock immutability: locked bank ignores writes
-    if (f_past_valid && !reset && !$past(reset) && $past(io_locked) && (io_liveKey == $past(io_liveKey))) begin
+    // Unbounded write-lock & idle-write immutability: locked bank or non-write ignores writes
+    if (f_past_valid && !reset && !$past(reset) &&
+        ($past(io_locked) || !$past(io_wrEn) || ($past(io_wrIdx) >= 4'd12)) &&
+        (io_liveKey == $past(io_liveKey))) begin
       assert (io_hit == $past(io_hit));
       assert (io_matchedIdx == $past(io_matchedIdx));
       assert (io_action == $past(io_action));
     end
   end
 
-  // Shadow model in BMC verifying lowest-index priority resolution across all 12 wildcard rules
+  // Shadow model in depth-5 BMC verifying lowest-index priority resolution across up to 4 sequential rule writes
+  // (Full 2^828-state unbounded equivalence across all 12 rules is proved by Yosys equiv_proofs.ys)
 `ifdef BMC_PRIO
   reg [19:0] f_kv    [0:11];
   reg [19:0] f_km    [0:11];
