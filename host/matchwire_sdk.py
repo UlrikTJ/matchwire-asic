@@ -519,4 +519,4 @@ class MatchWireHost:
         if count == 1:
             return [self.pop_rx(engine_idx)]
         cmd = [SpiCmd.POP_RX, engine_idx & 0x03] + [0x01] * (count - 1) + [0x00]
-        return self._xfer(cmd)[2:]
+        return list(self._xfer(cmd)[2:])

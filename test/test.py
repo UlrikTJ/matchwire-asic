@@ -141,7 +141,7 @@ async def pop_rx_burst(spi, eng, count):
     if count == 1:
         return [(await spi_xfer(spi, [CMD_POP_RX, eng & 0x03, 0x00]))[-1]]
     resp = await spi_xfer(spi, [CMD_POP_RX, eng & 0x03] + [0x01] * (count - 1) + [0x00])
-    return resp[2:]
+    return list(resp[2:])
 
 
 async def load_program(spi, rules, rules_per_bank=12, bank=0):
