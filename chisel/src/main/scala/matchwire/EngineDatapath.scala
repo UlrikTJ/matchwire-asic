@@ -62,6 +62,8 @@ class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false, val 
     val hostTxPush  = Input(Bool())
     val hostTxData  = Input(UInt(8.W))
     val hostRxPop   = Input(Bool())
+    val flushTx     = Input(Bool())
+    val flushRx     = Input(Bool())
     val hostRxData  = Output(UInt(8.W))
     val txReady     = Output(Bool())
     val rxValid     = Output(Bool())
@@ -99,9 +101,11 @@ class EngineDatapath(val fifoDepth: Int = 4, val hasCrc32: Boolean = false, val 
 
   txFifo.io.push        := io.hostTxPush
   txFifo.io.pushData    := io.hostTxData
+  txFifo.io.flush       := io.flushTx
   txFifo.io.clearSticky := io.clearSticky
 
   rxFifo.io.pop         := io.hostRxPop
+  rxFifo.io.flush       := io.flushRx
   rxFifo.io.clearSticky := io.clearSticky
 
   // Pre-registered zero flags remove 16-bit/4-bit NOR trees from the TCAM slow-corner path

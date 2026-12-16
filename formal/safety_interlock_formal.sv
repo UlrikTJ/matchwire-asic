@@ -63,6 +63,7 @@ module safety_interlock_formal (
   wire       io_engInB_0, io_engInB_1, io_engInB_2, io_engInB_3;
   wire       io_engInBRise_0, io_engInBRise_1, io_engInBRise_2, io_engInBRise_3;
   wire       io_engInBFall_0, io_engInBFall_1, io_engInBFall_2, io_engInBFall_3;
+  wire [12:0] io_syncPins;
 
   PinCrossbarSafety dut (
       .clock          (clock),
@@ -142,7 +143,8 @@ module safety_interlock_formal (
       .io_engInBFall_0(io_engInBFall_0),
       .io_engInBFall_1(io_engInBFall_1),
       .io_engInBFall_2(io_engInBFall_2),
-      .io_engInBFall_3(io_engInBFall_3)
+      .io_engInBFall_3(io_engInBFall_3),
+      .io_syncPins    (io_syncPins)
   );
 
 `ifdef FORMAL
@@ -198,6 +200,7 @@ module safety_interlock_formal (
 
   always @(posedge clock) begin
     if (f_past_valid && $past(reset)) begin
+      assert (io_syncPins == 13'd0);
       if (io_inASel_0 <= 4'd12) begin assert (!io_engInA_0 && !io_engInARise_0 && !io_engInAFall_0); end
       if (io_inASel_1 <= 4'd12) begin assert (!io_engInA_1 && !io_engInARise_1 && !io_engInAFall_1); end
       if (io_inASel_2 <= 4'd12) begin assert (!io_engInA_2 && !io_engInARise_2 && !io_engInAFall_2); end
@@ -209,9 +212,12 @@ module safety_interlock_formal (
       if (io_inBSel_3 <= 4'd12) begin assert (!io_engInB_3 && !io_engInBRise_3 && !io_engInBFall_3); end
     end
 
-    // Unbounded 2-FF input synchronizer latency contract on uio_in[0] -> engInA[0]
-    if ((f_past_cnt == 2'd2) && !$past(reset, 1) && !$past(reset, 2) && (io_inASel_0 == 4'd0)) begin
-      assert (io_engInA_0 == $past(io_protoUioIn[0], 2));
+    // Unbounded 2-FF input synchronizer latency contract on uio_in[0] -> engInA[0] and syncPins
+    if ((f_past_cnt == 2'd2) && !$past(reset, 1) && !$past(reset, 2)) begin
+      assert (io_syncPins == $past({io_protoUiIn, io_protoUioIn}, 2));
+      if (io_inASel_0 == 4'd0) begin
+        assert (io_engInA_0 == $past(io_protoUioIn[0], 2));
+      end
     end
 
     // Cover open-drain Drive0 pulling low, masked Drive1 -> Hi-Z, and a 2-cycle Drive0 -> Drive1 transition

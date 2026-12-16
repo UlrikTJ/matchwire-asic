@@ -189,10 +189,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.commitRule((2 << 4) | 0, Rule(Key(state = Some(0)), Act(3)))
       spi.commitRule((2 << 4) | 1, Rule(Key(state = Some(3)), Act(3)))
       for (partial <- Seq(0x41, 0x51, 0x61)) {
+        spi.writeCfg(CfgAddr.RunMerge, 0x00)
         spi.writeCfg(CfgAddr.RunMerge, partial)
         dut.clock.step(3)
         spi.readStatus(StatusIdx.Eng0State) should be (0)
       }
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
       spi.writeCfg(CfgAddr.RunMerge, 0x71)
       dut.clock.step(3)
       spi.readStatus(StatusIdx.Eng0State) should be (3)
@@ -2574,6 +2576,118 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.popRxBurst(2, 4) should be (Seq(0x37, 0xff, 0xa8, 0x3f))
       (spi.readStatus(StatusIdx.FifoFlags) & 0x40) should be (0)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "support v1.4 version ID, merge write-lock, W1C IrqSticky, FlushFifo, UioIn, OffEvPinSel 4-input matching, and 16-bit EvCnt" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      // 1. Read-only silicon version ID + live 2-FF UioIn pin readback
+      spi.readStatus(StatusIdx.Version) should be (VersionMagic)
+      spi.setUioIn(0xa5)
+      dut.clock.step(3)
+      spi.readStatus(StatusIdx.UioIn) should be (0xa5)
+
+      // 2. Unbypassable RUN_MERGE write-lock
+      spi.loadProgram(0, Seq(Rule(Key(state = Some(0)), Act(0))))
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // merge01=1, runEn[0]=1
+      dut.clock.step(2)
+      spi.readStatus(StatusIdx.RunWdog) should be (0x01)
+
+      // Illegal live un-merge (0x11 -> 0x01) must be rejected & set writeLockedErr
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x80)
+      spi.readStatus(StatusIdx.RunWdog) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearSticky, 0x01)
+
+      // Legal halt + un-merge in one write (0x11 -> 0x00), then illegal live merge (0x01 -> 0x11)
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x00)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // rejected
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x80)
+      spi.writeCfg(CfgAddr.ClearSticky, 0x01)
+
+      // Legal Bank 2+3 hot-swap while E0 runs alone (0x01 -> 0x25)
+      spi.writeCfg(CfgAddr.RunMerge, 0x25)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x00)
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+
+      // Illegal stealing of running E1's bank (0x02 -> 0x11) and live 1x48 partial un-merge (0x71 -> 0x51)
+      spi.writeCfg(CfgAddr.RunMerge, 0x02)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x80)
+      spi.writeCfg(CfgAddr.ClearSticky, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+      spi.writeCfg(CfgAddr.RunMerge, 0x71)
+      spi.writeCfg(CfgAddr.RunMerge, 0x51)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x80) should be (0x80)
+      spi.writeCfg(CfgAddr.ClearSticky, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+
+      // 3. Explicit FlushFifo (TX + RX) + W1C IrqSticky + 16-bit EvCnt + OffEvPinSel (4-input engine)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x5c)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x10)     // inA=uio[0], inB=uio[1]
+      spi.writeCfg(b0 + CfgAddr.OffEvPinSel, 0x32)  // evIn0=uio[2], evIn1=uio[3]
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)
+      spi.loadProgram(0, Seq(
+        Rule(Key(state = Some(0), inA = Some(1), inB = Some(0), evIn = Some(2)),
+             Act(1, sr = SrOp.LoadConst, fifo = FifoOp.PushRx, evOut = EvOutOp.FireEv0), name = "match4"),
+        Rule(Key(state = Some(1), txValid = Some(1)),
+             Act(1, fifo = FifoOp.PopTx, evOut = EvOutOp.FireEv0), name = "pop_ev"),
+        Rule(Key(state = Some(1), txValid = Some(0)),
+             Act(2, evOut = EvOutOp.FireHostIrq), name = "done_irq"),
+        Rule(Key(state = Some(2)), Act(2), name = "hold")
+      ))
+
+      // Flush E0 8-deep TX FIFO cleanly
+      spi.pushTx(0, Seq(1, 2, 3, 4, 5, 6, 7, 8))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x00) // full
+      spi.writeCfg(CfgAddr.FlushFifo, 0x01)                         // flush TX[0]
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x01) // ready again
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0x00)
+
+      // Enable hardware EvCnt on evBus[0] (clear + enable) and push 2 TX bytes
+      spi.writeCfg(CfgAddr.EvCntCtrl, 0x88)
+      spi.writeCfg(CfgAddr.EvCntCtrl, 0x08)
+      spi.pushTx(0, Seq(0xaa, 0xbb))
+      spi.setUioIn(0x00)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      dut.clock.step(3)
+      spi.readStatus(StatusIdx.Eng0State) should be (0) // non-matching pins stay IDLE
+
+      // Drive uio[3:0] = 4'b1001 -> inA=1, inB=0, evIn=2'b10 -> matches rule 0, drains 2 TX bytes, fires 3 Ev0s + HostIrq
+      spi.setUioIn(0x09)
+      dut.clock.step(12)
+      spi.readStatus(StatusIdx.Eng0State) should be (2)
+      spi.readStatus(StatusIdx.EvCntLo) should be (3)
+      spi.readStatus(StatusIdx.EvCntHi) should be (0)
+
+      // Sticky IRQ held on uo_out[1]; ClearSticky must NOT clear it; wrong W1C bit must NOT clear it
+      spi.readStatus(StatusIdx.IrqSticky) should be (0x01)
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02)
+      spi.writeCfg(CfgAddr.ClearSticky, 0x01)
+      spi.readStatus(StatusIdx.IrqSticky) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x02)
+      spi.readStatus(StatusIdx.IrqSticky) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+      spi.readStatus(StatusIdx.IrqSticky) should be (0x00)
+
+      // E0 pushed 0x5C into RX FIFO -> test FlushFifo RX[0] removes it cleanly -> host_irq drops to 0
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x02) // rxValid IRQ still active
+      spi.writeCfg(CfgAddr.FlushFifo, 0x10)                         // flush RX[0]
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x00)
+      (dut.io.uo_out.peek().litValue.toInt & 0x02) should be (0x00) // all IRQ sources cleared
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0x00)
+
+      // Clear EvCnt via EvCntCtrl[7]
+      spi.writeCfg(CfgAddr.EvCntCtrl, 0x88)
+      spi.readStatus(StatusIdx.EvCntLo) should be (0)
+      spi.readStatus(StatusIdx.EvCntHi) should be (0)
     }
   }
 }

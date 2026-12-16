@@ -34,7 +34,9 @@ module engine_datapath_formal (
     input wire [15:0] io_timestamp,
     input wire        io_hostTxPush,
     input wire [7:0]  io_hostTxData,
-    input wire        io_hostRxPop
+    input wire        io_hostRxPop,
+    input wire        io_flushTx,
+    input wire        io_flushRx
 );
 
   wire [19:0] io_liveKey;
@@ -100,6 +102,8 @@ module engine_datapath_formal (
       .io_hostTxPush   (io_hostTxPush),
       .io_hostTxData   (io_hostTxData),
       .io_hostRxPop    (io_hostRxPop),
+      .io_flushTx      (io_flushTx),
+      .io_flushRx      (io_flushRx),
       .io_hostRxData   (io_hostRxData),
       .io_txReady      (io_txReady),
       .io_rxValid      (io_rxValid),
@@ -162,6 +166,12 @@ module engine_datapath_formal (
       end
       if (!$past(reset) && $past(io_clearSticky) && !$past(f_wdog_trip)) begin
         assert (!io_wdogFault);
+      end
+      if (!$past(reset) && $past(io_flushTx)) begin
+        assert (io_txReady && !io_liveKey[13]);
+      end
+      if (!$past(reset) && $past(io_flushRx)) begin
+        assert (!io_rxValid);
       end
     end
   end

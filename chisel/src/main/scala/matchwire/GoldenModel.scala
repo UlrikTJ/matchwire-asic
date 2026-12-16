@@ -70,6 +70,8 @@ object GoldenModel {
     evIn:        Int = 0,
     hostTxPush:  Option[Int] = None,
     hostRxPop:   Boolean = false,
+    flushTx:     Boolean = false,
+    flushRx:     Boolean = false,
     clearSticky: Boolean = false,
     timestamp:   Int = 0
   )
@@ -282,24 +284,32 @@ object GoldenModel {
       }
     }
 
-    // Apply TX/RX FIFO updates matching SyncFifo exact simultaneous push/pop semantics
-    val txValid = e.txFifo.nonEmpty
-    val txReady = e.txFifo.size < e.txFifoDepthOpt.getOrElse(cfg.fifoDepth)
-    val doTxPop = engPopTx && txValid
-    val doTxPush = in.hostTxPush.isDefined && (txReady || doTxPop)
-    if (doTxPop) e.txFifo.dequeue()
-    if (doTxPush) e.txFifo.enqueue(in.hostTxPush.get & 0xff)
-    if (!in.clearSticky && in.hostTxPush.isDefined && !txReady && !doTxPop) e.fifoErr = true
-    if (!in.clearSticky && engPopTx && !txValid) e.fifoErr = true
+    // Apply TX/RX FIFO updates matching SyncFifo exact simultaneous push/pop + flush semantics
+    if (in.flushTx) {
+      e.txFifo.clear()
+    } else {
+      val txValid = e.txFifo.nonEmpty
+      val txReady = e.txFifo.size < e.txFifoDepthOpt.getOrElse(cfg.fifoDepth)
+      val doTxPop = engPopTx && txValid
+      val doTxPush = in.hostTxPush.isDefined && (txReady || doTxPop)
+      if (doTxPop) e.txFifo.dequeue()
+      if (doTxPush) e.txFifo.enqueue(in.hostTxPush.get & 0xff)
+      if (!in.clearSticky && in.hostTxPush.isDefined && !txReady && !doTxPop) e.fifoErr = true
+      if (!in.clearSticky && engPopTx && !txValid) e.fifoErr = true
+    }
 
-    val rxValid = e.rxFifo.nonEmpty
-    val rxReady = e.rxFifo.size < cfg.fifoDepth
-    val doRxPop = in.hostRxPop && rxValid
-    val doRxPush = engPushRx.isDefined && (rxReady || doRxPop)
-    if (doRxPop) poppedRx = Some(e.rxFifo.dequeue())
-    if (doRxPush) e.rxFifo.enqueue(engPushRx.get & 0xff)
-    if (!in.clearSticky && engPushRx.isDefined && !rxReady && !doRxPop) e.fifoErr = true
-    if (!in.clearSticky && in.hostRxPop && !rxValid) e.fifoErr = true
+    if (in.flushRx) {
+      e.rxFifo.clear()
+    } else {
+      val rxValid = e.rxFifo.nonEmpty
+      val rxReady = e.rxFifo.size < cfg.fifoDepth
+      val doRxPop = in.hostRxPop && rxValid
+      val doRxPush = engPushRx.isDefined && (rxReady || doRxPop)
+      if (doRxPop) poppedRx = Some(e.rxFifo.dequeue())
+      if (doRxPush) e.rxFifo.enqueue(engPushRx.get & 0xff)
+      if (!in.clearSticky && engPushRx.isDefined && !rxReady && !doRxPop) e.fifoErr = true
+      if (!in.clearSticky && in.hostRxPop && !rxValid) e.fifoErr = true
+    }
 
     poppedRx
   }

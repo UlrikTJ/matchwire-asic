@@ -42,6 +42,9 @@ CFG_CRC_POLY_HI   = 0x03
 CFG_CRC_CTRL      = 0x04
 CFG_IRQ_EN        = 0x05
 CFG_CLEAR_STICKY  = 0x06
+CFG_CLEAR_IRQ     = 0x07
+CFG_FLUSH_FIFO    = 0x08
+CFG_EV_CNT_CTRL   = 0x09
 CFG_UIO_OUT_SEL0  = 0x10
 CFG_UO_OUT_SEL0   = 0x18
 CFG_ENG0_T0_LO    = 0x40
@@ -52,6 +55,7 @@ CFG_ENG0_IN_MUX   = 0x46
 CFG_ENG0_CTRL_EV   = 0x47
 CFG_ENG0_WDOG_LO   = 0x48
 CFG_ENG0_MATCH_MODE = 0x4A
+CFG_ENG0_EV_PIN_SEL = 0x4B
 
 # Status indices
 STAT_RUN_WDOG   = 0x00
@@ -64,6 +68,11 @@ STAT_ENG2_STATE = 0x06
 STAT_ENG3_STATE = 0x07
 STAT_TS_LO      = 0x08
 STAT_TS_HI      = 0x09
+STAT_IRQ_STICKY = 0x0A
+STAT_VERSION    = 0x0B
+STAT_UIO_IN     = 0x0C
+STAT_EV_CNT_LO  = 0x0D
+STAT_EV_CNT_HI  = 0x0E
 
 
 def pack_rule(key_val=0, key_mask=0, valid=True,
@@ -269,9 +278,11 @@ async def test_host_spi_and_safety(dut):
     await commit_rule(spi, (2 << 4) | 0, pack_rule(*make_key(state=0), True, next_state=3))
     await commit_rule(spi, (2 << 4) | 1, pack_rule(*make_key(state=3), True, next_state=3))
     for partial in (0x41, 0x51, 0x61):
+        await write_cfg(spi, CFG_RUN_MERGE, 0x00)
         await write_cfg(spi, CFG_RUN_MERGE, partial)
         await ClockCycles(dut.clk, 3)
         assert await read_status(spi, STAT_ENG0_STATE) == 0
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_RUN_MERGE, 0x71)
     await ClockCycles(dut.clk, 3)
     assert await read_status(spi, STAT_ENG0_STATE) == 3
@@ -1632,3 +1643,94 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
     assert pkt == [0x37, 0xFF, 0xA8, 0x3F], f"USB DATA0+CRC16 mismatch: {[hex(x) for x in pkt]}"
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x00
     assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_v14_hw_upgrades(dut):
+    """Verify v1.4 RTL upgrades: Version ID, merge write-lock, W1C IrqSticky, FlushFifo, UioIn, OffEvPinSel, EvCnt."""
+    from host.matchwire_sdk import pack_key, pack_rule, EvOutOp, FifoOp, SrOp
+
+    spi = await setup_dut(dut)
+
+    # 1. Read-only Version + live 2-FF UioIn pin readback
+    assert await read_status(spi, STAT_VERSION) == 0x14
+    dut.uio_in.value = 0xA5
+    await ClockCycles(dut.clk, 3)
+    assert await read_status(spi, STAT_UIO_IN) == 0xA5
+    dut.uio_in.value = 0x00
+
+    # 2. Unbypassable RUN_MERGE write-lock
+    await load_program(spi, [pack_rule(*pack_key(state=0), next_state=0)], bank=0)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x11)
+    await ClockCycles(dut.clk, 2)
+    assert await read_status(spi, STAT_RUN_WDOG) == 0x01
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)  # illegal live un-merge
+    assert (await read_status(spi, STAT_STICKY_ERR) & 0x80) == 0x80
+    assert await read_status(spi, STAT_RUN_WDOG) == 0x01
+    await write_cfg(spi, CFG_CLEAR_STICKY, 0x01)
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)  # legal atomic halt + un-merge
+    assert (await read_status(spi, STAT_STICKY_ERR) & 0x80) == 0x00
+    await write_cfg(spi, CFG_RUN_MERGE, 0x02)  # E1 running alone
+    await write_cfg(spi, CFG_RUN_MERGE, 0x11)  # illegal steal of running E1 bank
+    assert (await read_status(spi, STAT_STICKY_ERR) & 0x80) == 0x80
+    await write_cfg(spi, CFG_CLEAR_STICKY, 0x01)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+
+    # 3. Explicit FlushFifo (TX + RX) + W1C IrqSticky + OffEvPinSel (4-input engine) + EvCnt
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x5C)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)      # inA=uio[0], inB=uio[1]
+    await write_cfg(spi, CFG_ENG0_EV_PIN_SEL, 0x32)  # ev_in0=uio[2], ev_in1=uio[3]
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(
+        spi,
+        [
+            pack_rule(
+                *pack_key(state=0, in_a=1, in_b=0, ev_in=2),
+                next_state=1,
+                sr=SrOp.LOAD_CONST,
+                fifo=FifoOp.PUSH_RX,
+                ev_out=EvOutOp.FIRE_EV0,
+            ),
+            pack_rule(*pack_key(state=1, tx_valid=1), next_state=1, fifo=FifoOp.POP_TX, ev_out=EvOutOp.FIRE_EV0),
+            pack_rule(*pack_key(state=1, tx_valid=0), next_state=2, ev_out=EvOutOp.FIRE_HOST_IRQ),
+            pack_rule(*pack_key(state=2), next_state=2),
+        ],
+        bank=0,
+    )
+
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 1, 2, 3, 4, 5, 6, 7, 8])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x00
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0x01)
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x01
+    assert await read_status(spi, STAT_STICKY_ERR) == 0x00
+
+    await write_cfg(spi, CFG_EV_CNT_CTRL, 0x88)
+    await write_cfg(spi, CFG_EV_CNT_CTRL, 0x08)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xAA, 0xBB])
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 3)
+    assert await read_status(spi, STAT_ENG0_STATE) == 0
+
+    dut.uio_in.value = 0x09  # uio[3:0]=1001 => inA=1, inB=0, ev_in=2'b10
+    await ClockCycles(dut.clk, 12)
+    assert await read_status(spi, STAT_ENG0_STATE) == 2
+    assert await read_status(spi, STAT_EV_CNT_LO) == 3
+    assert await read_status(spi, STAT_EV_CNT_HI) == 0
+
+    assert await read_status(spi, STAT_IRQ_STICKY) == 0x01
+    assert int(dut.host_irq.value) == 1
+    await write_cfg(spi, CFG_CLEAR_STICKY, 0x01)
+    assert await read_status(spi, STAT_IRQ_STICKY) == 0x01
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x02)
+    assert await read_status(spi, STAT_IRQ_STICKY) == 0x01
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+    assert await read_status(spi, STAT_IRQ_STICKY) == 0x00
+
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x10
+    assert int(dut.host_irq.value) == 1
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0x10)
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00
+    assert int(dut.host_irq.value) == 0
+    assert await read_status(spi, STAT_STICKY_ERR) == 0x00

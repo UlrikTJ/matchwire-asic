@@ -15,7 +15,8 @@ object MatchWireSpec {
   val ActionWidth = 28
   val RuleWidth   = 69 // keyVal[19:0] + keyMask[39:20] + valid[40] + action[68:41]
 
-  val WhoAmIMagic = 0xa5
+  val WhoAmIMagic  = 0xa5
+  val VersionMagic = 0x14
 
   object OutOp {
     val Hold       = 0
@@ -105,6 +106,9 @@ object MatchWireSpec {
     val CrcCtrl      = 0x04 // [0]=crc_init_ones, [1]=crc_xorout, [2]=crc_reflect, [3]=crc_32_mode (E0 only)
     val IrqEn        = 0x05 // [0]=rx_irq_en, [1]=eng_irq_en, [2]=wdog_irq_en
     val ClearSticky  = 0x06 // write any value to clear sticky faults/overflows/underflows
+    val ClearIrq     = 0x07 // W1C [3:0]: clear sticky engine IRQ bits
+    val FlushFifo    = 0x08 // [3:0]=flush TX FIFO, [7:4]=flush RX FIFO (1-cycle pulse)
+    val EvCntCtrl    = 0x09 // [2:0]=evBus ch (0..7), [3]=enable, [7]=clear counter
     val UioOutSel0   = 0x10 // 0x10..0x17: uio[0..7] source select (0..11 engine, 12=0, 13=1, 14..15=HiZ)
     val UoOutSel0    = 0x18 // 0x18..0x1D: uo_out[2..7] source select
     val EngBase      = 0x40 // 0x40 + e * 0x10
@@ -122,6 +126,7 @@ object MatchWireSpec {
     val OffWdogLo    = 0x08
     val OffWdogHi    = 0x09
     val OffMatchMode = 0x0a // [0]=sr_eq_mode (Key[14]=sr==constCfg), [1]=sr_eq_7bit (ignore bit 0), [2]=nrzi_rx_mode, [3]=phase_key_mode (Key[16]=outCValReg)
+    val OffEvPinSel  = 0x0b // [3:0]=ev_in0 pin sel (0..12=ext pin, 13..15=evBus), [7:4]=ev_in1 pin sel
   }
 
   object StatusIdx {
@@ -135,5 +140,10 @@ object MatchWireSpec {
     val Eng3State   = 0x07 // {3'b0, eng3_state[4:0]}
     val TimestampLo = 0x08 // timestamp[7:0]
     val TimestampHi = 0x09 // timestamp[15:8]
+    val IrqSticky   = 0x0a // {4'b0, eng_irq_sticky[3:0]}
+    val Version     = 0x0b // 0x14 (MatchWire v1.4; v1.3 returns 0x00)
+    val UioIn       = 0x0c // live 2-FF synchronized uio_in[7:0]
+    val EvCntLo     = 0x0d // hardware ev_bus counter[7:0] (atomically latches [15:8])
+    val EvCntHi     = 0x0e // latched hardware ev_bus counter[15:8]
   }
 }

@@ -28,6 +28,9 @@ class CfgAddr:
     CRC_CTRL     = 0x04  # [0]=crc_init_ones, [1]=crc_xorout, [2]=crc_reflect, [3]=crc_32_mode (E0 only)
     IRQ_EN       = 0x05  # [0]=rx_irq_en, [1]=eng_irq_en, [2]=wdog_irq_en
     CLEAR_STICKY = 0x06
+    CLEAR_IRQ    = 0x07  # W1C [3:0]: clear sticky engine IRQ bits
+    FLUSH_FIFO   = 0x08  # [3:0]=flush TX FIFO, [7:4]=flush RX FIFO
+    EV_CNT_CTRL  = 0x09  # [2:0]=evBus ch, [3]=enable, [7]=clear counter
     UIO_OUT_SEL0 = 0x10  # 0x10..0x17: uio[0..7] source select
     UO_OUT_SEL0  = 0x18  # 0x18..0x1D: uo_out[2..7] source select
     ENG_BASE     = 0x40
@@ -44,6 +47,7 @@ class CfgAddr:
     OFF_WDOG_LO     = 0x08
     OFF_WDOG_HI     = 0x09
     OFF_MATCH_MODE  = 0x0A  # [0]=sr_eq_mode, [1]=sr_eq_7bit, [2]=nrzi_rx_mode, [3]=phase_key_mode
+    OFF_EV_PIN_SEL  = 0x0B  # [3:0]=ev_in0 pin sel (0..12=ext pin, 13..15=evBus), [7:4]=ev_in1 pin sel
 
     @staticmethod
     def eng(engine_idx, offset):
@@ -63,6 +67,11 @@ class StatusIdx:
     ENG3_STATE   = 0x07
     TIMESTAMP_LO = 0x08
     TIMESTAMP_HI = 0x09
+    IRQ_STICKY   = 0x0A  # {4'b0, eng_irq_sticky[3:0]}
+    VERSION      = 0x0B  # 0x14 (MatchWire v1.4; v1.3 returns 0x00)
+    UIO_IN       = 0x0C  # live 2-FF synchronized uio_in[7:0]
+    EV_CNT_LO    = 0x0D  # hardware ev_bus counter[7:0] (latches [15:8])
+    EV_CNT_HI    = 0x0E  # latched hardware ev_bus counter[15:8]
 
 
 class OutOp:
@@ -137,6 +146,7 @@ class EvOutOp:
 
 
 WHOAMI_MAGIC = 0xA5
+VERSION_V14  = 0x14
 
 
 def pack_key(
@@ -400,17 +410,27 @@ class MatchWireHost:
         self._xfer([SpiCmd.COMMIT_RULE, rule_idx & 0x3F])
 
     def load_program(self, bank, rules, rules_per_bank=12):
-        for i, r in enumerate(rules):
-            target_bank = (bank & 0x3) + (i // rules_per_bank)
-            slot = i % rules_per_bank
-            self.commit_rule(((target_bank & 0x3) << 4) | slot, r)
-        blank = pack_rule(valid=False, next_state=0)
+        if rules_per_bank <= 0:
+            raise ValueError("rules_per_bank must be > 0")
+        if len(rules) > 4 * rules_per_bank:
+            raise ValueError(f"Program has {len(rules)} rules, exceeding max chip capacity {4 * rules_per_bank}")
         raw_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
         num_banks = 4 if raw_banks == 3 else raw_banks
-        for i in range(len(rules), num_banks * rules_per_bank):
-            target_bank = (bank & 0x3) + (i // rules_per_bank)
+        if num_banks == 1 and bank not in (0, 1, 2, 3):
+            raise ValueError("1-bank program requires starting bank in {0, 1, 2, 3}")
+        if num_banks == 2 and bank not in (0, 2):
+            raise ValueError("2-bank ganged program requires starting bank 0 or 2")
+        if num_banks == 4 and bank != 0:
+            raise ValueError("4-bank ganged program requires starting bank 0")
+        for i, r in enumerate(rules):
+            target_bank = bank + (i // rules_per_bank)
             slot = i % rules_per_bank
-            self.commit_rule(((target_bank & 0x3) << 4) | slot, blank)
+            self.commit_rule((target_bank << 4) | slot, r)
+        blank = pack_rule(valid=False, next_state=0)
+        for i in range(len(rules), num_banks * rules_per_bank):
+            target_bank = bank + (i // rules_per_bank)
+            slot = i % rules_per_bank
+            self.commit_rule((target_bank << 4) | slot, blank)
 
     def load_verified_protocol(self, bank, bundle, protocol_id, rules_per_bank=12):
         """Load a strict-verified protocol bitstream with bank-ganging alignment checks."""
@@ -521,3 +541,34 @@ class MatchWireHost:
             return [self.pop_rx(engine_idx)]
         cmd = [SpiCmd.POP_RX, engine_idx & 0x03] + [0x01] * (count - 1) + [0x00]
         return list(self._xfer(cmd)[2:])
+
+    def version(self):
+        return self.read_status(StatusIdx.VERSION)
+
+    def read_irq_sticky(self):
+        return self.read_status(StatusIdx.IRQ_STICKY) & 0x0F
+
+    def clear_irq(self, mask=0x0F):
+        self.write_cfg(CfgAddr.CLEAR_IRQ, mask & 0x0F)
+
+    def flush_fifo(self, tx_mask=0, rx_mask=0):
+        self.write_cfg(CfgAddr.FLUSH_FIFO, (tx_mask & 0x0F) | ((rx_mask & 0x0F) << 4))
+
+    def read_uio_in(self):
+        return self.read_status(StatusIdx.UIO_IN)
+
+    def set_ev_pin_sel(self, engine_idx, ev0_pin=13, ev1_pin=13):
+        """Route external syncPins (0..12) or evBus (13..15) onto ev_in[1:0] (v1.4)."""
+        self.write_cfg(
+            CfgAddr.eng(engine_idx, CfgAddr.OFF_EV_PIN_SEL),
+            (ev0_pin & 0x0F) | ((ev1_pin & 0x0F) << 4),
+        )
+
+    def configure_ev_counter(self, ev_ch=0, enable=True, clear=False):
+        val = (ev_ch & 0x07) | ((1 if enable else 0) << 3) | ((1 if clear else 0) << 7)
+        self.write_cfg(CfgAddr.EV_CNT_CTRL, val)
+
+    def read_ev_count(self):
+        lo = self.read_status(StatusIdx.EV_CNT_LO) & 0xFF
+        hi = self.read_status(StatusIdx.EV_CNT_HI) & 0xFF
+        return (hi << 8) | lo

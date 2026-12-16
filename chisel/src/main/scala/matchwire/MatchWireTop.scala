@@ -52,8 +52,15 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
   val nrziRxMode    = RegInit(VecInit(Seq.fill(n)(false.B)))
   val phaseKeyMode  = RegInit(VecInit(Seq.fill(n)(false.B)))
   val wdogLimit     = RegInit(VecInit(Seq.fill(n)(0.U(16.W))))
+  val ev0PinSel     = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // 0..12=syncPin, 13..15=evBus
+  val ev1PinSel     = RegInit(VecInit(Seq.fill(n)(13.U(4.W)))) // 0..12=syncPin, 13..15=evBus
 
   val writeLockedErr = RegInit(false.B)
+  val engIrqSticky   = RegInit(0.U(4.W))
+  val evCntSel       = RegInit(0.U(3.W))
+  val evCntEn        = RegInit(false.B)
+  val evCnt          = RegInit(0.U(16.W))
+  val spiEvHiLatch   = RegInit(0.U(8.W))
 
   // Global free-running 16-bit cycle timestamp counter (20 ns resolution @ 50 MHz) + tear-free SPI latch
   val timestamp    = RegInit(0.U(16.W))
@@ -86,16 +93,29 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     val d = spi.io.cfgWrData
     switch(a) {
       is(CfgAddr.RunMerge.U) {
-        runEn    := d(3, 0)
-        merge01  := d(4)
-        merge23  := d(5)
-        gAllReg  := d(6) && d(4) && d(5)
+        val newRun  = d(3, 0)
+        val newM01  = d(4)
+        val newM23  = d(5)
+        val newGAll = d(6) && d(4) && d(5)
+        val stayRun = runEn & newRun
+        val badM01  = (newM01 =/= merge01) && (stayRun(0) || stayRun(1) || (newM01 && runEn(1)))
+        val badM23  = (newM23 =/= merge23) && (stayRun(2) || stayRun(3) || (newM23 && runEn(3)) || ((gAllReg || newGAll) && stayRun(0)))
+        val badGAll = (newGAll =/= gAllReg) && (stayRun(0) || stayRun(2) || stayRun(3) || (newGAll && (runEn(2) || runEn(3))))
+        when(badM01 || badM23 || badGAll) {
+          writeLockedErr := true.B
+        }.otherwise {
+          runEn   := newRun
+          merge01 := newM01
+          merge23 := newM23
+          gAllReg := newGAll
+        }
       }
       is(CfgAddr.OdMask.U)    { odMask := d }
       is(CfgAddr.CrcPolyLo.U) { crcPoly := Cat(crcPoly(15, 8), d) }
       is(CfgAddr.CrcPolyHi.U) { crcPoly := Cat(d, crcPoly(7, 0)) }
       is(CfgAddr.CrcCtrl.U)   { crcInitOnes := d(0); crcXorout := d(1); crcReflect := d(2); crc32Mode := d(3) }
       is(CfgAddr.IrqEn.U)     { irqEn := d(2, 0) }
+      is(CfgAddr.EvCntCtrl.U) { evCntSel := d(2, 0); evCntEn := d(3) }
     }
     for (pIdx <- 0 until 8) {
       when(a === (CfgAddr.UioOutSel0 + pIdx).U) {
@@ -129,6 +149,10 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
         srEq7Bit(e)     := d(1)
         nrziRxMode(e)   := d(2)
         phaseKeyMode(e) := d(3)
+      }
+      when(a === (base + CfgAddr.OffEvPinSel).U) {
+        ev0PinSel(e) := d(3, 0)
+        ev1PinSel(e) := d(7, 4)
       }
     }
   }
@@ -195,6 +219,9 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     rxPopDatas(i)        := 0.U(8.W)
   }
 
+  val flushFifoEn = spi.io.cfgWrEn && (spi.io.cfgWrAddr === CfgAddr.FlushFifo.U)
+  val evPinTable  = (0 until 13).map(i => i.U -> crossbar.io.syncPins(i))
+
   for (e <- 0 until n) {
     val eng = engines(e)
     eng.io.runEn       := runEn(e)
@@ -204,7 +231,9 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     eng.io.inB         := crossbar.io.engInB(e)
     eng.io.inBRise     := crossbar.io.engInBRise(e)
     eng.io.inBFall     := crossbar.io.engInBFall(e)
-    eng.io.evIn        := Cat(evBus(evIn1Sel(e)), evBus(evIn0Sel(e)))
+    val evIn0Val       = MuxLookup(ev0PinSel(e), evBus(evIn0Sel(e)))(evPinTable)
+    val evIn1Val       = MuxLookup(ev1PinSel(e), evBus(evIn1Sel(e)))(evPinTable)
+    eng.io.evIn        := Cat(evIn1Val, evIn0Val)
 
     crossbar.io.engOutA(e) := eng.io.outA
     crossbar.io.engOutB(e) := eng.io.outB
@@ -233,6 +262,8 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     eng.io.hostTxPush  := spi.io.txPushEn && (spi.io.txPushEng === e.U)
     eng.io.hostTxData  := spi.io.txPushData
     eng.io.hostRxPop   := spi.io.rxPopEn && (spi.io.rxPopEng === e.U)
+    eng.io.flushTx     := flushFifoEn && spi.io.cfgWrData(e)
+    eng.io.flushRx     := flushFifoEn && spi.io.cfgWrData(e + 4)
 
     evBusNext(2 * e)     := eng.io.ev0Out
     evBusNext(2 * e + 1) := eng.io.ev1Out
@@ -246,12 +277,29 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
 
   evBus := evBusNext
 
+  // Saturating 16-bit hardware event counter over registered evBus[7:0]
+  val clearEvCnt = spi.io.cfgWrEn && (spi.io.cfgWrAddr === CfgAddr.EvCntCtrl.U) && spi.io.cfgWrData(7)
+  when(clearEvCnt) {
+    evCnt := 0.U
+  }.elsewhen(evCntEn && evBus(evCntSel) && (evCnt =/= 0xffff.U)) {
+    evCnt := evCnt + 1.U
+  }
+
   spi.io.rxPopData := rxPopDatas(spi.io.rxPopEng)
 
-  // Status readback (atomic timestamp upper byte latched on TimestampLo read)
+  // Status readback (atomic upper-byte latches on TimestampLo and EvCntLo reads)
   when(spi.io.statusRdEn && (spi.io.statusAddr === StatusIdx.TimestampLo.U)) {
     spiTsHiLatch := timestamp(15, 8)
   }
+  when(spi.io.statusRdEn && (spi.io.statusAddr === StatusIdx.EvCntLo.U)) {
+    spiEvHiLatch := evCnt(15, 8)
+  }
+
+  // W1C sticky engine IRQ bits (decoupled from watchdog IRQ via !wdogVec(e))
+  val clearIrqMask = Mux(spi.io.cfgWrEn && (spi.io.cfgWrAddr === CfgAddr.ClearIrq.U), spi.io.cfgWrData(3, 0), 0.U(4.W))
+  val newEngIrq    = VecInit((0 until 4).map(e => engIrqVec(e) && !wdogVec(e))).asUInt
+  engIrqSticky    := (engIrqSticky & (~clearIrqMask)) | newEngIrq
+
   val statusVal = MuxLookup(spi.io.statusAddr, 0.U(8.W))(Seq(
     StatusIdx.RunWdog.U     -> Cat(wdogVec.asUInt, runEn),
     StatusIdx.FifoFlags.U   -> Cat(rxValidVec.asUInt, txReadyVec.asUInt),
@@ -262,14 +310,19 @@ class MatchWireTop(val p: MatchWireParams = MatchWireParams()) extends Module {
     StatusIdx.Eng2State.U   -> Cat(0.U(3.W), if (n > 2) engines(2).io.stateOut else 0.U(5.W)),
     StatusIdx.Eng3State.U   -> Cat(0.U(3.W), if (n > 3) engines(3).io.stateOut else 0.U(5.W)),
     StatusIdx.TimestampLo.U -> timestamp(7, 0),
-    StatusIdx.TimestampHi.U -> spiTsHiLatch
+    StatusIdx.TimestampHi.U -> spiTsHiLatch,
+    StatusIdx.IrqSticky.U   -> Cat(0.U(4.W), engIrqSticky),
+    StatusIdx.Version.U     -> VersionMagic.U(8.W),
+    StatusIdx.UioIn.U       -> crossbar.io.syncPins(7, 0),
+    StatusIdx.EvCntLo.U     -> evCnt(7, 0),
+    StatusIdx.EvCntHi.U     -> spiEvHiLatch
   ))
   spi.io.statusData := statusVal
 
-  // Host IRQ (registered 1-cycle aligned with outputs)
+  // Host IRQ (registered 1-cycle aligned with outputs; sticky engine IRQ held until W1C)
   val irqComb =
     (irqEn(0) && rxValidVec.asUInt.orR) ||
-    (irqEn(1) && engIrqVec.asUInt.orR) ||
+    (irqEn(1) && (engIrqSticky.orR || newEngIrq.orR)) ||
     (irqEn(2) && wdogVec.asUInt.orR)
   val hostIrqReg = RegNext(irqComb, false.B)
 

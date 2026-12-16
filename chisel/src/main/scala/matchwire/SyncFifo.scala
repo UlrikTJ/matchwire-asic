@@ -17,6 +17,7 @@ class SyncFifo(val width: Int = 8, val depth: Int = 4) extends Module {
     val valid       = Output(Bool())
     val ready       = Output(Bool())
     val count       = Output(UInt(countWidth.W))
+    val flush       = Input(Bool())
     val clearSticky = Input(Bool())
     val overflow    = Output(Bool())
     val underflow   = Output(Bool())
@@ -32,27 +33,33 @@ class SyncFifo(val width: Int = 8, val depth: Int = 4) extends Module {
   val validWire = countReg =/= 0.U
   val readyWire = countReg =/= depth.U
 
-  val doPop  = io.pop && validWire
-  val doPush = io.push && (readyWire || doPop)
+  val doPop  = !io.flush && io.pop && validWire
+  val doPush = !io.flush && io.push && (readyWire || doPop)
 
-  when(doPush) {
-    mem(wrPtr) := io.pushData
-    wrPtr := wrPtr + 1.U
-  }
-  when(doPop) {
-    rdPtr := rdPtr + 1.U
-  }
+  when(io.flush) {
+    rdPtr    := 0.U
+    wrPtr    := 0.U
+    countReg := 0.U
+  }.otherwise {
+    when(doPush) {
+      mem(wrPtr) := io.pushData
+      wrPtr := wrPtr + 1.U
+    }
+    when(doPop) {
+      rdPtr := rdPtr + 1.U
+    }
 
-  countReg := Mux(
-    doPush && !doPop,
-    countReg + 1.U,
-    Mux(!doPush && doPop, countReg - 1.U, countReg)
-  )
+    countReg := Mux(
+      doPush && !doPop,
+      countReg + 1.U,
+      Mux(!doPush && doPop, countReg - 1.U, countReg)
+    )
+  }
 
   when(io.clearSticky) {
     ovfReg := false.B
     udfReg := false.B
-  }.otherwise {
+  }.elsewhen(!io.flush) {
     when(io.push && !readyWire && !doPop) {
       ovfReg := true.B
     }

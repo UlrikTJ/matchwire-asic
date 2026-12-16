@@ -6,6 +6,7 @@ module sync_fifo_formal (
     input wire       io_push,
     input wire [7:0] io_pushData,
     input wire       io_pop,
+    input wire       io_flush,
     input wire       io_clearSticky
 );
 
@@ -26,6 +27,7 @@ module sync_fifo_formal (
       .io_valid      (io_valid),
       .io_ready      (io_ready),
       .io_count      (io_count),
+      .io_flush      (io_flush),
       .io_clearSticky(io_clearSticky),
       .io_overflow   (io_overflow),
       .io_underflow  (io_underflow)
@@ -35,8 +37,8 @@ module sync_fifo_formal (
   reg f_past_valid = 1'b0;
   always @(posedge clock) f_past_valid <= 1'b1;
 
-  wire f_do_pop  = !reset && io_pop && io_valid;
-  wire f_do_push = !reset && io_push && (io_ready || f_do_pop);
+  wire f_do_pop  = !reset && !io_flush && io_pop && io_valid;
+  wire f_do_push = !reset && !io_flush && io_push && (io_ready || f_do_pop);
 
   always @(*) begin
     if (!f_past_valid) assume (reset);
@@ -52,10 +54,17 @@ module sync_fifo_formal (
 
   // Reset, exact count step, and sticky overflow/underflow transition invariants (unbounded)
   always @(posedge clock) begin
-    if (f_past_valid && $past(reset)) begin
+    if (f_past_valid && ($past(reset) || $past(io_flush))) begin
       assert (io_count == 3'd0);
-      assert (!io_overflow);
-      assert (!io_underflow);
+      assert (!io_valid);
+      assert (io_ready);
+      if ($past(reset)) begin
+        assert (!io_overflow);
+        assert (!io_underflow);
+      end else begin
+        assert (io_overflow == ($past(io_clearSticky) ? 1'b0 : $past(io_overflow)));
+        assert (io_underflow == ($past(io_clearSticky) ? 1'b0 : $past(io_underflow)));
+      end
     end else if (f_past_valid && !$past(reset)) begin
       if ($past(f_do_push && !f_do_pop))
         assert (io_count == ($past(io_count) + 3'd1));
@@ -83,7 +92,7 @@ module sync_fifo_formal (
   reg [1:0] f_state   = 2'd0; // 0=IDLE, 1=WAIT_2, 2=BOTH_IN, 3=READ_2
 
   always @(posedge clock) begin
-    if (reset) begin
+    if (reset || io_flush) begin
       f_wr_addr <= 3'd0;
       f_rd_addr <= 3'd0;
       f_state   <= 2'd0;
@@ -133,6 +142,7 @@ module sync_fifo_formal (
     cover (f_saw_sim_full && !io_valid);
     cover (f_past_valid && !$past(reset) && $past(io_overflow) && !io_overflow);
     cover (f_past_valid && !$past(reset) && $past(io_underflow) && !io_underflow);
+    cover (f_past_valid && !reset && !$past(reset) && ($past(io_count) != 3'd0) && $past(io_flush) && (io_count == 3'd0));
   end
 `endif
 

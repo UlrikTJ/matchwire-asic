@@ -33,6 +33,7 @@ class PinCrossbarSafety(val numEngines: Int = 1) extends Module {
     val engInB     = Output(Vec(numEngines, Bool()))
     val engInBRise = Output(Vec(numEngines, Bool()))
     val engInBFall = Output(Vec(numEngines, Bool()))
+    val syncPins   = Output(UInt(13.W))
   })
 
   // Unconditional 2-FF input synchronizers + 1-FF edge detectors on all 13 protocol inputs
@@ -43,6 +44,7 @@ class PinCrossbarSafety(val numEngines: Int = 1) extends Module {
 
   val riseVec = sync2 & (~prev)
   val fallVec = (~sync2) & prev
+  io.syncPins := sync2
 
   def selectInput(sel: UInt, srcVec: UInt, const0: Bool, const1: Bool): Bool = {
     val muxTable = (0 until 13).map(i => i.U -> srcVec(i)) ++ Seq(

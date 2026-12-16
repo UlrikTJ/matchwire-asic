@@ -176,6 +176,8 @@ def demo_i2c_bidir_read(
     max_polls=5000,
 ):
     """Load 34-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
+    if not (1 <= read_len <= 15):
+        raise ValueError("read_len must be 1..15 (4-bit aux_cfg)")
     host.set_run_merge(run_mask=0)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "i2c_master_bidir_1x48")
@@ -276,7 +278,9 @@ def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
     host.load_verified_protocol(0, bundle, "eth_10baset_fcs32_tx")
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA (TD+)
     host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)
-    host.set_crc(poly=0x0000, init_ones=True, xorout=True, reflect=False, crc32_mode=True)
+    # Write only CRC_CTRL so the shared 16-bit CRC polynomial (E1..E3) is not overwritten
+    from host.matchwire_sdk import CfgAddr
+    host.write_cfg(CfgAddr.CRC_CTRL, 0x0B)
     host.configure_engine(0, t0=1, t1=2, n_cfg=7, aux_cfg=3, const_cfg=pid & 0xFF, msb_first=False)
     host.push_tx(0, list(payload))
     host.set_run_merge(run_mask=0x01, merge_01=True)

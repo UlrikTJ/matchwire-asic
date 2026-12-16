@@ -578,9 +578,60 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     ] in tt.transactions
 
     demo_eth_fcs32_tx(host, bundle, payload=b"AB")
-    assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_POLY_LO, 0x00, 0x00, 0x0B] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_CTRL, 0x0B] in tt.transactions
+    assert all(tx[1] != CfgAddr.CRC_POLY_LO for tx in tt.transactions if tx[0] == SpiCmd.WRITE_CFG)
     assert [SpiCmd.PUSH_TX, 0x00, ord("A"), ord("B")] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x11] in tt.transactions
+
+    # Invalid read_len outside 4-bit aux_cfg (1..15) must fail fast instead of wrapping/hanging
+    with pytest.raises(ValueError):
+        demo_i2c_bidir_read(host, 0x50, 0x00, read_len=0)
+    with pytest.raises(ValueError):
+        demo_i2c_bidir_read(host, 0x50, 0x00, read_len=16)
+
+    # Direct load_program must enforce bank alignment and capacity limits
+    bad_prog_20 = [pack_rule(valid=True, next_state=0) for _ in range(20)]
+    bad_prog_49 = [pack_rule(valid=True, next_state=0) for _ in range(49)]
+    with pytest.raises(ValueError):
+        host.load_program(3, bad_prog_20)
+    with pytest.raises(ValueError):
+        host.load_program(1, bad_prog_20)
+    with pytest.raises(ValueError):
+        host.load_program(2, [pack_rule(valid=True, next_state=0) for _ in range(30)])
+    with pytest.raises(ValueError):
+        host.load_program(0, bad_prog_49)
+
+    # v1.4 SDK command serialization (version, W1C IRQ, FIFO flush, UioIn, ev pin sel, EvCnt)
+    v14_frames = []
+
+    def v14_xfer(data):
+        v14_frames.append(list(data))
+        if data[0] == SpiCmd.READ_STATUS:
+            if data[1] == StatusIdx.VERSION:
+                return [0, 0, 0x14]
+            if data[1] == StatusIdx.IRQ_STICKY:
+                return [0, 0, 0x03]
+            if data[1] == StatusIdx.UIO_IN:
+                return [0, 0, 0xA5]
+            if data[1] == StatusIdx.EV_CNT_LO:
+                return [0, 0, 0x34]
+            if data[1] == StatusIdx.EV_CNT_HI:
+                return [0, 0, 0x12]
+        return [0] * len(data)
+
+    v14 = MatchWireHost(v14_xfer)
+    assert v14.version() == 0x14
+    assert v14.read_irq_sticky() == 0x03
+    assert v14.read_uio_in() == 0xA5
+    assert v14.read_ev_count() == 0x1234
+    v14.clear_irq(0x05)
+    assert v14_frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.CLEAR_IRQ, 0x05]
+    v14.flush_fifo(tx_mask=0x03, rx_mask=0x04)
+    assert v14_frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.FLUSH_FIFO, 0x43]
+    v14.set_ev_pin_sel(2, ev0_pin=5, ev1_pin=9)
+    assert v14_frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.eng(2, CfgAddr.OFF_EV_PIN_SEL), 0x95]
+    v14.configure_ev_counter(ev_ch=3, enable=True, clear=True)
+    assert v14_frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.EV_CNT_CTRL, 0x8B]
 
 
 def test_machine_spi_transport_and_bringup_error_paths():
