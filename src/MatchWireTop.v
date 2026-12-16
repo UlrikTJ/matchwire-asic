@@ -199,84 +199,85 @@ module HostSpiSlave(
 endmodule
 
 module PinCrossbarSafety(
-  input        clock,
-               reset,
-  input  [4:0] io_protoUiIn,
-  input  [7:0] io_protoUioIn,
-  output [5:0] io_protoUoOut,
-  output [7:0] io_uioOut,
-               io_uioOe,
-  input  [7:0] io_odMask,
-  input  [3:0] io_uioOutSel_0,
-               io_uioOutSel_1,
-               io_uioOutSel_2,
-               io_uioOutSel_3,
-               io_uioOutSel_4,
-               io_uioOutSel_5,
-               io_uioOutSel_6,
-               io_uioOutSel_7,
-               io_uoOutSel_0,
-               io_uoOutSel_1,
-               io_uoOutSel_2,
-               io_uoOutSel_3,
-               io_uoOutSel_4,
-               io_uoOutSel_5,
-               io_inASel_0,
-               io_inASel_1,
-               io_inASel_2,
-               io_inASel_3,
-               io_inBSel_0,
-               io_inBSel_1,
-               io_inBSel_2,
-               io_inBSel_3,
-  input        io_engOutA_0_v,
-               io_engOutA_0_oe,
-               io_engOutA_1_v,
-               io_engOutA_1_oe,
-               io_engOutA_2_v,
-               io_engOutA_2_oe,
-               io_engOutA_3_v,
-               io_engOutA_3_oe,
-               io_engOutB_0_v,
-               io_engOutB_0_oe,
-               io_engOutB_1_v,
-               io_engOutB_1_oe,
-               io_engOutB_2_v,
-               io_engOutB_2_oe,
-               io_engOutB_3_v,
-               io_engOutB_3_oe,
-               io_engOutC_0_v,
-               io_engOutC_0_oe,
-               io_engOutC_1_v,
-               io_engOutC_1_oe,
-               io_engOutC_2_v,
-               io_engOutC_2_oe,
-               io_engOutC_3_v,
-               io_engOutC_3_oe,
-  output       io_engInA_0,
-               io_engInA_1,
-               io_engInA_2,
-               io_engInA_3,
-               io_engInARise_0,
-               io_engInARise_1,
-               io_engInARise_2,
-               io_engInARise_3,
-               io_engInAFall_0,
-               io_engInAFall_1,
-               io_engInAFall_2,
-               io_engInAFall_3,
-               io_engInB_0,
-               io_engInB_1,
-               io_engInB_2,
-               io_engInB_3,
-               io_engInBRise_0,
-               io_engInBRise_1,
-               io_engInBRise_2,
-               io_engInBRise_3,
-               io_engInBFall_0,
-               io_engInBFall_1,
-               io_engInBFall_2,
-               io_engInBFall_3
+  input         clock,
+                reset,
+  input  [4:0]  io_protoUiIn,
+  input  [7:0]  io_protoUioIn,
+  output [5:0]  io_protoUoOut,
+  output [7:0]  io_uioOut,
+                io_uioOe,
+  input  [7:0]  io_odMask,
+  input  [3:0]  io_uioOutSel_0,
+                io_uioOutSel_1,
+                io_uioOutSel_2,
+                io_uioOutSel_3,
+                io_uioOutSel_4,
+                io_uioOutSel_5,
+                io_uioOutSel_6,
+                io_uioOutSel_7,
+                io_uoOutSel_0,
+                io_uoOutSel_1,
+                io_uoOutSel_2,
+                io_uoOutSel_3,
+                io_uoOutSel_4,
+                io_uoOutSel_5,
+                io_inASel_0,
+                io_inASel_1,
+                io_inASel_2,
+                io_inASel_3,
+                io_inBSel_0,
+                io_inBSel_1,
+                io_inBSel_2,
+                io_inBSel_3,
+  input         io_engOutA_0_v,
+                io_engOutA_0_oe,
+                io_engOutA_1_v,
+                io_engOutA_1_oe,
+                io_engOutA_2_v,
+                io_engOutA_2_oe,
+                io_engOutA_3_v,
+                io_engOutA_3_oe,
+                io_engOutB_0_v,
+                io_engOutB_0_oe,
+                io_engOutB_1_v,
+                io_engOutB_1_oe,
+                io_engOutB_2_v,
+                io_engOutB_2_oe,
+                io_engOutB_3_v,
+                io_engOutB_3_oe,
+                io_engOutC_0_v,
+                io_engOutC_0_oe,
+                io_engOutC_1_v,
+                io_engOutC_1_oe,
+                io_engOutC_2_v,
+                io_engOutC_2_oe,
+                io_engOutC_3_v,
+                io_engOutC_3_oe,
+  output        io_engInA_0,
+                io_engInA_1,
+                io_engInA_2,
+                io_engInA_3,
+                io_engInARise_0,
+                io_engInARise_1,
+                io_engInARise_2,
+                io_engInARise_3,
+                io_engInAFall_0,
+                io_engInAFall_1,
+                io_engInAFall_2,
+                io_engInAFall_3,
+                io_engInB_0,
+                io_engInB_1,
+                io_engInB_2,
+                io_engInB_3,
+                io_engInBRise_0,
+                io_engInBRise_1,
+                io_engInBRise_2,
+                io_engInBRise_3,
+                io_engInBFall_0,
+                io_engInBFall_1,
+                io_engInBFall_2,
+                io_engInBFall_3,
+  output [12:0] io_syncPins
 );
 
   reg  [12:0] sync1;
@@ -2351,6 +2352,7 @@ module PinCrossbarSafety(
   assign io_engInBFall_1 = ~_GEN_2 & casez_tmp_10;
   assign io_engInBFall_2 = ~_GEN_4 & casez_tmp_16;
   assign io_engInBFall_3 = ~_GEN_6 & casez_tmp_22;
+  assign io_syncPins = sync2;
 endmodule
 
 module TcamBank(
@@ -2577,7 +2579,8 @@ module SyncFifo(
   output [7:0] io_popData,
   output       io_valid,
                io_ready,
-  input        io_clearSticky,
+  input        io_flush,
+               io_clearSticky,
   output       io_overflow,
                io_underflow
 );
@@ -2618,8 +2621,8 @@ module SyncFifo(
         casez_tmp = mem_7;
     endcase
   end // always_comb
-  wire       doPop = io_pop & validWire;
-  wire       doPush = io_push & (readyWire | doPop);
+  wire       doPop = ~io_flush & io_pop & validWire;
+  wire       doPush = ~io_flush & io_push & (readyWire | doPop);
   always @(posedge clock) begin
     if (reset) begin
       mem_0 <= 8'h0;
@@ -2637,32 +2640,56 @@ module SyncFifo(
       udfReg <= 1'h0;
     end
     else begin
-      if (doPush & wrPtr == 3'h0)
+      if (io_flush | ~(doPush & wrPtr == 3'h0)) begin
+      end
+      else
         mem_0 <= io_pushData;
-      if (doPush & wrPtr == 3'h1)
+      if (io_flush | ~(doPush & wrPtr == 3'h1)) begin
+      end
+      else
         mem_1 <= io_pushData;
-      if (doPush & wrPtr == 3'h2)
+      if (io_flush | ~(doPush & wrPtr == 3'h2)) begin
+      end
+      else
         mem_2 <= io_pushData;
-      if (doPush & wrPtr == 3'h3)
+      if (io_flush | ~(doPush & wrPtr == 3'h3)) begin
+      end
+      else
         mem_3 <= io_pushData;
-      if (doPush & wrPtr == 3'h4)
+      if (io_flush | ~(doPush & wrPtr == 3'h4)) begin
+      end
+      else
         mem_4 <= io_pushData;
-      if (doPush & wrPtr == 3'h5)
+      if (io_flush | ~(doPush & wrPtr == 3'h5)) begin
+      end
+      else
         mem_5 <= io_pushData;
-      if (doPush & wrPtr == 3'h6)
+      if (io_flush | ~(doPush & wrPtr == 3'h6)) begin
+      end
+      else
         mem_6 <= io_pushData;
-      if (doPush & (&wrPtr))
+      if (io_flush | ~(doPush & (&wrPtr))) begin
+      end
+      else
         mem_7 <= io_pushData;
-      if (doPop)
-        rdPtr <= rdPtr + 3'h1;
-      if (doPush)
-        wrPtr <= wrPtr + 3'h1;
-      if (doPush & ~doPop)
-        countReg <= countReg + 4'h1;
-      else if (~doPush & doPop)
-        countReg <= countReg - 4'h1;
-      ovfReg <= ~io_clearSticky & (io_push & countReg == 4'h8 & ~doPop | ovfReg);
-      udfReg <= ~io_clearSticky & (io_pop & ~validWire | udfReg);
+      if (io_flush) begin
+        rdPtr <= 3'h0;
+        wrPtr <= 3'h0;
+        countReg <= 4'h0;
+      end
+      else begin
+        if (doPop)
+          rdPtr <= rdPtr + 3'h1;
+        if (doPush)
+          wrPtr <= wrPtr + 3'h1;
+        if (doPush & ~doPop)
+          countReg <= countReg + 4'h1;
+        else if (~doPush & doPop)
+          countReg <= countReg - 4'h1;
+      end
+      ovfReg <=
+        ~io_clearSticky & (~io_flush & io_push & countReg == 4'h8 & ~doPop | ovfReg);
+      udfReg <= ~io_clearSticky & (~io_flush & io_pop & ~validWire | udfReg);
     end
   end // always @(posedge)
   assign io_popData = validWire ? casez_tmp : 8'h0;
@@ -2681,7 +2708,8 @@ module SyncFifo_1(
   output [7:0] io_popData,
   output       io_valid,
                io_ready,
-  input        io_clearSticky,
+  input        io_flush,
+               io_clearSticky,
   output       io_overflow,
                io_underflow
 );
@@ -2710,8 +2738,8 @@ module SyncFifo_1(
         casez_tmp = mem_3;
     endcase
   end // always_comb
-  wire       doPop = io_pop & validWire;
-  wire       doPush = io_push & (readyWire | doPop);
+  wire       doPop = ~io_flush & io_pop & validWire;
+  wire       doPush = ~io_flush & io_push & (readyWire | doPop);
   always @(posedge clock) begin
     if (reset) begin
       mem_0 <= 8'h0;
@@ -2725,24 +2753,40 @@ module SyncFifo_1(
       udfReg <= 1'h0;
     end
     else begin
-      if (doPush & wrPtr == 2'h0)
+      if (io_flush | ~(doPush & wrPtr == 2'h0)) begin
+      end
+      else
         mem_0 <= io_pushData;
-      if (doPush & wrPtr == 2'h1)
+      if (io_flush | ~(doPush & wrPtr == 2'h1)) begin
+      end
+      else
         mem_1 <= io_pushData;
-      if (doPush & wrPtr == 2'h2)
+      if (io_flush | ~(doPush & wrPtr == 2'h2)) begin
+      end
+      else
         mem_2 <= io_pushData;
-      if (doPush & (&wrPtr))
+      if (io_flush | ~(doPush & (&wrPtr))) begin
+      end
+      else
         mem_3 <= io_pushData;
-      if (doPop)
-        rdPtr <= rdPtr + 2'h1;
-      if (doPush)
-        wrPtr <= wrPtr + 2'h1;
-      if (doPush & ~doPop)
-        countReg <= countReg + 3'h1;
-      else if (~doPush & doPop)
-        countReg <= countReg - 3'h1;
-      ovfReg <= ~io_clearSticky & (io_push & countReg == 3'h4 & ~doPop | ovfReg);
-      udfReg <= ~io_clearSticky & (io_pop & ~validWire | udfReg);
+      if (io_flush) begin
+        rdPtr <= 2'h0;
+        wrPtr <= 2'h0;
+        countReg <= 3'h0;
+      end
+      else begin
+        if (doPop)
+          rdPtr <= rdPtr + 2'h1;
+        if (doPush)
+          wrPtr <= wrPtr + 2'h1;
+        if (doPush & ~doPop)
+          countReg <= countReg + 3'h1;
+        else if (~doPush & doPop)
+          countReg <= countReg - 3'h1;
+      end
+      ovfReg <=
+        ~io_clearSticky & (~io_flush & io_push & countReg == 3'h4 & ~doPop | ovfReg);
+      udfReg <= ~io_clearSticky & (~io_flush & io_pop & ~validWire | udfReg);
     end
   end // always @(posedge)
   assign io_popData = validWire ? casez_tmp : 8'h0;
@@ -2797,6 +2841,8 @@ module EngineDatapath(
   input         io_hostTxPush,
   input  [7:0]  io_hostTxData,
   input         io_hostRxPop,
+                io_flushTx,
+                io_flushRx,
   output [7:0]  io_hostRxData,
   output        io_txReady,
                 io_rxValid,
@@ -3104,6 +3150,7 @@ module EngineDatapath(
     .io_popData     (_txFifo_io_popData),
     .io_valid       (_txFifo_io_valid),
     .io_ready       (io_txReady),
+    .io_flush       (io_flushTx),
     .io_clearSticky (io_clearSticky),
     .io_overflow    (_txFifo_io_overflow),
     .io_underflow   (_txFifo_io_underflow)
@@ -3117,6 +3164,7 @@ module EngineDatapath(
     .io_popData     (io_hostRxData),
     .io_valid       (io_rxValid),
     .io_ready       (_rxFifo_io_ready),
+    .io_flush       (io_flushRx),
     .io_clearSticky (io_clearSticky),
     .io_overflow    (_rxFifo_io_overflow),
     .io_underflow   (_rxFifo_io_underflow)
@@ -3199,6 +3247,8 @@ module EngineDatapath_1(
   input         io_hostTxPush,
   input  [7:0]  io_hostTxData,
   input         io_hostRxPop,
+                io_flushTx,
+                io_flushRx,
   output [7:0]  io_hostRxData,
   output        io_txReady,
                 io_rxValid,
@@ -3491,6 +3541,7 @@ module EngineDatapath_1(
     .io_popData     (_txFifo_io_popData),
     .io_valid       (_txFifo_io_valid),
     .io_ready       (io_txReady),
+    .io_flush       (io_flushTx),
     .io_clearSticky (io_clearSticky),
     .io_overflow    (_txFifo_io_overflow),
     .io_underflow   (_txFifo_io_underflow)
@@ -3504,6 +3555,7 @@ module EngineDatapath_1(
     .io_popData     (io_hostRxData),
     .io_valid       (io_rxValid),
     .io_ready       (_rxFifo_io_ready),
+    .io_flush       (io_flushRx),
     .io_clearSticky (io_clearSticky),
     .io_overflow    (_rxFifo_io_overflow),
     .io_underflow   (_rxFifo_io_underflow)
@@ -3653,6 +3705,7 @@ module MatchWireTop(
   wire        _crossbar_io_engInBFall_1;
   wire        _crossbar_io_engInBFall_2;
   wire        _crossbar_io_engInBFall_3;
+  wire [12:0] _crossbar_io_syncPins;
   wire        _spi_io_miso;
   wire        _spi_io_ruleWrEn;
   wire [5:0]  _spi_io_ruleWrIdx;
@@ -3756,7 +3809,20 @@ module MatchWireTop(
   reg  [15:0] wdogLimit_1;
   reg  [15:0] wdogLimit_2;
   reg  [15:0] wdogLimit_3;
+  reg  [3:0]  ev0PinSel_0;
+  reg  [3:0]  ev0PinSel_1;
+  reg  [3:0]  ev0PinSel_2;
+  reg  [3:0]  ev0PinSel_3;
+  reg  [3:0]  ev1PinSel_0;
+  reg  [3:0]  ev1PinSel_1;
+  reg  [3:0]  ev1PinSel_2;
+  reg  [3:0]  ev1PinSel_3;
   reg         writeLockedErr;
+  reg  [3:0]  engIrqSticky;
+  reg  [2:0]  evCntSel;
+  reg         evCntEn;
+  reg  [15:0] evCnt;
+  reg  [7:0]  spiEvHiLatch;
   reg  [15:0] timestamp;
   reg  [7:0]  spiTsHiLatch;
   reg         evBus_0;
@@ -3771,9 +3837,10 @@ module MatchWireTop(
   wire        hit01 = _banks_0_io_hit | merge01 & _banks_1_io_hit;
   wire        hit23 = _banks_2_io_hit | merge23 & _banks_3_io_hit;
   wire [27:0] act23 = _banks_2_io_hit ? _banks_2_io_action : _banks_3_io_action;
+  wire        flushFifoEn = _spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h8;
   reg         casez_tmp;
   always_comb begin
-    casez (evIn1Sel_0)
+    casez (evIn0Sel_0)
       3'b000:
         casez_tmp = evBus_0;
       3'b001:
@@ -3794,28 +3861,44 @@ module MatchWireTop(
   end // always_comb
   reg         casez_tmp_0;
   always_comb begin
-    casez (evIn0Sel_0)
-      3'b000:
-        casez_tmp_0 = evBus_0;
-      3'b001:
-        casez_tmp_0 = evBus_1;
-      3'b010:
-        casez_tmp_0 = evBus_2;
-      3'b011:
-        casez_tmp_0 = evBus_3;
-      3'b100:
-        casez_tmp_0 = evBus_4;
-      3'b101:
-        casez_tmp_0 = evBus_5;
-      3'b110:
-        casez_tmp_0 = evBus_6;
+    casez (ev0PinSel_0)
+      4'b0000:
+        casez_tmp_0 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_0 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_0 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_0 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_0 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_0 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_0 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_0 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_0 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_0 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_0 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_0 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_0 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_0 = casez_tmp;
+      4'b1110:
+        casez_tmp_0 = casez_tmp;
       default:
-        casez_tmp_0 = evBus_7;
+        casez_tmp_0 = casez_tmp;
     endcase
   end // always_comb
   reg         casez_tmp_1;
   always_comb begin
-    casez (evIn1Sel_1)
+    casez (evIn1Sel_0)
       3'b000:
         casez_tmp_1 = evBus_0;
       3'b001:
@@ -3836,28 +3919,44 @@ module MatchWireTop(
   end // always_comb
   reg         casez_tmp_2;
   always_comb begin
-    casez (evIn0Sel_1)
-      3'b000:
-        casez_tmp_2 = evBus_0;
-      3'b001:
-        casez_tmp_2 = evBus_1;
-      3'b010:
-        casez_tmp_2 = evBus_2;
-      3'b011:
-        casez_tmp_2 = evBus_3;
-      3'b100:
-        casez_tmp_2 = evBus_4;
-      3'b101:
-        casez_tmp_2 = evBus_5;
-      3'b110:
-        casez_tmp_2 = evBus_6;
+    casez (ev1PinSel_0)
+      4'b0000:
+        casez_tmp_2 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_2 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_2 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_2 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_2 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_2 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_2 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_2 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_2 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_2 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_2 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_2 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_2 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_2 = casez_tmp_1;
+      4'b1110:
+        casez_tmp_2 = casez_tmp_1;
       default:
-        casez_tmp_2 = evBus_7;
+        casez_tmp_2 = casez_tmp_1;
     endcase
   end // always_comb
   reg         casez_tmp_3;
   always_comb begin
-    casez (evIn1Sel_2)
+    casez (evIn0Sel_1)
       3'b000:
         casez_tmp_3 = evBus_0;
       3'b001:
@@ -3878,28 +3977,44 @@ module MatchWireTop(
   end // always_comb
   reg         casez_tmp_4;
   always_comb begin
-    casez (evIn0Sel_2)
-      3'b000:
-        casez_tmp_4 = evBus_0;
-      3'b001:
-        casez_tmp_4 = evBus_1;
-      3'b010:
-        casez_tmp_4 = evBus_2;
-      3'b011:
-        casez_tmp_4 = evBus_3;
-      3'b100:
-        casez_tmp_4 = evBus_4;
-      3'b101:
-        casez_tmp_4 = evBus_5;
-      3'b110:
-        casez_tmp_4 = evBus_6;
+    casez (ev0PinSel_1)
+      4'b0000:
+        casez_tmp_4 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_4 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_4 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_4 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_4 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_4 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_4 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_4 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_4 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_4 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_4 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_4 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_4 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_4 = casez_tmp_3;
+      4'b1110:
+        casez_tmp_4 = casez_tmp_3;
       default:
-        casez_tmp_4 = evBus_7;
+        casez_tmp_4 = casez_tmp_3;
     endcase
   end // always_comb
   reg         casez_tmp_5;
   always_comb begin
-    casez (evIn1Sel_3)
+    casez (evIn1Sel_1)
       3'b000:
         casez_tmp_5 = evBus_0;
       3'b001:
@@ -3920,45 +4035,332 @@ module MatchWireTop(
   end // always_comb
   reg         casez_tmp_6;
   always_comb begin
-    casez (evIn0Sel_3)
-      3'b000:
-        casez_tmp_6 = evBus_0;
-      3'b001:
-        casez_tmp_6 = evBus_1;
-      3'b010:
-        casez_tmp_6 = evBus_2;
-      3'b011:
-        casez_tmp_6 = evBus_3;
-      3'b100:
-        casez_tmp_6 = evBus_4;
-      3'b101:
-        casez_tmp_6 = evBus_5;
-      3'b110:
-        casez_tmp_6 = evBus_6;
+    casez (ev1PinSel_1)
+      4'b0000:
+        casez_tmp_6 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_6 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_6 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_6 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_6 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_6 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_6 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_6 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_6 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_6 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_6 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_6 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_6 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_6 = casez_tmp_5;
+      4'b1110:
+        casez_tmp_6 = casez_tmp_5;
       default:
-        casez_tmp_6 = evBus_7;
+        casez_tmp_6 = casez_tmp_5;
     endcase
   end // always_comb
-  reg  [7:0]  casez_tmp_7;
+  reg         casez_tmp_7;
+  always_comb begin
+    casez (evIn0Sel_2)
+      3'b000:
+        casez_tmp_7 = evBus_0;
+      3'b001:
+        casez_tmp_7 = evBus_1;
+      3'b010:
+        casez_tmp_7 = evBus_2;
+      3'b011:
+        casez_tmp_7 = evBus_3;
+      3'b100:
+        casez_tmp_7 = evBus_4;
+      3'b101:
+        casez_tmp_7 = evBus_5;
+      3'b110:
+        casez_tmp_7 = evBus_6;
+      default:
+        casez_tmp_7 = evBus_7;
+    endcase
+  end // always_comb
+  reg         casez_tmp_8;
+  always_comb begin
+    casez (ev0PinSel_2)
+      4'b0000:
+        casez_tmp_8 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_8 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_8 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_8 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_8 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_8 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_8 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_8 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_8 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_8 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_8 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_8 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_8 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_8 = casez_tmp_7;
+      4'b1110:
+        casez_tmp_8 = casez_tmp_7;
+      default:
+        casez_tmp_8 = casez_tmp_7;
+    endcase
+  end // always_comb
+  reg         casez_tmp_9;
+  always_comb begin
+    casez (evIn1Sel_2)
+      3'b000:
+        casez_tmp_9 = evBus_0;
+      3'b001:
+        casez_tmp_9 = evBus_1;
+      3'b010:
+        casez_tmp_9 = evBus_2;
+      3'b011:
+        casez_tmp_9 = evBus_3;
+      3'b100:
+        casez_tmp_9 = evBus_4;
+      3'b101:
+        casez_tmp_9 = evBus_5;
+      3'b110:
+        casez_tmp_9 = evBus_6;
+      default:
+        casez_tmp_9 = evBus_7;
+    endcase
+  end // always_comb
+  reg         casez_tmp_10;
+  always_comb begin
+    casez (ev1PinSel_2)
+      4'b0000:
+        casez_tmp_10 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_10 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_10 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_10 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_10 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_10 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_10 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_10 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_10 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_10 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_10 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_10 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_10 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_10 = casez_tmp_9;
+      4'b1110:
+        casez_tmp_10 = casez_tmp_9;
+      default:
+        casez_tmp_10 = casez_tmp_9;
+    endcase
+  end // always_comb
+  reg         casez_tmp_11;
+  always_comb begin
+    casez (evIn0Sel_3)
+      3'b000:
+        casez_tmp_11 = evBus_0;
+      3'b001:
+        casez_tmp_11 = evBus_1;
+      3'b010:
+        casez_tmp_11 = evBus_2;
+      3'b011:
+        casez_tmp_11 = evBus_3;
+      3'b100:
+        casez_tmp_11 = evBus_4;
+      3'b101:
+        casez_tmp_11 = evBus_5;
+      3'b110:
+        casez_tmp_11 = evBus_6;
+      default:
+        casez_tmp_11 = evBus_7;
+    endcase
+  end // always_comb
+  reg         casez_tmp_12;
+  always_comb begin
+    casez (ev0PinSel_3)
+      4'b0000:
+        casez_tmp_12 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_12 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_12 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_12 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_12 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_12 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_12 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_12 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_12 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_12 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_12 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_12 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_12 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_12 = casez_tmp_11;
+      4'b1110:
+        casez_tmp_12 = casez_tmp_11;
+      default:
+        casez_tmp_12 = casez_tmp_11;
+    endcase
+  end // always_comb
+  reg         casez_tmp_13;
+  always_comb begin
+    casez (evIn1Sel_3)
+      3'b000:
+        casez_tmp_13 = evBus_0;
+      3'b001:
+        casez_tmp_13 = evBus_1;
+      3'b010:
+        casez_tmp_13 = evBus_2;
+      3'b011:
+        casez_tmp_13 = evBus_3;
+      3'b100:
+        casez_tmp_13 = evBus_4;
+      3'b101:
+        casez_tmp_13 = evBus_5;
+      3'b110:
+        casez_tmp_13 = evBus_6;
+      default:
+        casez_tmp_13 = evBus_7;
+    endcase
+  end // always_comb
+  reg         casez_tmp_14;
+  always_comb begin
+    casez (ev1PinSel_3)
+      4'b0000:
+        casez_tmp_14 = _crossbar_io_syncPins[0];
+      4'b0001:
+        casez_tmp_14 = _crossbar_io_syncPins[1];
+      4'b0010:
+        casez_tmp_14 = _crossbar_io_syncPins[2];
+      4'b0011:
+        casez_tmp_14 = _crossbar_io_syncPins[3];
+      4'b0100:
+        casez_tmp_14 = _crossbar_io_syncPins[4];
+      4'b0101:
+        casez_tmp_14 = _crossbar_io_syncPins[5];
+      4'b0110:
+        casez_tmp_14 = _crossbar_io_syncPins[6];
+      4'b0111:
+        casez_tmp_14 = _crossbar_io_syncPins[7];
+      4'b1000:
+        casez_tmp_14 = _crossbar_io_syncPins[8];
+      4'b1001:
+        casez_tmp_14 = _crossbar_io_syncPins[9];
+      4'b1010:
+        casez_tmp_14 = _crossbar_io_syncPins[10];
+      4'b1011:
+        casez_tmp_14 = _crossbar_io_syncPins[11];
+      4'b1100:
+        casez_tmp_14 = _crossbar_io_syncPins[12];
+      4'b1101:
+        casez_tmp_14 = casez_tmp_13;
+      4'b1110:
+        casez_tmp_14 = casez_tmp_13;
+      default:
+        casez_tmp_14 = casez_tmp_13;
+    endcase
+  end // always_comb
+  reg         casez_tmp_15;
+  always_comb begin
+    casez (evCntSel)
+      3'b000:
+        casez_tmp_15 = evBus_0;
+      3'b001:
+        casez_tmp_15 = evBus_1;
+      3'b010:
+        casez_tmp_15 = evBus_2;
+      3'b011:
+        casez_tmp_15 = evBus_3;
+      3'b100:
+        casez_tmp_15 = evBus_4;
+      3'b101:
+        casez_tmp_15 = evBus_5;
+      3'b110:
+        casez_tmp_15 = evBus_6;
+      default:
+        casez_tmp_15 = evBus_7;
+    endcase
+  end // always_comb
+  reg  [7:0]  casez_tmp_16;
   always_comb begin
     casez (_spi_io_rxPopEng)
       2'b00:
-        casez_tmp_7 = _engines_0_io_hostRxData;
+        casez_tmp_16 = _engines_0_io_hostRxData;
       2'b01:
-        casez_tmp_7 = _engines_1_io_hostRxData;
+        casez_tmp_16 = _engines_1_io_hostRxData;
       2'b10:
-        casez_tmp_7 = _engines_2_io_hostRxData;
+        casez_tmp_16 = _engines_2_io_hostRxData;
       default:
-        casez_tmp_7 = _engines_3_io_hostRxData;
+        casez_tmp_16 = _engines_3_io_hostRxData;
     endcase
   end // always_comb
-  wire        _statusVal_T_28 = _spi_io_statusAddr == 8'h8;
+  wire        _statusVal_T_31 = _spi_io_statusAddr == 8'h8;
+  wire        _statusVal_T_41 = _spi_io_statusAddr == 8'hD;
   reg         hostIrqReg;
   wire        _GEN = _spi_io_cfgWrAddr == 8'h0;
-  wire        _GEN_0 = _spi_io_cfgWrAddr == 8'h1;
-  wire        _GEN_1 = _spi_io_cfgWrAddr == 8'h2;
-  wire        _GEN_2 = _spi_io_cfgWrAddr == 8'h3;
-  wire        _GEN_3 = _spi_io_cfgWrAddr == 8'h4;
+  wire        newGAll =
+    _spi_io_cfgWrData[6] & _spi_io_cfgWrData[4] & _spi_io_cfgWrData[5];
+  wire        _badGAll_T_1 = runEn[0] & _spi_io_cfgWrData[0];
+  wire        _badGAll_T_2 = runEn[2] & _spi_io_cfgWrData[2];
+  wire        _badGAll_T_4 = runEn[3] & _spi_io_cfgWrData[3];
+  wire        _GEN_0 =
+    _spi_io_cfgWrData[4] != merge01
+    & (_badGAll_T_1 | runEn[1] & _spi_io_cfgWrData[1] | _spi_io_cfgWrData[4] & runEn[1])
+    | _spi_io_cfgWrData[5] != merge23
+    & (_badGAll_T_2 | _badGAll_T_4 | _spi_io_cfgWrData[5] & runEn[3] | (gAllReg | newGAll)
+       & _badGAll_T_1) | newGAll != gAllReg
+    & (_badGAll_T_1 | _badGAll_T_2 | _badGAll_T_4 | newGAll & (runEn[2] | runEn[3]));
+  wire        _GEN_1 = _spi_io_cfgWrAddr == 8'h1;
+  wire        _GEN_2 = _spi_io_cfgWrAddr == 8'h2;
+  wire        _GEN_3 = _spi_io_cfgWrAddr == 8'h3;
+  wire        _GEN_4 = _spi_io_cfgWrAddr == 8'h4;
+  wire        _GEN_5 = _spi_io_cfgWrAddr == 8'h5;
+  wire        _newEngIrq_WIRE_0 = _engines_0_io_irqOut & ~_engines_0_io_wdogFault;
+  wire        _newEngIrq_WIRE_1 = _engines_1_io_irqOut & ~_engines_1_io_wdogFault;
+  wire        _newEngIrq_WIRE_2 = _engines_2_io_irqOut & ~_engines_2_io_wdogFault;
+  wire        _newEngIrq_WIRE_3 = _engines_3_io_irqOut & ~_engines_3_io_wdogFault;
   always @(posedge clock) begin
     if (reset) begin
       runEn <= 4'h0;
@@ -4050,7 +4452,20 @@ module MatchWireTop(
       wdogLimit_1 <= 16'h0;
       wdogLimit_2 <= 16'h0;
       wdogLimit_3 <= 16'h0;
+      ev0PinSel_0 <= 4'hD;
+      ev0PinSel_1 <= 4'hD;
+      ev0PinSel_2 <= 4'hD;
+      ev0PinSel_3 <= 4'hD;
+      ev1PinSel_0 <= 4'hD;
+      ev1PinSel_1 <= 4'hD;
+      ev1PinSel_2 <= 4'hD;
+      ev1PinSel_3 <= 4'hD;
       writeLockedErr <= 1'h0;
+      engIrqSticky <= 4'h0;
+      evCntSel <= 3'h0;
+      evCntEn <= 1'h0;
+      evCnt <= 16'h0;
+      spiEvHiLatch <= 8'h0;
       timestamp <= 16'h0;
       spiTsHiLatch <= 8'h0;
       evBus_0 <= 1'h0;
@@ -4064,23 +4479,25 @@ module MatchWireTop(
       hostIrqReg <= 1'h0;
     end
     else begin
-      if (_spi_io_cfgWrEn & _GEN) begin
+      if (~(_spi_io_cfgWrEn & _GEN) | _GEN_0) begin
+      end
+      else begin
         runEn <= _spi_io_cfgWrData[3:0];
         merge01 <= _spi_io_cfgWrData[4];
         merge23 <= _spi_io_cfgWrData[5];
-        gAllReg <= _spi_io_cfgWrData[6] & _spi_io_cfgWrData[4] & _spi_io_cfgWrData[5];
+        gAllReg <= newGAll;
       end
-      if (~_spi_io_cfgWrEn | _GEN | ~_GEN_0) begin
+      if (~_spi_io_cfgWrEn | _GEN | ~_GEN_1) begin
       end
       else
         odMask <= _spi_io_cfgWrData;
-      if (~_spi_io_cfgWrEn | _GEN | _GEN_0) begin
+      if (~_spi_io_cfgWrEn | _GEN | _GEN_1) begin
       end
-      else if (_GEN_1)
-        crcPoly <= {crcPoly[15:8], _spi_io_cfgWrData};
       else if (_GEN_2)
+        crcPoly <= {crcPoly[15:8], _spi_io_cfgWrData};
+      else if (_GEN_3)
         crcPoly <= {_spi_io_cfgWrData, crcPoly[7:0]};
-      if (~_spi_io_cfgWrEn | _GEN | _GEN_0 | _GEN_1 | _GEN_2 | ~_GEN_3) begin
+      if (~_spi_io_cfgWrEn | _GEN | _GEN_1 | _GEN_2 | _GEN_3 | ~_GEN_4) begin
       end
       else begin
         crcInitOnes <= _spi_io_cfgWrData[0];
@@ -4088,8 +4505,7 @@ module MatchWireTop(
         crcReflect <= _spi_io_cfgWrData[2];
         crc32Mode <= _spi_io_cfgWrData[3];
       end
-      if (~_spi_io_cfgWrEn | _GEN | _GEN_0 | _GEN_1 | _GEN_2 | _GEN_3
-          | _spi_io_cfgWrAddr != 8'h5) begin
+      if (~_spi_io_cfgWrEn | _GEN | _GEN_1 | _GEN_2 | _GEN_3 | _GEN_4 | ~_GEN_5) begin
       end
       else
         irqEn <= _spi_io_cfgWrData[2:0];
@@ -4259,11 +4675,45 @@ module MatchWireTop(
         nrziRxMode_3 <= _spi_io_cfgWrData[2];
         phaseKeyMode_3 <= _spi_io_cfgWrData[3];
       end
+      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h4B) begin
+        ev0PinSel_0 <= _spi_io_cfgWrData[3:0];
+        ev1PinSel_0 <= _spi_io_cfgWrData[7:4];
+      end
+      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h5B) begin
+        ev0PinSel_1 <= _spi_io_cfgWrData[3:0];
+        ev1PinSel_1 <= _spi_io_cfgWrData[7:4];
+      end
+      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h6B) begin
+        ev0PinSel_2 <= _spi_io_cfgWrData[3:0];
+        ev1PinSel_2 <= _spi_io_cfgWrData[7:4];
+      end
+      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h7B) begin
+        ev0PinSel_3 <= _spi_io_cfgWrData[3:0];
+        ev1PinSel_3 <= _spi_io_cfgWrData[7:4];
+      end
       writeLockedErr <=
         _banks_3_io_wrRejected | _banks_2_io_wrRejected | _banks_1_io_wrRejected
-        | _banks_0_io_wrRejected | ~clearStickyPulse & writeLockedErr;
+        | _banks_0_io_wrRejected | _spi_io_cfgWrEn & _GEN & _GEN_0 | ~clearStickyPulse
+        & writeLockedErr;
+      engIrqSticky <=
+        engIrqSticky
+        & ~(_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h7 ? _spi_io_cfgWrData[3:0] : 4'h0)
+        | {_newEngIrq_WIRE_3, _newEngIrq_WIRE_2, _newEngIrq_WIRE_1, _newEngIrq_WIRE_0};
+      if (~_spi_io_cfgWrEn | _GEN | _GEN_1 | _GEN_2 | _GEN_3 | _GEN_4 | _GEN_5
+          | _spi_io_cfgWrAddr != 8'h9) begin
+      end
+      else begin
+        evCntSel <= _spi_io_cfgWrData[2:0];
+        evCntEn <= _spi_io_cfgWrData[3];
+      end
+      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h9 & _spi_io_cfgWrData[7])
+        evCnt <= 16'h0;
+      else if (evCntEn & casez_tmp_15 & evCnt != 16'hFFFF)
+        evCnt <= evCnt + 16'h1;
+      if (_spi_io_statusRdEn & _statusVal_T_41)
+        spiEvHiLatch <= evCnt[15:8];
       timestamp <= timestamp + 16'h1;
-      if (_spi_io_statusRdEn & _statusVal_T_28)
+      if (_spi_io_statusRdEn & _statusVal_T_31)
         spiTsHiLatch <= timestamp[15:8];
       evBus_0 <= _engines_0_io_ev0Out;
       evBus_1 <= _engines_0_io_ev1Out;
@@ -4279,10 +4729,11 @@ module MatchWireTop(
              _engines_2_io_rxValid,
              _engines_1_io_rxValid,
              _engines_0_io_rxValid}) | irqEn[1]
-        & (|{_engines_3_io_irqOut,
-             _engines_2_io_irqOut,
-             _engines_1_io_irqOut,
-             _engines_0_io_irqOut}) | irqEn[2]
+        & (|{engIrqSticky,
+             _newEngIrq_WIRE_3,
+             _newEngIrq_WIRE_2,
+             _newEngIrq_WIRE_1,
+             _newEngIrq_WIRE_0}) | irqEn[2]
         & (|{_engines_3_io_wdogFault,
              _engines_2_io_wdogFault,
              _engines_1_io_wdogFault,
@@ -4307,46 +4758,56 @@ module MatchWireTop(
     .io_txPushData (_spi_io_txPushData),
     .io_rxPopEn    (_spi_io_rxPopEn),
     .io_rxPopEng   (_spi_io_rxPopEng),
-    .io_rxPopData  (casez_tmp_7),
+    .io_rxPopData  (casez_tmp_16),
     .io_statusAddr (_spi_io_statusAddr),
     .io_statusData
-      (_spi_io_statusAddr == 8'h9
-         ? spiTsHiLatch
-         : _statusVal_T_28
-             ? timestamp[7:0]
-             : _spi_io_statusAddr == 8'h7
-                 ? {3'h0, _engines_3_io_stateOut}
-                 : _spi_io_statusAddr == 8'h6
-                     ? {3'h0, _engines_2_io_stateOut}
-                     : _spi_io_statusAddr == 8'h5
-                         ? {3'h0, _engines_1_io_stateOut}
-                         : _spi_io_statusAddr == 8'h4
-                             ? 8'hA5
-                             : _spi_io_statusAddr == 8'h3
-                                 ? {3'h0, _engines_0_io_stateOut}
-                                 : _spi_io_statusAddr == 8'h2
-                                     ? {writeLockedErr,
-                                        3'h0,
-                                        _engines_3_io_fifoErr,
-                                        _engines_2_io_fifoErr,
-                                        _engines_1_io_fifoErr,
-                                        _engines_0_io_fifoErr}
-                                     : _spi_io_statusAddr == 8'h1
-                                         ? {_engines_3_io_rxValid,
-                                            _engines_2_io_rxValid,
-                                            _engines_1_io_rxValid,
-                                            _engines_0_io_rxValid,
-                                            _engines_3_io_txReady,
-                                            _engines_2_io_txReady,
-                                            _engines_1_io_txReady,
-                                            _engines_0_io_txReady}
-                                         : _spi_io_statusAddr == 8'h0
-                                             ? {_engines_3_io_wdogFault,
-                                                _engines_2_io_wdogFault,
-                                                _engines_1_io_wdogFault,
-                                                _engines_0_io_wdogFault,
-                                                runEn}
-                                             : 8'h0),
+      (_spi_io_statusAddr == 8'hE
+         ? spiEvHiLatch
+         : _statusVal_T_41
+             ? evCnt[7:0]
+             : _spi_io_statusAddr == 8'hC
+                 ? _crossbar_io_syncPins[7:0]
+                 : _spi_io_statusAddr == 8'hB
+                     ? 8'h14
+                     : _spi_io_statusAddr == 8'hA
+                         ? {4'h0, engIrqSticky}
+                         : _spi_io_statusAddr == 8'h9
+                             ? spiTsHiLatch
+                             : _statusVal_T_31
+                                 ? timestamp[7:0]
+                                 : _spi_io_statusAddr == 8'h7
+                                     ? {3'h0, _engines_3_io_stateOut}
+                                     : _spi_io_statusAddr == 8'h6
+                                         ? {3'h0, _engines_2_io_stateOut}
+                                         : _spi_io_statusAddr == 8'h5
+                                             ? {3'h0, _engines_1_io_stateOut}
+                                             : _spi_io_statusAddr == 8'h4
+                                                 ? 8'hA5
+                                                 : _spi_io_statusAddr == 8'h3
+                                                     ? {3'h0, _engines_0_io_stateOut}
+                                                     : _spi_io_statusAddr == 8'h2
+                                                         ? {writeLockedErr,
+                                                            3'h0,
+                                                            _engines_3_io_fifoErr,
+                                                            _engines_2_io_fifoErr,
+                                                            _engines_1_io_fifoErr,
+                                                            _engines_0_io_fifoErr}
+                                                         : _spi_io_statusAddr == 8'h1
+                                                             ? {_engines_3_io_rxValid,
+                                                                _engines_2_io_rxValid,
+                                                                _engines_1_io_rxValid,
+                                                                _engines_0_io_rxValid,
+                                                                _engines_3_io_txReady,
+                                                                _engines_2_io_txReady,
+                                                                _engines_1_io_txReady,
+                                                                _engines_0_io_txReady}
+                                                             : _spi_io_statusAddr == 8'h0
+                                                                 ? {_engines_3_io_wdogFault,
+                                                                    _engines_2_io_wdogFault,
+                                                                    _engines_1_io_wdogFault,
+                                                                    _engines_0_io_wdogFault,
+                                                                    runEn}
+                                                                 : 8'h0),
     .io_statusRdEn (_spi_io_statusRdEn)
   );
   PinCrossbarSafety crossbar (
@@ -4427,7 +4888,8 @@ module MatchWireTop(
     .io_engInBFall_0 (_crossbar_io_engInBFall_0),
     .io_engInBFall_1 (_crossbar_io_engInBFall_1),
     .io_engInBFall_2 (_crossbar_io_engInBFall_2),
-    .io_engInBFall_3 (_crossbar_io_engInBFall_3)
+    .io_engInBFall_3 (_crossbar_io_engInBFall_3),
+    .io_syncPins     (_crossbar_io_syncPins)
   );
   TcamBank banks_0 (
     .clock         (clock),
@@ -4494,7 +4956,7 @@ module MatchWireTop(
     .io_inB           (_crossbar_io_engInB_0),
     .io_inBRise       (_crossbar_io_engInBRise_0),
     .io_inBFall       (_crossbar_io_engInBFall_0),
-    .io_evIn          ({casez_tmp, casez_tmp_0}),
+    .io_evIn          ({casez_tmp_2, casez_tmp_0}),
     .io_outA_v        (_engines_0_io_outA_v),
     .io_outA_oe       (_engines_0_io_outA_oe),
     .io_outB_v        (_engines_0_io_outB_v),
@@ -4526,6 +4988,8 @@ module MatchWireTop(
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h0),
     .io_hostTxData    (_spi_io_txPushData),
     .io_hostRxPop     (_spi_io_rxPopEn & _spi_io_rxPopEng == 2'h0),
+    .io_flushTx       (flushFifoEn & _spi_io_cfgWrData[0]),
+    .io_flushRx       (flushFifoEn & _spi_io_cfgWrData[4]),
     .io_hostRxData    (_engines_0_io_hostRxData),
     .io_txReady       (_engines_0_io_txReady),
     .io_rxValid       (_engines_0_io_rxValid),
@@ -4546,7 +5010,7 @@ module MatchWireTop(
     .io_inB           (_crossbar_io_engInB_1),
     .io_inBRise       (_crossbar_io_engInBRise_1),
     .io_inBFall       (_crossbar_io_engInBFall_1),
-    .io_evIn          ({casez_tmp_1, casez_tmp_2}),
+    .io_evIn          ({casez_tmp_6, casez_tmp_4}),
     .io_outA_v        (_engines_1_io_outA_v),
     .io_outA_oe       (_engines_1_io_outA_oe),
     .io_outB_v        (_engines_1_io_outB_v),
@@ -4577,6 +5041,8 @@ module MatchWireTop(
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h1),
     .io_hostTxData    (_spi_io_txPushData),
     .io_hostRxPop     (_spi_io_rxPopEn & _spi_io_rxPopEng == 2'h1),
+    .io_flushTx       (flushFifoEn & _spi_io_cfgWrData[1]),
+    .io_flushRx       (flushFifoEn & _spi_io_cfgWrData[5]),
     .io_hostRxData    (_engines_1_io_hostRxData),
     .io_txReady       (_engines_1_io_txReady),
     .io_rxValid       (_engines_1_io_rxValid),
@@ -4597,7 +5063,7 @@ module MatchWireTop(
     .io_inB           (_crossbar_io_engInB_2),
     .io_inBRise       (_crossbar_io_engInBRise_2),
     .io_inBFall       (_crossbar_io_engInBFall_2),
-    .io_evIn          ({casez_tmp_3, casez_tmp_4}),
+    .io_evIn          ({casez_tmp_10, casez_tmp_8}),
     .io_outA_v        (_engines_2_io_outA_v),
     .io_outA_oe       (_engines_2_io_outA_oe),
     .io_outB_v        (_engines_2_io_outB_v),
@@ -4628,6 +5094,8 @@ module MatchWireTop(
     .io_hostTxPush    (_spi_io_txPushEn & _spi_io_txPushEng == 2'h2),
     .io_hostTxData    (_spi_io_txPushData),
     .io_hostRxPop     (_spi_io_rxPopEn & _spi_io_rxPopEng == 2'h2),
+    .io_flushTx       (flushFifoEn & _spi_io_cfgWrData[2]),
+    .io_flushRx       (flushFifoEn & _spi_io_cfgWrData[6]),
     .io_hostRxData    (_engines_2_io_hostRxData),
     .io_txReady       (_engines_2_io_txReady),
     .io_rxValid       (_engines_2_io_rxValid),
@@ -4648,7 +5116,7 @@ module MatchWireTop(
     .io_inB           (_crossbar_io_engInB_3),
     .io_inBRise       (_crossbar_io_engInBRise_3),
     .io_inBFall       (_crossbar_io_engInBFall_3),
-    .io_evIn          ({casez_tmp_5, casez_tmp_6}),
+    .io_evIn          ({casez_tmp_14, casez_tmp_12}),
     .io_outA_v        (_engines_3_io_outA_v),
     .io_outA_oe       (_engines_3_io_outA_oe),
     .io_outB_v        (_engines_3_io_outB_v),
@@ -4679,6 +5147,8 @@ module MatchWireTop(
     .io_hostTxPush    (_spi_io_txPushEn & (&_spi_io_txPushEng)),
     .io_hostTxData    (_spi_io_txPushData),
     .io_hostRxPop     (_spi_io_rxPopEn & (&_spi_io_rxPopEng)),
+    .io_flushTx       (flushFifoEn & _spi_io_cfgWrData[3]),
+    .io_flushRx       (flushFifoEn & _spi_io_cfgWrData[7]),
     .io_hostRxData    (_engines_3_io_hostRxData),
     .io_txReady       (_engines_3_io_txReady),
     .io_rxValid       (_engines_3_io_rxValid),
