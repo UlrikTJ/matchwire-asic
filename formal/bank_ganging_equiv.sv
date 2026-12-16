@@ -124,31 +124,31 @@ module BankGangingGoldCluster (
   assign out_bankLiveKey2 = gAll ? io_engKey0 : io_engKey2;
   assign out_bankLiveKey3 = gAll ? io_engKey0 : (io_merge23 ? io_engKey2 : io_engKey3);
 
+  // Independent monolithic 4x12 linear-scan TCAM banks (no BankGangingCluster.v/TcamBank.v RTL)
   wire [27:0] raw_b0_act, raw_b1_act, raw_b2_act, raw_b3_act;
+  wire [3:0]  unused_idx_0, unused_idx_1, unused_idx_2, unused_idx_3;
 
-  // Compositional cutpoints: TcamBank itself is proved equivalent to the
-  // monolithic 12-rule spec in Proof 1 across all 2^828 states and cycles.
-  TcamBank banks_0 (
+  TcamBankGold banks_0 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey0),
-      .io_hit(out_bankHit[0]), .io_action(raw_b0_act),
+      .io_hit(out_bankHit[0]), .io_matchedIdx(unused_idx_0), .io_action(raw_b0_act),
       .io_locked(out_bankLocked[0]), .io_wrEn(io_wrEn && (wr_bank == 2'd0)),
       .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[0])
   );
-  TcamBank banks_1 (
+  TcamBankGold banks_1 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey1),
-      .io_hit(out_bankHit[1]), .io_action(raw_b1_act),
+      .io_hit(out_bankHit[1]), .io_matchedIdx(unused_idx_1), .io_action(raw_b1_act),
       .io_locked(out_bankLocked[1]), .io_wrEn(io_wrEn && (wr_bank == 2'd1)),
       .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[1])
   );
-  TcamBank banks_2 (
+  TcamBankGold banks_2 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey2),
-      .io_hit(out_bankHit[2]), .io_action(raw_b2_act),
+      .io_hit(out_bankHit[2]), .io_matchedIdx(unused_idx_2), .io_action(raw_b2_act),
       .io_locked(out_bankLocked[2]), .io_wrEn(io_wrEn && (wr_bank == 2'd2)),
       .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[2])
   );
-  TcamBank banks_3 (
+  TcamBankGold banks_3 (
       .clock(clock), .reset(reset), .io_liveKey(out_bankLiveKey3),
-      .io_hit(out_bankHit[3]), .io_action(raw_b3_act),
+      .io_hit(out_bankHit[3]), .io_matchedIdx(unused_idx_3), .io_action(raw_b3_act),
       .io_locked(out_bankLocked[3]), .io_wrEn(io_wrEn && (wr_bank == 2'd3)),
       .io_wrIdx(wr_slot), .io_wrData(io_wrData), .io_wrRejected(out_bankWrRejected[3])
   );

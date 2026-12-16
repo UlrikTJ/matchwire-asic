@@ -210,26 +210,62 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     rCap.errors.exists(_.contains("exceeding bankCapacity=12")) should be (true)
 
     // 8. Mutate CAN 2.0A to drive push-pull HIGH without odMask -> Open-drain hazard warning
-    val canBadOd = Protocols.can20aTxArb2x24Rules().map { r =>
+    val canBadOd = Protocols.can20aTxArb1x48Rules().map { r =>
       if (r.name == "can_drive_rec") r.copy(act = r.act.copy(outA = OutOp.Drive1))
       else r
     }
     val rCanOd = MatchWireVerifier.verify(
       canBadOd,
-      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = false)
+      VerifyConfig(48, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = false)
     )
     rCanOd.warnings.exists(_.contains("Open-drain hazard")) should be (true)
 
     // 9. Mutate CAN 2.0A to drop timerZero=1 before arbitration readback -> 2-FF self-readback hazard
-    val canNoSync = Protocols.can20aTxArb2x24Rules().map { r =>
+    val canNoSync = Protocols.can20aTxArb1x48Rules().map { r =>
       if (r.name == "can_rec_arb_lost") r.copy(key = r.key.copy(timerZero = None))
       else r
     }
     val rCanRace = MatchWireVerifier.verify(
       canNoSync,
-      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+      VerifyConfig(48, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
     )
     rCanRace.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
+  }
+
+  it should "reject injected mutations programmatically across all 39 catalog protocols" in {
+    for (entry <- ProtocolCatalog.all) {
+      val cfg = entry.verifyCfg
+      // 1. Capacity overflow mutation: pad past bankCapacity
+      val overCap = entry.rules ++ Seq.fill(cfg.bankCapacity + 1 - entry.rules.length)(Rule(Key(state = Some(31)), Act(0)))
+      val rCap    = MatchWireVerifier.verify(overCap, cfg)
+      withClue(s"${entry.id} overflow: ") { rCap.isClean should be (false) }
+
+      // 2. Shadowing mutation: duplicate head rule right below itself
+      val dupShadow = Seq(entry.rules.head, entry.rules.head.copy(name = "mut_dup_shadow")) ++ entry.rules.tail.take(math.max(0, cfg.bankCapacity - 2))
+      val rShad     = MatchWireVerifier.verify(dupShadow, cfg)
+      withClue(s"${entry.id} shadow: ") { rShad.isClean should be (false) }
+
+      // 3. Deadlock sink mutation: prepend entry from state 0 into trapped state 30 so catch-all rules don't shadow it
+      if (entry.rules.length + 2 <= cfg.bankCapacity) {
+        val withSink = Seq(Rule(Key(state = Some(0), evIn = Some(3)), Act(30), name = "mut_enter_sink")) ++
+          entry.rules ++
+          Seq(Rule(Key(state = Some(30)), Act(30), name = "mut_deadlock_sink"))
+        val rSink = MatchWireVerifier.verify(withSink, cfg)
+        withClue(s"${entry.id} deadlock sink: ") {
+          rSink.isClean should be (false)
+          rSink.errors.exists(_.contains("deadlock/sink")) should be (true)
+        }
+      }
+
+      // 4. Open-drain mutation on all openDrainA protocols
+      if (cfg.openDrainA) {
+        val odMut = entry.rules.map(r => if (r.act.outA == OutOp.HiZ) r.copy(act = r.act.copy(outA = OutOp.Drive1)) else r)
+        val rOd   = MatchWireVerifier.verify(odMut, cfg.copy(odMaskEnabled = false))
+        withClue(s"${entry.id} od_mut: ") {
+          rOd.warnings.exists(_.contains("Open-drain hazard on outA")) should be (true)
+        }
+      }
+    }
   }
 
   behavior of "MatchWireVerifier stateMask wildcard support"

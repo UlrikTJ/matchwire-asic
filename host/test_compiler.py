@@ -186,12 +186,13 @@ def test_negative_verifier_catches_bugs():
     assert any("Open-drain hazard on outA" in w for w in r_od.warnings)
 
 
-def test_disassemble_and_verify_all_34_verified_bitstreams(capsys):
+def test_disassemble_and_verify_all_39_verified_bitstreams(capsys, tmp_path):
     bundle_path = os.path.join(os.path.dirname(__file__), "verified_bitstreams.json")
     bundle = load_bitstream_bundle(bundle_path)
-    assert len(bundle["protocols"]) == 34
+    assert len(bundle["protocols"]) == 39
 
     for pid, meta in bundle["protocols"].items():
+        assert "od_mask_enabled" in meta and "wdog_limit" in meta
         rules, _ = extract_protocol_rules(bundle, pid)
         for rb in rules:
             u = unpack_rule(rb)
@@ -211,3 +212,24 @@ def test_disassemble_and_verify_all_34_verified_bitstreams(capsys):
     assert rc_tgt == 0
     out_tgt = capsys.readouterr().out
     assert "sr_eq=" in out_tgt and "PASS (STRICT)" in out_tgt
+
+    # Fail-closed open-drain check via _infer_verify_config + CLI (CAN mutation #8: Drive1 without od_mask_enabled)
+    import json
+    mut_bundle = json.loads(json.dumps(bundle))
+    can_meta = mut_bundle["protocols"]["can_20a_tx_arb"]
+    can_meta["od_mask_enabled"] = False
+    mut_rules, _ = extract_protocol_rules(mut_bundle, "can_20a_tx_arb")
+    # Mutate can_drive_rec -> Drive1
+    rec_idx = next(i for i, rb in enumerate(mut_rules) if unpack_rule(rb)["action_fields"]["out_a"] == OutOp.HI_Z)
+    u_rec = unpack_rule(mut_rules[rec_idx])
+    af_rec = dict(u_rec["action_fields"])
+    af_rec["out_a"] = OutOp.DRIVE_1
+    mut_rules[rec_idx] = pack_rule(u_rec["key_val"], u_rec["key_mask"], valid=True, **af_rec)
+    can_meta["rules_hex"] = ["".join(f"{b:02X}" for b in r) for r in mut_rules]
+
+    mut_path = tmp_path / "mutated_can.json"
+    mut_path.write_text(json.dumps(mut_bundle))
+    rc_bad = compiler_main(["disassemble", "--bundle", str(mut_path), "--protocol", "can_20a_tx_arb", "--verify"])
+    assert rc_bad == 1
+    out_bad = capsys.readouterr().out
+    assert "Open-drain hazard" in out_bad

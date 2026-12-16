@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import os
+import random
 import sys
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, Timer, with_timeout
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
 from cocotbext.i2c import I2cMaster, I2cMemory
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 from cocotbext.uart import UartSink, UartSource
+
+IS_GLS = os.environ.get("GATES", "").lower() == "yes"
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from host.matchwire_sdk import (
@@ -177,6 +180,10 @@ async def setup_dut(dut):
     dut.i2c_bus_en.value = 0
     dut.i2c_sda_slave_o.value = 1
     dut.i2c_scl_slave_o.value = 1
+    dut.spi_proto_en.value = 0
+    dut.pspi_sclk.value = 0
+    dut.pspi_cs_n.value = 1
+    dut.pspi_mosi.value = 0
     dut.rst_n.value = 0
 
     spi_bus = SpiBus.from_prefix(dut, "host", cs_name="cs_n")
@@ -362,6 +369,30 @@ async def test_uart_rx_with_baud_drift(dut):
         received.append(rx[-1])
 
     assert bytes(received) == msg, f"Expected {msg!r}, got {bytes(received)!r}"
+
+    # Verify stop-bit framing error rejects corrupt byte (zero RX push), sets IrqSticky[0], and recovers cleanly
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+    dut.uart_rx_pin.value = 0  # start bit (16 cycles/bit for T0=15)
+    await ClockCycles(dut.clk, 16)
+    for bit in range(8):
+        dut.uart_rx_pin.value = (0xA5 >> bit) & 1
+        await ClockCycles(dut.clk, 16)
+    dut.uart_rx_pin.value = 0  # invalid stop bit (0 -> BREAK_WAIT)
+    await ClockCycles(dut.clk, 20)
+    dut.uart_rx_pin.value = 1  # release line to IDLE
+    await ClockCycles(dut.clk, 16)
+
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0, "Bad stop bit must not push to RX FIFO"
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01, "Bad stop bit must latch IrqSticky[0]"
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+
+    await uart_source_fast.write(b"\x5A")
+    await uart_source_fast.wait()
+    for _ in range(40):
+        if await read_status(spi, STAT_FIFO_FLAGS) & 0x10:
+            break
+        await ClockCycles(dut.clk, 16)
+    assert (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] == 0x5A
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
 
@@ -541,7 +572,7 @@ async def test_spi_master_mode0_and_mode3(dut):
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)    # inA = uio_in[0] (MISO)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)   # msb_first = 1
 
-    async def run_spi_slave(responses, mode3=False):
+    async def run_spi_slave(responses, cpol=False, cpha=False):
         captured = []
         dut.uio_in.value = 0
         for resp in responses:
@@ -549,7 +580,7 @@ async def test_spi_master_mode0_and_mode3(dut):
             bit_cnt = 0
             tx_idx = 7
             prev_csn = 1
-            prev_sclk = 1 if mode3 else 0
+            prev_sclk = 1 if cpol else 0
             in_frame = False
 
             for _ in range(1500):
@@ -561,20 +592,22 @@ async def test_spi_master_mode0_and_mode3(dut):
 
                 if prev_csn == 1 and csn == 0:
                     in_frame = True
-                    if not mode3:
+                    if not cpha:
                         dut.uio_in.value = (resp >> tx_idx) & 1
                 elif in_frame and csn == 0:
-                    if not mode3:
-                        if prev_sclk == 0 and sclk == 1:
+                    lead_edge = (prev_sclk == 1 and sclk == 0) if cpol else (prev_sclk == 0 and sclk == 1)
+                    trail_edge = (prev_sclk == 0 and sclk == 1) if cpol else (prev_sclk == 1 and sclk == 0)
+                    if not cpha:
+                        if lead_edge:
                             rx_byte = ((rx_byte << 1) | mosi) & 0xFF
                             bit_cnt += 1
-                        elif prev_sclk == 1 and sclk == 0 and tx_idx > 0:
+                        elif trail_edge and tx_idx > 0:
                             tx_idx -= 1
                             dut.uio_in.value = (resp >> tx_idx) & 1
                     else:
-                        if prev_sclk == 1 and sclk == 0:
+                        if lead_edge:
                             dut.uio_in.value = (resp >> tx_idx) & 1
-                        elif prev_sclk == 0 and sclk == 1:
+                        elif trail_edge:
                             rx_byte = ((rx_byte << 1) | mosi) & 0xFF
                             bit_cnt += 1
                             if tx_idx > 0:
@@ -587,43 +620,34 @@ async def test_spi_master_mode0_and_mode3(dut):
                 prev_csn = csn
                 prev_sclk = sclk
             else:
-                raise AssertionError(f"Timed out waiting for SPI frame (mode3={mode3})")
+                raise AssertionError(f"Timed out waiting for SPI frame (cpol={cpol}, cpha={cpha})")
             assert bit_cnt == 8, f"Expected 8 SPI clock edges, saw {bit_cnt}"
         return captured
 
-    # Phase 1: SPI Mode 0 (CPOL=0, CPHA=0) from verified bitstream bundle
-    await load_program(spi, load_verified_rules("spi_master_mode0"), rules_per_bank=12)
-    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
-    await ClockCycles(dut.clk, 5)
-    uo_idle0 = int(dut.uo_out.value)
-    assert ((uo_idle0 >> 3) & 1) == 0 and ((uo_idle0 >> 4) & 1) == 1
+    # Verify all 4 SPI modes (CPOL, CPHA) from verified bitstream bundle
+    mode_cases = [
+        ("spi_master_mode0", False, False, [0xA5, 0x3C], [0x5A, 0xC3]),
+        ("spi_master_mode1", False, True,  [0x3C],       [0xA5]),
+        ("spi_master_mode2", True,  False, [0x55],       [0xAA]),
+        ("spi_master_mode3", True,  True,  [0x96],       [0x69]),
+    ]
+    for proto_id, cpol, cpha, master_tx, slave_tx in mode_cases:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+        await load_program(spi, load_verified_rules(proto_id), rules_per_bank=12)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+        await ClockCycles(dut.clk, 5)
+        uo_idle = int(dut.uo_out.value)
+        assert ((uo_idle >> 3) & 1) == (1 if cpol else 0) and ((uo_idle >> 4) & 1) == 1
 
-    slave_task = cocotb.start_soon(run_spi_slave([0x5A, 0xC3], mode3=False))
-    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA5, 0x3C])
-    slave_got = await with_timeout(slave_task, 200, "us")
-    assert slave_got == [0xA5, 0x3C], f"Mode 0 slave got {slave_got}"
+        slave_task = cocotb.start_soon(run_spi_slave(slave_tx, cpol=cpol, cpha=cpha))
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + master_tx)
+        slave_got = await with_timeout(slave_task, 200, "us")
+        assert slave_got == master_tx, f"{proto_id} slave got {slave_got}"
 
-    flags = await read_status(spi, STAT_FIFO_FLAGS)
-    assert (flags & 0x10) == 0x10, f"Expected RX valid after Mode 0, flags={hex(flags)}"
-    m0 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
-    m1 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
-    assert [m0, m1] == [0x5A, 0xC3], f"Mode 0 master got {[hex(m0), hex(m1)]}"
-
-    # Phase 2: SPI Mode 3 (CPOL=1, CPHA=1) from verified bitstream bundle
-    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
-    await load_program(spi, load_verified_rules("spi_master_mode3"), rules_per_bank=12)
-    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
-    await ClockCycles(dut.clk, 5)
-    uo_idle3 = int(dut.uo_out.value)
-    assert ((uo_idle3 >> 3) & 1) == 1 and ((uo_idle3 >> 4) & 1) == 1
-
-    slave_task3 = cocotb.start_soon(run_spi_slave([0x69], mode3=True))
-    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x96])
-    slave_got3 = await with_timeout(slave_task3, 200, "us")
-    assert slave_got3 == [0x96], f"Mode 3 slave got {slave_got3}"
-
-    m3 = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
-    assert m3 == 0x69, f"Mode 3 master got {hex(m3)}"
+        flags = await read_status(spi, STAT_FIFO_FLAGS)
+        assert (flags & 0x10) == 0x10, f"Expected RX valid after {proto_id}, flags={hex(flags)}"
+        master_got = await pop_rx_burst(spi, 0, len(slave_tx))
+        assert master_got == slave_tx, f"{proto_id} master got {[hex(x) for x in master_got]}"
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
 
@@ -913,6 +937,7 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
 
     trig_log = []
     glitch_log = []
+    sclk_log = []
     mon_active = True
 
     async def monitor_trigger_and_glitch():
@@ -923,26 +948,23 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
             assert (uio_oe & uio_out & 0x04) == 0, "Open-drain invariant violated on glitch pin uio[2]"
             glitch_log.append(1 if ((uio_oe & 0x04) != 0 and (uio_out & 0x04) == 0) else 0)
             trig_log.append((int(dut.uo_out.value) >> 3) & 1)
+            sclk_log.append((int(dut.uio_in.value) >> 1) & 1)
 
     trig_task = cocotb.start_soon(monitor_trigger_and_glitch())
     try:
         async def drive_spi_byte(byte_val):
-            last_rise = -1
             for bit in range(7, -1, -1):
                 m = (byte_val >> bit) & 1
                 dut.uio_in.value = m
                 await ClockCycles(dut.clk, 6)
                 dut.uio_in.value = 0x02 | m
-                if bit == 0:
-                    last_rise = len(trig_log)
                 await ClockCycles(dut.clk, 6)
                 dut.uio_in.value = m
                 await ClockCycles(dut.clk, 6)
-            return last_rise
 
         await drive_spi_byte(0xAA)
         assert sum(trig_log) == 0 and sum(glitch_log) == 0
-        eighth_rise_idx = await drive_spi_byte(0x03)
+        await drive_spi_byte(0x03)
         await ClockCycles(dut.clk, 30)
         await drive_spi_byte(0x55)
         await ClockCycles(dut.clk, 10)
@@ -952,12 +974,14 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
 
     assert sum(trig_log) == 2
     assert sum(glitch_log) == 6
+    sclk_rises = [i for i in range(1, len(sclk_log)) if sclk_log[i] == 1 and sclk_log[i - 1] == 0]
+    eighth_rise_idx = sclk_rises[15]
     first_trig = trig_log.index(1)
     first_glitch = glitch_log.index(1)
     assert trig_log[first_trig : first_trig + 2] == [1, 1]
     assert first_glitch == first_trig + 2
     assert glitch_log[first_glitch : first_glitch + 6] == [1] * 6
-    assert 5 <= (first_trig - eighth_rise_idx) <= 7
+    assert (first_trig - eighth_rise_idx) == 6, f"Expected exact 6-edge (120 ns) latency, got {first_trig - eighth_rise_idx}"
 
     assert [(await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] for _ in range(3)] == [0xAA, 0x03, 0x55]
     assert await read_status(spi, STAT_STICKY_ERR) == 0
@@ -1001,16 +1025,17 @@ async def test_bus_snoop_fault_inject_and_live_hotswap(dut):
     assert uart_bits[0] == 1
     idx = uart_bits.index(0)
     chars = []
-    for _ in range(2):
+    for ch_val in (ord("O"), ord("K")):
         assert idx > 0
-        ch = 0
+        assert all(b == 0 for b in uart_bits[idx : idx + 32]), "Glitch inside UART start bit during hot-swap"
         for bit in range(8):
-            ch |= uart_bits[idx + 32 * (bit + 1) + 16] << bit
-        assert uart_bits[idx + 32 * 9 + 16] == 1
-        chars.append(ch)
+            exp_bit = (ch_val >> bit) & 1
+            sl = uart_bits[idx + 32 * (bit + 1) : idx + 32 * (bit + 2)]
+            assert all(b == exp_bit for b in sl), f"Glitch inside UART bit {bit} of {chr(ch_val)!r}"
+        assert all(b == 1 for b in uart_bits[idx + 32 * 9 : idx + 32 * 10]), "Glitch inside UART stop bit"
+        chars.append(ch_val)
         if len(chars) < 2:
             idx = next((i for i in range(idx + 320 - 2, len(uart_bits)) if uart_bits[i] == 0), -1)
-    assert chars == [ord("O"), ord("K")]
 
     spi_rx = 0
     spi_bits = 0
@@ -1134,7 +1159,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
     await load_program(spi, load_verified_rules("jtag_tap_master"), bank=0)
 
     tap_state = 1  # Start in RTI
-    ir_reg = 0xFF
+    ir_reg = 0x0F
     sh_reg = 0
     tdo_bit = 0
     prev_tck = 0
@@ -1169,7 +1194,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
                 sh_reg = 0x01
                 tap_state = 12 if tms else 11
             elif tap_state == 11:
-                sh_reg = ((tdi & 1) << 7) | (sh_reg >> 1)
+                sh_reg = ((tdi & 1) << 3) | (sh_reg >> 1)  # 4-bit ARM IR
                 tap_state = 12 if tms else 11
             elif tap_state == 12:
                 tap_state = 15 if tms else 13
@@ -1178,7 +1203,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
             elif tap_state == 14:
                 tap_state = 15 if tms else 11
             elif tap_state == 15:
-                ir_reg = sh_reg & 0xFF
+                ir_reg = sh_reg & 0x0F
                 tap_state = 2 if tms else 1
         elif prev_tck == 1 and tck == 0:
             tdo_bit = sh_reg & 1
@@ -1191,7 +1216,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
             uo = int(dut.uo_out.value)
             dut.uio_in.value = step_tap((uo >> 4) & 1, (uo >> 2) & 1, (uo >> 3) & 1)
 
-    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x33)  # auxCfg=3 (4 TMS nav bits), nCfg=3 (4-bit IR!)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x03)
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x0E])
 
@@ -1200,7 +1225,8 @@ async def test_10baset_and_jtag_stretch_goals(dut):
         await write_cfg(spi, CFG_RUN_MERGE, 0x11)
         await ClockCycles(dut.clk, 220)
         assert ir_reg == 0x0E and tap_state == 1
-        assert (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] == 0x01
+        ir_rx = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+        assert ((ir_rx >> 4) & 0x0F) == 0x01, f"Expected 4-bit IR capture 0x01 in upper nibble, got {hex(ir_rx)}"
 
         await write_cfg(spi, CFG_RUN_MERGE, 0x10)
         await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)
@@ -1267,6 +1293,7 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     syms.extend([(0, 0), (0, 0), (1, 0), (1, 0)])
 
     tx_pairs = []
+    rx_dm_log = []
     rec = True
 
     async def sample_usb():
@@ -1274,13 +1301,11 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
             await ClockCycles(dut.clk, 1)
             uo = int(dut.uo_out.value)
             tx_pairs.append(((uo >> 2) & 1, (uo >> 3) & 1))
+            rx_dm_log.append(int(dut.uio_in.value) & 0x03)
 
     samp_task = cocotb.start_soon(sample_usb())
-    se0_to_j_idx = None
     try:
         for sym_idx, (dm, dp) in enumerate(syms):
-            if sym_idx == len(syms) - 2:
-                se0_to_j_idx = len(tx_pairs)
             dut.uio_in.value = (dp << 1) | dm
             await ClockCycles(dut.clk, 34 if (sym_idx % 3 == 2) else 33)
         dut.uio_in.value = 0x01
@@ -1289,11 +1314,14 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
         rec = False
         await samp_task
 
+    se0_to_j_idx = next(
+        i for i in range(1, len(rx_dm_log)) if rx_dm_log[i - 1] == 0x00 and rx_dm_log[i] == 0x01
+    )
     rx_usb = [(await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] for _ in range(3)]
     assert rx_usb == [0xE1, 0xFF, 0x55], f"USB DPLL RX mismatch: {[hex(x) for x in rx_usb]}"
     assert (1, 1) not in tx_pairs
     first_k = tx_pairs.index((0, 1))
-    assert 0 <= (first_k - se0_to_j_idx) <= 8, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    assert 4 <= (first_k - se0_to_j_idx) <= 6, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
     dec_bits = []
     pos = first_k + 16
     prev = (1, 0)
@@ -1309,8 +1337,8 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     assert (se0_end - se0_start) == 66
     assert tx_pairs[se0_end] == (1, 0)
 
-    # Part B: CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Bitwise Arbitration on tb.v wired-AND bus
-    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    # Part B: CAN 2.0A Open-Drain TX (1x48) + 12-bit bus-idle + 5-Same-Bit Stuffing + Multi-Byte Arb Drain
+    await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_OD_MASK, 0x01)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
     await write_cfg(spi, CFG_ENG0_T0_LO, 7, 0)
@@ -1338,13 +1366,14 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
 
     can_task = cocotb.start_soon(monitor_can())
     try:
-        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
-        await ClockCycles(dut.clk, 550)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+        await ClockCycles(dut.clk, 750)
     finally:
         can_rec = False
         await can_task
 
     sof = bus_log.index(0)
+    assert sof >= 144, f"CAN SOF violated 12-bit bus-idle wait: sof={sof}"
     raw_can = []
     pos = sof
     while pos < len(bus_log):
@@ -1378,11 +1407,13 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     can_bytes = [sum(unstuffed[i * 8 + (7 - k)] << k for k in range(8)) for i in range(3)]
     assert can_bytes == [0x00, 0xFF, 0x5A], f"CAN decoded bytes mismatch: {[hex(x) for x in can_bytes]}"
 
-    # Arbitration loss test: competing dominant 0 on recessive bit 6 of 0x55
-    await write_cfg(spi, CFG_RUN_MERGE, 0x10)
-    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x55])
+    # Arbitration loss test: 3-byte frame [0x55, 0xAA, 0x0F] vs 40-bit competing node frame
+    await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x55, 0xAA, 0x0F])
     await ClockCycles(dut.clk, 6)
 
+    winner_bits = [0] + [1, 0, 1, 1, 0, 1, 0, 0, 1, 1] * 4
     since_sof = -1
     arb_released = True
     saw_late_drive = False
@@ -1397,23 +1428,29 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
                 since_sof = 0
             elif since_sof >= 0:
                 since_sof += 1
-            dut.i2c_sda_slave_o.value = 0 if (24 <= since_sof <= 35) else 1
+            bit_slot = since_sof // 12 if since_sof >= 0 else -1
+            if 2 <= bit_slot < len(winner_bits):
+                dut.i2c_sda_slave_o.value = winner_bits[bit_slot]
+            else:
+                dut.i2c_sda_slave_o.value = 1
             if since_sof >= 36 and (int(dut.uio_oe.value) & 0x01) != 0:
                 arb_released = False
                 saw_late_drive = True
 
     arb_task = cocotb.start_soon(inject_arb_loss())
     try:
-        await write_cfg(spi, CFG_RUN_MERGE, 0x11)
-        await ClockCycles(dut.clk, 120)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+        await ClockCycles(dut.clk, 650)
     finally:
         arb_active = False
         await arb_task
         dut.i2c_sda_slave_o.value = 1
         dut.i2c_bus_en.value = 0
 
-    assert since_sof >= 100
-    assert arb_released and not saw_late_drive, "Expected permanent open-drain release on CAN arbitration loss"
+    assert since_sof >= 144
+    assert arb_released and not saw_late_drive, "Expected permanent open-drain release & TX drain on CAN arb loss"
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x01, "Aborted TX FIFO must be drained cleanly"
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert await read_status(spi, STAT_ENG0_STATE) == 0
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
@@ -1734,3 +1771,526 @@ async def test_v14_hw_upgrades(dut):
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00
     assert int(dut.host_irq.value) == 0
     assert await read_status(spi, STAT_STICKY_ERR) == 0x00
+
+
+@cocotb.test()
+async def test_spi_slave_cs_with_cocotbext(dut):
+    """Exercise v1.4 OffEvPinSel CS_N-gated SPI Slave Mode 0 against 3rd-party cocotbext-spi SpiMaster."""
+    from host.matchwire_sdk import CfgAddr
+
+    spi = await setup_dut(dut)
+    await write_cfg(spi, CFG_OD_MASK, 0x00)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)        # uio[0] = E0.outA (MISO, push-pull w/ Hi-Z on CS_N=1)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x91)         # inA = pin1 (uio[1]=MOSI), inB = pin9 (ui[4]=SCLK)
+    await write_cfg(spi, CFG_ENG0_EV_PIN_SEL, 0xDA)     # ev0 = pin10 (ui[5]=CS_N), ev1 = evBus
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)        # 8 bits
+    await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x55)      # idle fallback MISO byte
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)        # MSB-first
+    await load_program(spi, load_verified_rules("spi_slave_cs_mode0"), rules_per_bank=12)
+
+    dut.spi_proto_en.value = 1
+    try:
+        pspi_bus = SpiBus.from_prefix(dut, "pspi", cs_name="cs_n")
+        pspi = SpiMaster(
+            pspi_bus,
+            SpiConfig(
+                word_width=8,
+                sclk_freq=2.5e6,
+                cpol=False,
+                cpha=False,
+                msb_first=True,
+                cs_active_low=True,
+                frame_spacing_ns=100,
+            ),
+        )
+        await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+        await ClockCycles(dut.clk, 6)
+        assert (int(dut.uio_oe.value) & 0x01) == 0, "MISO must be Hi-Z while CS_N=1"
+
+        # Deterministic 2-byte full-duplex burst with CS_N held low across both bytes
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x3C, 0x95])
+        pspi.write_nowait([0xA7], burst=True)
+        await pspi.write([0x5B], burst=False)
+        miso_got = list(await pspi.read())
+        await ClockCycles(dut.clk, 6)
+
+        assert miso_got == [0x3C, 0x95], f"Expected MISO [0x3C, 0x95], got {[hex(x) for x in miso_got]}"
+        assert (int(dut.uio_oe.value) & 0x01) == 0, "MISO must return Hi-Z after CS_N deassert"
+        assert await pop_rx_burst(spi, 0, 2) == [0xA7, 0x5B]
+        assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+        await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+
+        # Randomized 4-byte full-duplex burst
+        rng = random.Random(0x5A1E)
+        tx_rand = [rng.randrange(256) for _ in range(4)]
+        mosi_rand = [rng.randrange(256) for _ in range(4)]
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + tx_rand)
+        pspi.write_nowait(mosi_rand[:-1], burst=True)
+        await pspi.write(mosi_rand[-1:], burst=False)
+        miso_rand = list(await pspi.read())
+        await ClockCycles(dut.clk, 6)
+
+        assert miso_rand == tx_rand
+        assert (int(dut.uio_oe.value) & 0x01) == 0
+        assert await pop_rx_burst(spi, 0, 4) == mosi_rand
+        assert await read_status(spi, STAT_STICKY_ERR) == 0
+    finally:
+        dut.spi_proto_en.value = 0
+
+
+@cocotb.test()
+async def test_i2s_rx_and_swd_master(dut):
+    """Verify v1.4 OffEvPinSel Left-Justified I2S Stereo RX and 1x48 ARM SWD Master with HW parity."""
+    spi = await setup_dut(dut)
+
+    # Part A: E1 I2S Stereo TX -> E0 I2S Stereo RX (SD/BCLK/LRCLK looped back onto uio_in[2:0])
+    b1 = 0x50
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x03, 0x04, 0x05)  # uo_out[2..4] = E1.{outA(SD),outB(BCLK),outC(LRCLK)}
+    await write_cfg(spi, b1 + 0x00, 5, 0)
+    await write_cfg(spi, b1 + 0x04, 0x07)
+    await write_cfg(spi, b1 + 0x07, 0x80)
+    await load_program(spi, load_verified_rules("i2s_stereo_tx"), rules_per_bank=12, bank=1)
+
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)      # inA=pin0(SD), inB=pin1(BCLK)
+    await write_cfg(spi, CFG_ENG0_EV_PIN_SEL, 0xD2)  # ev0=pin2(LRCLK), ev1=evBus
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x06)     # nCfg=6
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)     # MSB-first
+    await load_program(spi, load_verified_rules("i2s_stereo_rx"), rules_per_bank=12, bank=0)
+
+    samples = [0xA5, 0x3C, 0xF0, 0x0F]
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x01] + samples)
+    loop_active = True
+
+    async def i2s_loopback():
+        while loop_active:
+            await RisingEdge(dut.clk)
+            dut.uio_in.value = (int(dut.uo_out.value) >> 2) & 0x07
+
+    loop_task = cocotb.start_soon(i2s_loopback())
+    try:
+        await write_cfg(spi, CFG_RUN_MERGE, 0x03)
+        await ClockCycles(dut.clk, 550)
+    finally:
+        loop_active = False
+        await loop_task
+
+    assert await pop_rx_burst(spi, 0, 4) == samples
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+    # Part B: 1x48 ARM ADIv5 SWD Master (Read DPIDR + parity error IRQ + Write w/ HW parity)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+    await write_cfg(spi, CFG_OD_MASK, 0x00)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)  # uio[0]=SWDIO, uio[1]=SWCLK
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)        # LSB-first
+    await write_cfg(spi, CFG_ENG0_T0_LO, 4, 0)          # 5 cycles/half-bit
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)        # auxCfg=2 (3-bit ACK), nCfg=7
+    await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0x00, 0x04)  # poly=0x0001, crcReflect=1
+    await load_program(spi, load_verified_rules("swd_master_1x48"), rules_per_bank=12, bank=0)
+
+    async def run_swd_op(tx_bytes, rdata_word=0, flip_rd_par=False):
+        hdr = 0
+        wr_word = 0
+        wr_par = -1
+        phase = "HDR"
+        bit_idx = 0
+        prev_swclk = 0
+        rd_par = (bin(rdata_word & 0xFFFFFFFF).count("1") & 1) ^ (1 if flip_rd_par else 0)
+        swd_active = True
+
+        async def swd_target():
+            nonlocal hdr, wr_word, wr_par, phase, bit_idx, prev_swclk
+            dut.uio_in.value = 0x01
+            while swd_active:
+                await RisingEdge(dut.clk)
+                uio_o = int(dut.uio_out.value)
+                uio_e = int(dut.uio_oe.value)
+                swclk = (uio_o >> 1) & 1
+                swdio_o = uio_o & 1
+                swdio_e = uio_e & 1
+                rise = prev_swclk == 0 and swclk == 1
+                fall = prev_swclk == 1 and swclk == 0
+                if rise:
+                    if phase == "HDR":
+                        assert swdio_e == 1
+                        hdr |= swdio_o << bit_idx
+                        bit_idx += 1
+                        if bit_idx == 8:
+                            phase = "HDR_DONE"
+                            bit_idx = 0
+                    elif phase == "TRN1":
+                        assert swdio_e == 0, "SWDIO must be Hi-Z on TRN1"
+                        phase = "TRN1_DONE"
+                    elif phase == "ACK":
+                        bit_idx += 1
+                        if bit_idx == 3:
+                            bit_idx = 0
+                            phase = "RD" if ((hdr >> 2) & 1) else "TRN2"
+                    elif phase == "RD":
+                        bit_idx += 1
+                        if bit_idx == 32:
+                            phase = "RDPAR"
+                            bit_idx = 0
+                    elif phase == "RDPAR":
+                        phase = "END"
+                    elif phase == "TRN2":
+                        assert swdio_e == 0, "SWDIO must be Hi-Z on TRN2"
+                        phase = "WR"
+                        bit_idx = 0
+                    elif phase == "WR":
+                        assert swdio_e == 1
+                        wr_word |= swdio_o << bit_idx
+                        bit_idx += 1
+                        if bit_idx == 32:
+                            phase = "WRPAR"
+                            bit_idx = 0
+                    elif phase == "WRPAR":
+                        assert swdio_e == 1
+                        wr_par = swdio_o
+                        phase = "END"
+                if fall:
+                    if phase == "HDR_DONE":
+                        phase = "TRN1"
+                    elif phase == "TRN1_DONE":
+                        phase = "ACK"
+                        bit_idx = 0
+                        dut.uio_in.value = 1
+                    elif phase == "ACK":
+                        dut.uio_in.value = (0x1 >> bit_idx) & 1
+                    elif phase == "RD":
+                        dut.uio_in.value = (rdata_word >> bit_idx) & 1
+                    elif phase == "RDPAR":
+                        dut.uio_in.value = rd_par
+                    elif phase == "END":
+                        dut.uio_in.value = 1
+                prev_swclk = swclk
+
+        t = cocotb.start_soon(swd_target())
+        try:
+            await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + tx_bytes)
+            await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+            await ClockCycles(dut.clk, 580)
+        finally:
+            swd_active = False
+            await t
+            await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+        return hdr, wr_word, wr_par
+
+    dpidr = 0x2BA01477
+    hdr1, _, _ = await run_swd_op([0xA5], rdata_word=dpidr, flip_rd_par=False)
+    assert hdr1 == 0xA5
+    assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+
+    await run_swd_op([0xA5], rdata_word=dpidr, flip_rd_par=True)
+    assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+
+    wr_data = 0x5A3CC3A4
+    hdr3, wr_got, wr_par = await run_swd_op([0x81, 0xA4, 0xC3, 0x3C, 0x5A])
+    assert hdr3 == 0x81
+    assert wr_got == wr_data
+    assert wr_par == (bin(wr_data).count("1") & 1)
+    ack_rx = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+    assert ((ack_rx >> 5) & 0x07) == 0x01
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_review_probes_and_hw_rollover(dut):
+    """Regression probes: photonic small-dT floor + 2-engine zero-deadtime, live timestamp rollover, SPI phase sweep."""
+    from host.matchwire_sdk import EvOutOp, FifoOp, OutOp, SrOp, TimerOp, pack_key, pack_rule
+
+    spi = await setup_dut(dut)
+
+    # Part A1: Single-engine photonic_timestamp small-dT curve {0:2, 1:2, 2:2, 3:3, 7:7}
+    await load_program(spi, load_verified_rules("photonic_timestamp"), rules_per_bank=12)
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 20, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, 6, 0)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0xA9)    # inA=pin9(proto_in_hi[0]), inB=pin10(proto_in_hi[1])
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x40)   # tsCaptureMode=1
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 5)
+
+    for true_gap, expected_dt in ((0, 2), (1, 2), (2, 2), (3, 3), (7, 7)):
+        if true_gap == 0:
+            dut.proto_in_hi.value = 0x03
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        else:
+            dut.proto_in_hi.value = 0x01
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+            if true_gap > 1:
+                await ClockCycles(dut.clk, true_gap - 1)
+            dut.proto_in_hi.value = 0x02
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        await ClockCycles(dut.clk, 20)
+        b = await pop_rx_burst(spi, 0, 4)
+        ta = b[0] | (b[1] << 8)
+        tb = b[2] | (b[3] << 8)
+        assert ((tb - ta) & 0xFFFF) == expected_dt
+
+    # Part A2: 2-engine zero-deadtime E0+E1 tagger across {-3, -1, 0, 1, 2, 3, 7}
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    e0_tagger = [
+        pack_rule(*pack_key(state=0, in_a_rise=1, in_b_rise=1), next_state=1, out_a=OutOp.DRIVE_1, timer=TimerOp.LOAD_T1, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX, ev_out=EvOutOp.FIRE_EV0),
+        pack_rule(*pack_key(state=0, in_a_rise=1), next_state=2, timer=TimerOp.LOAD_T0, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX),
+        pack_rule(*pack_key(state=1), next_state=4, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
+        pack_rule(*pack_key(state=2), next_state=3, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
+        pack_rule(*pack_key(state=3, in_b_rise=1), next_state=4, out_a=OutOp.DRIVE_1, timer=TimerOp.LOAD_T1, ev_out=EvOutOp.FIRE_EV0),
+        pack_rule(*pack_key(state=3, timer_zero=1, in_b_rise=0), next_state=0),
+        pack_rule(*pack_key(state=4, timer_zero=1), next_state=0, out_a=OutOp.DRIVE_0),
+    ]
+    e1_tagger = [
+        pack_rule(*pack_key(state=0, in_a_rise=1), next_state=1, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX),
+        pack_rule(*pack_key(state=1), next_state=0, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
+    ]
+    b1 = 0x50
+    await write_cfg(spi, b1 + 0x06, 0x0A)  # E1 inA = pin10 (proto_in_hi[1])
+    await write_cfg(spi, b1 + 0x07, 0x40)  # E1 tsCaptureMode=1
+    await load_program(spi, e0_tagger, rules_per_bank=12, bank=0)
+    await load_program(spi, e1_tagger, rules_per_bank=12, bank=1)
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0x30)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x03)
+    await ClockCycles(dut.clk, 5)
+
+    for gap in (-3, -1, 0, 1, 2, 3, 7):
+        if gap == 0:
+            dut.proto_in_hi.value = 0x03
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        elif gap > 0:
+            dut.proto_in_hi.value = 0x01
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+            if gap > 1:
+                await ClockCycles(dut.clk, gap - 1)
+            dut.proto_in_hi.value = 0x02
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        else:
+            dut.proto_in_hi.value = 0x02
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+            if -gap > 1:
+                await ClockCycles(dut.clk, -gap - 1)
+            dut.proto_in_hi.value = 0x01
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        await ClockCycles(dut.clk, 20)
+        ba = await pop_rx_burst(spi, 0, 2)
+        bb = await pop_rx_burst(spi, 1, 2)
+        ta = ba[0] | (ba[1] << 8)
+        tb = bb[0] | (bb[1] << 8)
+        signed_diff = ((tb - ta + 0x8000) & 0xFFFF) - 0x8000
+        assert signed_diff == gap, f"2-engine photonic dT mismatch for gap={gap}: got {signed_diff}"
+
+    # Part B: Live hardware spiTsHiLatch rollover test across 0x..FF -> 0x..00
+    lo1 = 0
+    for _ in range(8):
+        lo1 = await read_status(spi, STAT_TS_LO)
+        if lo1 >= 0x80:
+            break
+        await ClockCycles(dut.clk, 128)
+    assert lo1 >= 0x80
+    hi1 = await read_status(spi, STAT_TS_HI)  # live timestamp rolls across 256-cycle boundary before this completes!
+    ts1 = (hi1 << 8) | lo1
+    ts2 = await read_timestamp(spi)
+    dt = (ts2 - ts1) & 0xFFFF
+    assert 400 <= dt <= 650, f"Hardware spiTsHiLatch tore across rollover: ts1={hex(ts1)}, ts2={hex(ts2)}, dt={dt}"
+
+    # Part C: Manual Host SPI clk/8 & clk/10 phase-offset sweep
+    async def phase_read_status(idx, half_ns, offset_ns):
+        await RisingEdge(dut.clk)
+        if offset_ns > 0:
+            await Timer(offset_ns, unit="ns")
+        dut.host_cs_n.value = 0
+        dut.host_sclk.value = 0
+        await Timer(half_ns, unit="ns")
+        rx_b = 0
+        for tx_b in (CMD_READ_STATUS, idx, 0x00):
+            rx_b = 0
+            for bit in range(7, -1, -1):
+                dut.host_mosi.value = (tx_b >> bit) & 1
+                dut.host_sclk.value = 0
+                await Timer(half_ns, unit="ns")
+                dut.host_sclk.value = 1
+                await Timer(half_ns // 2, unit="ns")
+                rx_b = (rx_b << 1) | int(dut.host_miso.value)
+                await Timer(half_ns - (half_ns // 2), unit="ns")
+        dut.host_sclk.value = 0
+        await Timer(half_ns, unit="ns")
+        dut.host_cs_n.value = 1
+        dut.host_mosi.value = 0
+        await ClockCycles(dut.clk, 4)
+        return rx_b
+
+    offsets = (0, 5, 10, 15) if IS_GLS else range(0, 20)
+    for period_ns in (160, 200):
+        half_ns = period_ns // 2
+        for off in offsets:
+            assert await phase_read_status(STAT_WHOAMI, half_ns, off) == 0xA5
+            assert await phase_read_status(STAT_VERSION, half_ns, off) == 0x14
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_real_rates_and_vip_fuzzing(dut):
+    """Exercise true 115200 baud UART, 100/400 kHz I2C, and randomized cocotbext VIP fuzzing."""
+    spi = await setup_dut(dut)
+    rng = random.Random(0xF0221152)
+
+    # Part A1: True 115200 baud UART TX + RX against cocotbext-uart (4 bytes RTL / 1 byte GLS)
+    uart_sink = UartSink(dut.uart_tx_pin, baud=115200, bits=8, stop_bits=1)
+    uart_src = UartSource(dut.uart_rx_pin, baud=115200, bits=8, stop_bits=1)
+
+    await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 433 & 0xFF, 433 >> 8)  # 434 cycles/bit = 115207 baud
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("uart_tx"), rules_per_bank=12, bank=0)
+
+    b1 = 0x50
+    await write_cfg(spi, b1 + 0x00, 433 & 0xFF, 433 >> 8)
+    await write_cfg(spi, b1 + 0x02, 216 & 0xFF, 216 >> 8)  # 217 cycles half-start
+    await write_cfg(spi, b1 + 0x04, 0x07)
+    await write_cfg(spi, b1 + 0x06, 0x08)                  # E1 inA = ui_in[3] (uart_rx_pin)
+    await write_cfg(spi, b1 + 0x07, 0x00)
+    await load_program(spi, load_verified_rules("uart_rx"), rules_per_bank=12, bank=1)
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x03)
+    await ClockCycles(dut.clk, 10)
+    tx_data = bytes(rng.randrange(256) for _ in range(1 if IS_GLS else 4))
+    rx_data = bytes(rng.randrange(256) for _ in range(1 if IS_GLS else 4))
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + list(tx_data))
+    await uart_src.write(rx_data)
+    await uart_src.wait()
+
+    got_tx = bytearray()
+    while len(got_tx) < len(tx_data):
+        got_tx.extend(await with_timeout(uart_sink.read(), 2, "ms"))
+    assert bytes(got_tx) == tx_data
+
+    got_rx = []
+    for _ in range(250):
+        flags = await read_status(spi, STAT_FIFO_FLAGS)
+        while flags & 0x20:
+            got_rx.append((await spi_xfer(spi, [CMD_POP_RX, 0x01, 0x00]))[-1])
+            flags = await read_status(spi, STAT_FIFO_FLAGS)
+        if len(got_rx) == len(rx_data):
+            break
+        await ClockCycles(dut.clk, 434)
+    assert bytes(got_rx) == rx_data
+
+    # Part A2: Fast-divider randomized UART RX fuzzing mixing valid frames & bad stop bits
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x08)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 19, 0)  # 20 cycles/bit
+    await write_cfg(spi, CFG_ENG0_T1_LO, 9, 0)   # 10 cycles/half-bit
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
+    await load_program(spi, load_verified_rules("uart_rx"), rules_per_bank=12, bank=0)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 10)
+
+    uart_fast_src = UartSource(dut.uart_rx_pin, baud=2_500_000, bits=8, stop_bits=1)
+    n_uart_fuzz = 4 if IS_GLS else 12
+    for rnd in range(n_uart_fuzz):
+        byte_val = rng.randrange(256)
+        if rnd % 4 == 2:
+            dut.uart_rx_pin.value = 0
+            await ClockCycles(dut.clk, 20)
+            for bit in range(8):
+                dut.uart_rx_pin.value = (byte_val >> bit) & 1
+                await ClockCycles(dut.clk, 20)
+            dut.uart_rx_pin.value = 0  # invalid stop bit -> BREAK_WAIT + FireHostIrq
+            await ClockCycles(dut.clk, 24)
+            dut.uart_rx_pin.value = 1
+            await ClockCycles(dut.clk, 20)
+            assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0
+            assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+            await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+        else:
+            await uart_fast_src.write(bytes([byte_val]))
+            await uart_fast_src.wait()
+            for _ in range(30):
+                if await read_status(spi, STAT_FIFO_FLAGS) & 0x10:
+                    break
+                await ClockCycles(dut.clk, 20)
+            assert (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1] == byte_val
+
+    # Part B: True 400 kHz & 100 kHz I2C Master (1x48) + randomized I2C stretching VIP fuzzing
+    class RandomStretchingI2cMemory(I2cMemory):
+        async def handle_write(self, data):
+            if len(data) > 0:
+                await Timer(200 if IS_GLS else rng.choice((100, 300, 600)), unit="ns")
+            await super().handle_write(data)
+
+        async def handle_read(self, length):
+            await Timer(200 if IS_GLS else rng.choice((100, 300, 600)), unit="ns")
+            return await super().handle_read(length)
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+    await write_cfg(spi, CFG_OD_MASK, 0x03)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
+    await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08)
+    await load_program(spi, load_verified_rules("i2c_master_bidir_1x48"), bank=0)
+
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    await ClockCycles(dut.clk, 4)
+    i2c_mem = RandomStretchingI2cMemory(
+        sda=dut.i2c_sda_bus, sda_o=dut.i2c_sda_slave_o,
+        scl=dut.i2c_scl_bus, scl_o=dut.i2c_scl_slave_o,
+        addr=0x50, size=256,
+    )
+    try:
+        i2c_runs = [(30, 0x20, [0x12, 0x34])]
+        if not IS_GLS:
+            i2c_runs.append((124, 0x30, [0xBE, 0xEF]))  # true 100 kHz
+            for k in range(4):
+                i2c_runs.append((4, 0x40 + k * 4, [rng.randrange(256), rng.randrange(256)]))
+
+        for q_div, ptr, payload in i2c_runs:
+            await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+            await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+            await write_cfg(spi, CFG_ENG0_T0_LO, q_div, 0)
+            await write_cfg(spi, CFG_ENG0_T1_LO, q_div, 0)
+            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)
+            await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)
+            await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+            await ClockCycles(dut.clk, 6)
+            await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
+            for _ in range(150):
+                if await read_status(spi, STAT_ENG0_STATE) == 0 and i2c_mem.read_mem(ptr, len(payload)) == bytes(payload):
+                    break
+                await ClockCycles(dut.clk, max(80, q_div * 16))
+            assert i2c_mem.read_mem(ptr, len(payload)) == bytes(payload)
+
+            await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+            await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr])
+            await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+            for _ in range(150):
+                if (await read_status(spi, STAT_ENG0_STATE) == 0) and ((await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x10):
+                    break
+                await ClockCycles(dut.clk, max(80, q_div * 16))
+            assert await pop_rx_burst(spi, 0, len(payload)) == payload
+    finally:
+        dut.i2c_sda_slave_o.value = 1
+        dut.i2c_scl_slave_o.value = 1
+        dut.i2c_bus_en.value = 0
+
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+

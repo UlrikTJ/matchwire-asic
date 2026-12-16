@@ -166,6 +166,7 @@ def pack_key(
     same_bit=None,
     aux_zero=None,
     ev_in=None,
+    ev_in_mask=None,
 ):
     """Return (key_val, key_mask) matching MatchWireDsl.Key.encode."""
     key_val = 0
@@ -197,13 +198,21 @@ def pack_key(
         (17, 1, aux_zero),
         (18, 2, ev_in),
     )
+    if ev_in is None and ev_in_mask is not None:
+        raise ValueError("ev_in_mask requires ev_in to be set")
     for shift, width, val in fields:
         if val is not None:
             mask = (1 << width) - 1
             if val & ~mask:
                 raise ValueError(f"Field at bit {shift} value {val} out of range for {width} bits")
-            key_val |= (val & mask) << shift
-            key_mask |= mask << shift
+            if shift == 18 and ev_in_mask is not None:
+                if ev_in_mask & ~mask:
+                    raise ValueError(f"Field ev_in_mask value {ev_in_mask} out of range for 2 bits")
+                key_val |= (val & ev_in_mask) << shift
+                key_mask |= ev_in_mask << shift
+            else:
+                key_val |= (val & mask) << shift
+                key_mask |= mask << shift
     return key_val, key_mask
 
 

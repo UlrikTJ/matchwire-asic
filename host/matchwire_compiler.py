@@ -324,7 +324,7 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
                         if not _is_covered(inter, earlier):
                             warnings.append(
                                 f"Cross-cutting overlap between {label(hj[0])} and {label(idx)} "
-                                f"(neither subsumes the other; higher index {hj[0]} wins)."
+                                f"(neither subsumes the other; lower index (higher priority) {hj[0]} wins)."
                             )
         active.append(pr)
 
@@ -780,11 +780,12 @@ def _infer_verify_config(meta):
         require_return_to_idle=True,
         t0=meta.get("t0"),
         t1=meta.get("t1"),
+        wdog_limit=int(meta.get("wdog_limit", 0)),
         bidir_pin_a=bool(meta.get("bidir_pin_a", False)),
         bidir_pin_b=bool(meta.get("bidir_pin_b", False)),
         open_drain_a=od_a,
         open_drain_b=od_b,
-        od_mask_enabled=(od_a or od_b),
+        od_mask_enabled=bool(meta.get("od_mask_enabled", False)),
     )
 
 

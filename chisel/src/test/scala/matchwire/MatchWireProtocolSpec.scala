@@ -280,12 +280,27 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.popRx(0) should be (0x4a)
       spi.popRx(0) should be (0xe7)
       spi.popRx(0) should be (0x93)
+
+      // Bad stop bit (stop=0 framing error) must be rejected, flag IrqSticky, recover via BREAK_WAIT, then receive 0x55
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      spi.setProtoUiIn(0x00); dut.clock.step(32) // start
+      for (i <- 0 until 8) { spi.setProtoUiIn((0xa5 >> i) & 1); dut.clock.step(32) }
+      spi.setProtoUiIn(0x00); dut.clock.step(40) // invalid stop=0 (line stays low briefly)
+      spi.setProtoUiIn(0x01); dut.clock.step(20) // release back to idle mark=1
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+      // Send valid byte 0x55 after framing error to verify clean recovery
+      spi.setProtoUiIn(0x00); dut.clock.step(32)
+      for (i <- 0 until 8) { spi.setProtoUiIn((0x55 >> i) & 1); dut.clock.step(32) }
+      spi.setProtoUiIn(0x01); dut.clock.step(40)
+      spi.popRx(0) should be (0x55)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
 
-  it should "emulate full-duplex SPI Master (Mode 0 & Mode 3)" in {
-    for (mode3 <- Seq(false, true)) {
+  it should "emulate full-duplex SPI Master across all 4 modes (Mode 0, 1, 2, 3)" in {
+    for ((cpol, cpha) <- Seq((false, false), (false, true), (true, false), (true, true))) {
       simulate(new MatchWireTop()) { dut =>
         resetDut(dut)
         val spi = new HostSpiDriver(dut)
@@ -296,15 +311,17 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x08) // inA = ui_in[3]
         spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // msb_first = 1
-        spi.loadProgram(0, Protocols.spiMasterRules(mode3 = mode3))
+        spi.loadProgram(0, Protocols.spiMasterRules(cpol = cpol, cpha = cpha))
         spi.writeCfg(CfgAddr.RunMerge, 0x01) // enter IDLE (CS_N=1, SCLK=CPOL) before pushing TX
 
-        // Simulate external SPI slave responding with 0x6b (hooked on every cycle so bit 7 is never missed)
+        // Behavioral SPI slave across all (CPOL, CPHA) modes
+        val idleClk  = if (cpol) 1 else 0
+        val actClk   = if (cpol) 0 else 1
         val slaveTx  = 0x6b
         var slaveRx  = 0
         var bitCount = 0
         var txBitIdx = 7
-        var prevSclk = if (mode3) 1 else 0
+        var prevSclk = idleClk
         var prevCsn  = 1
         var sawCsLow = false
         var done     = false
@@ -320,16 +337,16 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           if (csn == 0) {
             sawCsLow = true
             if (prevCsn == 0) {
-              if (!mode3) {
-                if (prevSclk == 0 && sclk == 1) { slaveRx = ((slaveRx << 1) | mosi) & 0xff; bitCount += 1 }
-                if (prevSclk == 1 && sclk == 0 && txBitIdx > 0) {
+              val isLeadEdge  = (prevSclk == idleClk) && (sclk == actClk)
+              val isTrailEdge = (prevSclk == actClk) && (sclk == idleClk)
+              if (!cpha) {
+                if (isLeadEdge) { slaveRx = ((slaveRx << 1) | mosi) & 0xff; bitCount += 1 }
+                if (isTrailEdge && txBitIdx > 0) {
                   txBitIdx -= 1; spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
                 }
               } else {
-                if (prevSclk == 1 && sclk == 0) {
-                  spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
-                }
-                if (prevSclk == 0 && sclk == 1) {
+                if (isLeadEdge) spi.setProtoUiIn((slaveTx >> txBitIdx) & 1)
+                if (isTrailEdge) {
                   slaveRx = ((slaveRx << 1) | mosi) & 0xff
                   bitCount += 1
                   if (txBitIdx > 0) txBitIdx -= 1
@@ -480,14 +497,21 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       dut.clock.step(4)
 
-      // Non-coincident pulses (16 cycles apart > window 10): strobe must stay 0
-      spi.setProtoUiIn(0x01); dut.clock.step(2); spi.setProtoUiIn(0x00)
-      dut.clock.step(16)
-      spi.setProtoUiIn(0x02); dut.clock.step(2); spi.setProtoUiIn(0x00)
-      for (_ <- 0 until 15) {
-        ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) should be (0)
-        dut.clock.step(1)
+      // Non-coincident pulses (16 cycles apart > window 10): monitor EVERY cycle from pulse A through after B
+      def assertNoStrobeSteps(n: Int): Unit = {
+        for (_ <- 0 until n) {
+          dut.clock.step(1)
+          ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) should be (0)
+        }
       }
+      spi.setProtoUiIn(0x01); assertNoStrobeSteps(2); spi.setProtoUiIn(0x00)
+      assertNoStrobeSteps(16)
+      spi.setProtoUiIn(0x02); assertNoStrobeSteps(2); spi.setProtoUiIn(0x00)
+      assertNoStrobeSteps(15)
+      spi.setProtoUiIn(0x02); assertNoStrobeSteps(2); spi.setProtoUiIn(0x00)
+      assertNoStrobeSteps(16)
+      spi.setProtoUiIn(0x01); assertNoStrobeSteps(2); spi.setProtoUiIn(0x00)
+      assertNoStrobeSteps(15)
 
       def checkCoincStrobe(label: String): Unit = {
         val trace = (0 until 15).map { _ =>
@@ -770,10 +794,21 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       dut.clock.step(10)
 
       spi.popRx(0) should be (targetByte)
+
+      // Bad stop bit (stop=0) must be rejected without PushRx and set IrqSticky
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      sendPs2Bit(0, 8, 8)
+      for (i <- 0 until 8) { sendPs2Bit((0x5c >> i) & 1, 7, 7) }
+      sendPs2Bit(1, 8, 8)
+      sendPs2Bit(0, 8, 8) // invalid stop=0
+      dut.clock.step(10)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
     }
   }
 
-  it should "capture exact atomic 16-bit photonic coincidence delta-T timestamps" in {
+  it should "characterize single-engine 2-cycle photonic ΔT floor and achieve 20ns zero-deadtime in 2-engine mode" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -800,9 +835,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       dut.clock.step(5)
 
-      // Align so Detector A arrives at timestamp[7:0] in 0xE7..0xF7 (before rollover) and
-      // Detector B (+32 cycles) arrives in 0x07..0x17 (after rollover), accounting for 88 SPI tail
-      // cycles after TimestampLo latches + ~3 sync/edge cycles on Detector A.
+      // 1. Align near 0x..FF -> 0x..00 rollover and test exact ΔT = 32
       var loSample = spi.readStatus(StatusIdx.TimestampLo)
       while (loSample < 0x8c || loSample > 0x9c) {
         dut.clock.step(11) // 250 + 11 = 261 == +5 mod 256 (coprime to 256)
@@ -823,6 +856,71 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val tB   = (tBHi << 8) | tBLo
       tBHi should not be (tAHi)
       ((tB - tA) & 0xffff) should be (exactDelta)
+
+      // 2. Honest single-engine characterization for small gaps {0, 1, 2, 3, 7}:
+      //    t_A push consumes cycles t and t+1, so t_B cannot push until t+2 (2-cycle floor for ΔT in {0,1}).
+      val singleMeasured = Seq(0, 1, 2, 3, 7).map { gap =>
+        if (gap == 0) {
+          spi.setProtoUiIn(0x03); dut.clock.step(1); spi.setProtoUiIn(0x00)
+        } else {
+          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          if (gap > 1) dut.clock.step(gap - 1)
+          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
+        }
+        dut.clock.step(18)
+        val b = (0 until 4).map(_ => spi.popRx(0))
+        val ta = (b(1) << 8) | b(0)
+        val tb = (b(3) << 8) | b(2)
+        gap -> ((tb - ta) & 0xffff)
+      }.toMap
+      singleMeasured should be (Map(0 -> 2, 1 -> 2, 2 -> 2, 3 -> 3, 7 -> 7))
+
+      // 3. Zero-deadtime 2-engine solution (no RTL change): E0 captures t_A + coincidence strobe,
+      //    E1 captures t_B independently from the SAME shared 16-bit timestamp counter -> exact ΔT for ALL {-3,-1,0,1,2,3,7}.
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+      val e0Tagger = Seq(
+        Rule(Key(state = Some(0), inARise = Some(1), inBRise = Some(1)),
+             Act(1, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, evOut = EvOutOp.FireEv0)),
+        Rule(Key(state = Some(0), inARise = Some(1)),
+             Act(2, timer = TimerOp.LoadT0, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx)),
+        Rule(Key(state = Some(1)), Act(4, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx)),
+        Rule(Key(state = Some(2)), Act(3, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx)),
+        Rule(Key(state = Some(3), inBRise = Some(1)), Act(4, outA = OutOp.Drive1, timer = TimerOp.LoadT1, evOut = EvOutOp.FireEv0)),
+        Rule(Key(state = Some(3), timerZero = Some(1), inBRise = Some(0)), Act(0)),
+        Rule(Key(state = Some(4), timerZero = Some(1)), Act(0, outA = OutOp.Drive0))
+      )
+      val e1Tagger = Seq(
+        Rule(Key(state = Some(0), inARise = Some(1)), Act(1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx)),
+        Rule(Key(state = Some(1)), Act(0, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx))
+      )
+      val b1 = CfgAddr.EngBase + CfgAddr.EngStride
+      spi.writeCfg(b1 + CfgAddr.OffInMux, 0x09)    // E1 inA = ui_in[4] (Det B)
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x40)   // E1 tsCaptureMode = 1
+      spi.loadProgram(0, e0Tagger)
+      spi.loadProgram(1, e1Tagger)
+      spi.writeCfg(CfgAddr.FlushFifo, 0x30)        // Flush RX[0..1]
+      spi.writeCfg(CfgAddr.RunMerge, 0x03)         // Enable E0 + E1 in 4x12
+      dut.clock.step(5)
+
+      for (gap <- Seq(-3, -1, 0, 1, 2, 3, 7)) {
+        if (gap == 0) {
+          spi.setProtoUiIn(0x03); dut.clock.step(1); spi.setProtoUiIn(0x00)
+        } else if (gap > 0) {
+          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          if (gap > 1) dut.clock.step(gap - 1)
+          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
+        } else {
+          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          if (-gap > 1) dut.clock.step(-gap - 1)
+          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
+        }
+        dut.clock.step(18)
+        val ta = spi.popRx(0) | (spi.popRx(0) << 8)
+        val tb = spi.popRx(1) | (spi.popRx(1) << 8)
+        val signedDiff = ((tb - ta) & 0xffff).toShort.toInt
+        withClue(s"2-engine photonic ΔT gap=$gap: ") { signedDiff should be (gap) }
+      }
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
 
@@ -1754,8 +1852,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       firstGlitch should be (firstTrig + 2)
       glitchLog.slice(firstGlitch, firstGlitch + 6) should be (Seq.fill(6)(1))
       val latCycles = firstTrig - eighthRiseIdx
-      latCycles should be >= 5
-      latCycles should be <= 7
+      latCycles should be (5) // Exact 6-clock-edge pipeline latency (120 ns @ 50 MHz)
       spi.popRx(0) should be (0xaa)
       spi.popRx(0) should be (0x03)
       spi.popRx(0) should be (0x55)
@@ -1880,18 +1977,21 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.step(200)
       spi.onCycle = () => ()
 
-      // Decode UART "HI!" from uo_out[2]
+      // Decode UART "HI!" from uo_out[2], asserting EVERY cycle in every bit cell (zero bit-edge glitches!)
       val rxBytes = ArrayBuffer[Int]()
       val txLine  = uoLog.map(v => (v >> 2) & 1)
       txLine.head should be (1)
       var idx     = txLine.indexOf(0)
       for (_ <- 0 until 3) {
         idx should be > 0
+        txLine.slice(idx, idx + 32).forall(_ == 0) should be (true)
         var b = 0
         for (bit <- 0 until 8) {
-          b |= (txLine(idx + 32 * (bit + 1) + 16) << bit)
+          val bitSlice = txLine.slice(idx + 32 * (bit + 1), idx + 32 * (bit + 2))
+          bitSlice.distinct.length should be (1)
+          b |= (bitSlice.head << bit)
         }
-        txLine(idx + 32 * 9 + 16) should be (1)
+        txLine.slice(idx + 32 * 9, idx + 32 * 10).forall(_ == 1) should be (true)
         rxBytes += b
         if (rxBytes.length < 3) {
           val nextOffset = idx + 32 * 10 - 2
@@ -2120,7 +2220,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "emulate CAN 2.0A open-drain TX with 5-same-bit stuffing and bitwise arbitration loss" in {
+  it should "emulate CAN 2.0A open-drain TX (1x48) with 12-bit bus-idle, stuffing, and multi-byte arb drain" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -2134,9 +2234,9 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)     // inA = uio[0]
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)    // msbFirst=1
       spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x04) // nrziRxMode=1 (AuxOp.LoadAuxCfg captures lastSampledBit)
-      spi.loadProgram(0, Protocols.can20aTxArb2x24Rules())
+      spi.loadProgram(0, Protocols.can20aTxArb1x48Rules())
 
-      // Part A: Pre-load [0x00, 0xFF, 0x5A] while halted, settle sync2[0]=1, then enable E0
+      // Part A: Pre-load [0x00, 0xFF, 0x5A] while halted, verify >= 12 bit-times (144 cyc) bus-idle wait before SOF
       spi.pushTx(0, Seq(0x00, 0xff, 0x5a))
       spi.setUioIn(0x01)
       spi.step(6)
@@ -2151,13 +2251,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         spi.setUioIn(bus)
         busLog += bus
       }
-      spi.writeCfg(CfgAddr.RunMerge, 0x11) // merge01=1, runEn[0]=1
-      spi.step(550)
+      spi.writeCfg(CfgAddr.RunMerge, 0x71) // 1x48 mode
+      spi.step(750)
       spi.onCycle = () => ()
 
       odViolation should be (false)
       val sof = busLog.indexOf(0)
-      sof should be >= 0
+      sof should be >= 144
       val rawBits = ArrayBuffer[Int]()
       var pos = sof
       while (pos < busLog.length) {
@@ -2200,13 +2300,14 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       }
       gotBytes should be (Seq(0x00, 0xff, 0x5a))
 
-      // Part B: Competing node pulls dominant (0) during recessive bit of 0x55 -> immediate arb loss & permanent backoff
-      spi.writeCfg(CfgAddr.RunMerge, 0x10) // halt E0 while keeping merge01=1
-      spi.pushTx(0, Seq(0x55))
+      // Part B: Multi-byte arbitration loss ([0x55, 0xAA, 0x0F]) while competing node sends 40-bit frame
+      spi.writeCfg(CfgAddr.RunMerge, 0x70)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      spi.pushTx(0, Seq(0x55, 0xaa, 0x0f))
       spi.setUioIn(0x01)
       spi.step(6)
+      val winnerBits = Seq(0) ++ Seq.fill(4)(Seq(1, 0, 1, 1, 0, 1, 0, 0, 1, 1)).flatten
       var sinceSof = -1
-      var arbLostReleased = true
       var sawLateDrive = false
       spi.onCycle = () => {
         val uioOut = dut.io.uio_out.peek().litValue.toInt
@@ -2214,33 +2315,53 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         val ownBus = if ((uioOe & 1) != 0 && (uioOut & 1) == 0) 0 else 1
         if (sinceSof < 0 && ownBus == 0) sinceSof = 0
         else if (sinceSof >= 0) sinceSof += 1
-        val extDom = if (sinceSof >= 24 && sinceSof <= 35) 0 else 1
+        val extDom = if (sinceSof >= 24) {
+          val k = (sinceSof - 24) / 12
+          if (k < winnerBits.length) winnerBits(k) else 1
+        } else 1
         spi.setUioIn(ownBus & extDom)
         if (sinceSof >= 36 && (uioOe & 1) != 0) {
-          arbLostReleased = false
           sawLateDrive = true
         }
       }
-      spi.writeCfg(CfgAddr.RunMerge, 0x11)
-      spi.step(120)
+      spi.writeCfg(CfgAddr.RunMerge, 0x71)
+      spi.step(24 + 12 * winnerBits.length + 120)
       spi.onCycle = () => ()
 
-      sinceSof should be >= 100
-      sawLateDrive should be (false)
-      arbLostReleased should be (true)
+      sinceSof should be >= 200
+      sawLateDrive should be (false) // ARB_DRAIN emptied leftover bytes without re-entering winner's frame
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x01) // TX FIFO drained
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
+
+      // Part C: Mid-frame bus-idle holdoff — periodic dominant traffic resets 12-bit idle monitor
+      var cycHold = 0
+      var holdOffDrive = false
+      spi.onCycle = () => {
+        cycHold += 1
+        if ((dut.io.uio_oe.peek().litValue.toInt & 1) != 0) holdOffDrive = true
+        spi.setUioIn(if (cycHold % 60 < 8) 0 else 1)
+      }
+      spi.pushTx(0, Seq(0x55))
+      spi.step(300)
+      spi.onCycle = () => ()
+      holdOffDrive should be (false) // never intruded while bus stayed active every 60 cycles!
+      // Once bus stays recessive, node completes its 12-bit idle and transmits SOF cleanly
+      spi.setUioIn(0x01)
+      spi.step(400)
       spi.readStatus(StatusIdx.Eng0State) should be (0)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
 
-  it should "emulate IEEE 1149.1 JTAG TAP Master executing Shift-IR + 32-bit IDCODE Shift-DR" in {
+  it should "emulate IEEE 1149.1 JTAG TAP Master with 4-bit Shift-IR, 32-bit IDCODE Shift-DR, and 12-bit Shift-DR" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
 
-      // Minimal 16-state IEEE 1149.1 behavioral TAP target
+      // Behavioral IEEE 1149.1 TAP target with standard 4-bit IR (ARM DAP) & configurable DR lengths
       var tapState = 0 // 0=TLR, 1=RTI, 2..8=DR, 9..15=IR
-      var irReg    = 0xff
+      var irReg    = 0x0f
       var shReg    = 0L
       var tdoBit   = 0
       var prevTck  = 0
@@ -2250,19 +2371,22 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
             case 0  => tapState = if (tms == 0) 1 else 0
             case 1  => tapState = if (tms != 0) 2 else 1
             case 2  => tapState = if (tms != 0) 9 else 3
-            case 3  => shReg = if (irReg == 0x0e) 0x1ba00477L else 0xdeadbeefL; tapState = if (tms != 0) 5 else 4
-            case 4  => shReg = ((tdi.toLong & 1L) << 31) | ((shReg >>> 1) & 0x7fffffffL); tapState = if (tms != 0) 5 else 4
+            case 3  => shReg = if (irReg == 0x0e) 0x1ba00477L else 0x0a5L; tapState = if (tms != 0) 5 else 4
+            case 4  =>
+              val topBit = if (irReg == 0x0e) 31 else 11
+              shReg = ((tdi.toLong & 1L) << topBit) | ((shReg >>> 1) & ((1L << topBit) - 1L))
+              tapState = if (tms != 0) 5 else 4
             case 5  => tapState = if (tms != 0) 8 else 6
             case 6  => tapState = if (tms != 0) 7 else 6
             case 7  => tapState = if (tms != 0) 8 else 4
             case 8  => tapState = if (tms != 0) 2 else 1
             case 9  => tapState = if (tms != 0) 0 else 10
             case 10 => shReg = 0x01L; tapState = if (tms != 0) 12 else 11
-            case 11 => shReg = ((tdi.toLong & 1L) << 7) | ((shReg >>> 1) & 0x7fL); tapState = if (tms != 0) 12 else 11
+            case 11 => shReg = ((tdi.toLong & 1L) << 3) | ((shReg >>> 1) & 0x7L); tapState = if (tms != 0) 12 else 11
             case 12 => tapState = if (tms != 0) 15 else 13
             case 13 => tapState = if (tms != 0) 14 else 13
             case 14 => tapState = if (tms != 0) 15 else 11
-            case 15 => irReg = (shReg & 0xffL).toInt; tapState = if (tms != 0) 2 else 1
+            case 15 => irReg = (shReg & 0x0fL).toInt; tapState = if (tms != 0) 2 else 1
           }
         } else if (prevTck == 1 && tck == 0) {
           tdoBit = (shReg & 1L).toInt
@@ -2292,19 +2416,19 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         }
       }
 
-      // Phase 1: Shift-IR (0x0E), constCfg=0x03, auxCfg=3 (pre-load while halted)
-      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x37)
+      // Phase 1: Standard 4-bit Shift-IR (0x0E), constCfg=0x03, auxCfg=3, nCfg=3 (4 bits -> top 4 bits of RX byte)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x33)
       spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x03)
       spi.pushTx(0, Seq(0x0e))
       attachTap()
       spi.writeCfg(CfgAddr.RunMerge, 0x11)
-      spi.step(220)
+      spi.step(180)
       spi.onCycle = () => ()
       irReg should be (0x0e)
       tapState should be (1)
-      spi.popRx(0) should be (0x01)
+      ((spi.popRx(0) >> 4) & 0x0f) should be (0x01) // 4-bit capture value shifted into [7:4]
 
-      // Phase 2: Shift-DR 32-bit IDCODE, constCfg=0x01, auxCfg=2 (pre-load while halted)
+      // Phase 2: Shift-DR 32-bit IDCODE, constCfg=0x01, auxCfg=2, nCfg=7
       spi.writeCfg(CfgAddr.RunMerge, 0x10)
       spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x27)
       spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x01)
@@ -2316,6 +2440,30 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       tapState should be (1)
       Seq(spi.popRx(0), spi.popRx(0), spi.popRx(0), spi.popRx(0)) should be (Seq(0x77, 0x04, 0xa0, 0x1b))
+
+      // Phase 3: Non-byte-multiple 12-bit Shift-DR (2 x 6-bit via nCfg=5, IR=0x05 -> reads 0x0A5!)
+      spi.writeCfg(CfgAddr.RunMerge, 0x10)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x33) // 4-bit IR
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x03)
+      spi.pushTx(0, Seq(0x05))
+      attachTap()
+      spi.writeCfg(CfgAddr.RunMerge, 0x11)
+      spi.step(180)
+      spi.onCycle = () => ()
+      irReg should be (0x05)
+      spi.popRx(0) // discard IR capture
+
+      spi.writeCfg(CfgAddr.RunMerge, 0x10)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x25) // auxCfg=2, nCfg=5 (6 bits/word)
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x01)
+      spi.pushTx(0, Seq(0x12, 0x34))
+      attachTap()
+      spi.writeCfg(CfgAddr.RunMerge, 0x11)
+      spi.step(260)
+      spi.onCycle = () => ()
+      val lo6 = (spi.popRx(0) >> 2) & 0x3f
+      val hi6 = (spi.popRx(0) >> 2) & 0x3f
+      ((hi6 << 6) | lo6) should be (0x0a5)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -2690,4 +2838,405 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.readStatus(StatusIdx.EvCntHi) should be (0)
     }
   }
+
+  it should "emulate CS_N-gated SPI Slave Mode 0 with Hi-Z MISO and mid-byte abort via OffEvPinSel" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+      val b0  = CfgAddr.EngBase
+
+      // uio[0]=MISO (E0.outA, OdMask=0 => push-pull HiZ when OutOp.HiZ), uio_in[1]=MOSI (pin 1),
+      // ui_in[3]=SCLK (pin 8 -> protoUiIn[0]), ui_in[4]=CS_N (pin 9 -> protoUiIn[1])
+      spi.writeCfg(CfgAddr.OdMask, 0x00)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x81)     // inA=pin1(MOSI), inB=pin8(SCLK)
+      spi.writeCfg(b0 + CfgAddr.OffEvPinSel, 0xd9)  // ev0=pin9(CS_N), ev1=13(evBus)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07) // 8 bits
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x55)  // fallback MISO byte
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)    // MSB-first
+      spi.loadProgram(0, Protocols.spiSlaveCsMode0Rules())
+
+      // Start with CS_N=1 (deselected); spurious SCLK pulses must leave MISO Hi-Z and RX empty
+      spi.setProtoUiIn(0x02) // CS_N=1, SCLK=0
+      spi.setUioIn(0x02)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(6)
+      (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+
+      for (_ <- 0 until 4) {
+        spi.setProtoUiIn(0x03) // CS_N=1, SCLK=1
+        spi.step(5)
+        (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+        spi.setProtoUiIn(0x02) // CS_N=1, SCLK=0
+        spi.step(5)
+        (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+      }
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+
+      // Arm 2-byte TX payload, drop CS_N=0, clock 2 bytes [0xa7, 0x5b] while receiving [0x3c, 0x95]
+      spi.pushTx(0, Seq(0x3c, 0x95))
+      val mosiBytes = Seq(0xa7, 0x5b)
+      val misoGot   = ArrayBuffer[Int]()
+      spi.setUioIn(((mosiBytes.head >> 7) & 1) << 1)
+      spi.setProtoUiIn(0x00) // CS_N=0, SCLK=0
+      spi.step(6)
+      (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (1)
+
+      for (bi <- mosiBytes.indices) {
+        val mByte = mosiBytes(bi)
+        var rxMiso = 0
+        for (bit <- 7 to 0 by -1) {
+          spi.setUioIn(((mByte >> bit) & 1) << 1)
+          spi.step(4)
+          val mBit = dut.io.uio_out.peek().litValue.toInt & 1
+          rxMiso = (rxMiso << 1) | mBit
+          spi.setProtoUiIn(0x01) // SCLK=1
+          spi.step(6)
+          spi.setProtoUiIn(0x00) // SCLK=0
+          spi.step(6)
+        }
+        misoGot += rxMiso
+      }
+      spi.setProtoUiIn(0x02) // CS_N=1 (deselect)
+      spi.step(6)
+
+      (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+      misoGot should be (Seq(0x3c, 0x95))
+      spi.popRxBurst(0, 2) should be (Seq(0xa7, 0x5b))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // Mid-byte CS_N abort after 3 clocks must return MISO to Hi-Z and discard partial bits
+      spi.setProtoUiIn(0x00) // CS_N=0
+      spi.step(6)
+      (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (1)
+      for (_ <- 0 until 3) {
+        spi.setProtoUiIn(0x01)
+        spi.step(5)
+        spi.setProtoUiIn(0x00)
+        spi.step(5)
+      }
+      spi.setProtoUiIn(0x02) // CS_N=1 abort
+      spi.step(6)
+      (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "emulate Left-Justified I2S Stereo RX capturing BCLK/LRCLK/SD from I2S TX via OffEvPinSel" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+      val b0  = CfgAddr.EngBase
+      val b1  = CfgAddr.EngBase + CfgAddr.EngStride
+
+      // E1 generates I2S TX on uo_out[2]=SD, uo_out[3]=BCLK, uo_out[4]=LRCLK
+      // Looped back in simulation onto uio_in[2:0] -> E0 reads inA=pin0(SD), inB=pin1(BCLK), ev0=pin2(LRCLK)
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x03, 0x04, 0x05)
+      spi.writeCfg(b1 + CfgAddr.OffT0Lo, 5, 0)
+      spi.writeCfg(b1 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b1 + CfgAddr.OffCtrlEv, 0x80) // MSB-first
+      spi.loadProgram(1, Protocols.i2sStereoTxRules())
+
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x10)     // inA=pin0(SD), inB=pin1(BCLK)
+      spi.writeCfg(b0 + CfgAddr.OffEvPinSel, 0xd2)  // ev0=pin2(LRCLK), ev1=evBus
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x06) // nCfg=6 (7 remaining shifts after entry bit)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)    // MSB-first
+      spi.loadProgram(0, Protocols.i2sStereoRxRules())
+
+      val audioSamples = Seq(0xa5, 0x3c, 0xf0, 0x0f) // L0, R0, L1, R1
+      spi.pushTx(1, audioSamples)
+      spi.onCycle = () => {
+        val uo = dut.io.uo_out.peek().litValue.toInt
+        spi.setUioIn((uo >> 2) & 0x07)
+      }
+
+      spi.writeCfg(CfgAddr.RunMerge, 0x03) // start E0 RX + E1 TX simultaneously
+      spi.step(550)
+      spi.onCycle = () => ()
+
+      spi.popRxBurst(0, 4) should be (audioSamples)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "emulate 1x48 ARM SWD Master Read, parity error IRQ, and Write with CRC-1 hardware parity" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+      val b0  = CfgAddr.EngBase
+
+      // 1x48 mode (setup halted 0x70), outA/inA=uio[0]=SWDIO, outB=uio[1]=SWCLK
+      spi.writeCfg(CfgAddr.RunMerge, 0x70)
+      spi.writeCfg(CfgAddr.OdMask, 0x00)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00, 0x01)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)     // LSB-first
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 4, 0)       // 5 cycles/half-bit (SWCLK = 10 cycles/bit)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x27)  // auxCfg=2 (3-bit ACK), nCfg=7
+      spi.writeCfg(CfgAddr.CrcPolyLo, 0x01, 0x00)    // poly=0x0001
+      spi.writeCfg(CfgAddr.CrcCtrl, 0x04)            // crcReflect=1, initOnes=0 -> crc(0) = running even parity
+      spi.loadProgram(0, Protocols.swdMaster1x48Rules(), rulesPerBank = 12)
+
+      def runSwdTransaction(txBytes: Seq[Int], rdataWord: Long, injectReadParityErr: Boolean = false): (Int, Long, Int) = {
+        var hdr         = 0
+        var wrWord      = 0L
+        var wrParityGot = -1
+        var phase       = "HDR"
+        var bitIdx      = 0
+        var prevSwclk   = 0
+        val rdParBit    = ((java.lang.Long.bitCount(rdataWord & 0xffffffffL) & 1) ^ (if (injectReadParityErr) 1 else 0))
+
+        spi.setUioIn(0x01)
+        spi.onCycle = () => {
+          val swclk  = (dut.io.uio_out.peek().litValue.toInt >> 1) & 1
+          val swdioO = dut.io.uio_out.peek().litValue.toInt & 1
+          val swdioE = dut.io.uio_oe.peek().litValue.toInt & 1
+          val rise   = (prevSwclk == 0 && swclk == 1)
+          val fall   = (prevSwclk == 1 && swclk == 0)
+
+          if (rise) {
+            phase match {
+              case "HDR" =>
+                swdioE should be (1)
+                hdr |= (swdioO << bitIdx)
+                bitIdx += 1
+                if (bitIdx == 8) { phase = "HDR_DONE"; bitIdx = 0 }
+              case "HDR_DONE" =>
+              case "TRN1" =>
+                swdioE should be (0) // turnaround Hi-Z
+                phase = "TRN1_DONE"
+              case "TRN1_DONE" =>
+              case "ACK" =>
+                bitIdx += 1
+                if (bitIdx == 3) {
+                  bitIdx = 0
+                  phase = if (((hdr >> 2) & 1) != 0) "RD" else "TRN2"
+                }
+              case "RD" =>
+                bitIdx += 1
+                if (bitIdx == 32) { phase = "RDPAR"; bitIdx = 0 }
+              case "RDPAR" =>
+                phase = "END"
+              case "TRN2" =>
+                swdioE should be (0)
+                phase = "WR"
+                bitIdx = 0
+              case "WR" =>
+                swdioE should be (1)
+                wrWord |= (swdioO.toLong << bitIdx)
+                bitIdx += 1
+                if (bitIdx == 32) { phase = "WRPAR"; bitIdx = 0 }
+              case "WRPAR" =>
+                swdioE should be (1)
+                wrParityGot = swdioO
+                phase = "END"
+              case "END" =>
+            }
+          }
+          if (fall) {
+            phase match {
+              case "HDR_DONE" =>
+                phase = "TRN1"
+              case "TRN1_DONE" =>
+                phase = "ACK"
+                bitIdx = 0
+                spi.setUioIn(1) // ACK OK bit 0 = 1
+              case "ACK" =>
+                spi.setUioIn((0x1 >> bitIdx) & 1)
+              case "RD" =>
+                spi.setUioIn(((rdataWord >> bitIdx) & 1L).toInt)
+              case "RDPAR" =>
+                spi.setUioIn(rdParBit)
+              case "END" =>
+                spi.setUioIn(1)
+              case _ =>
+            }
+          }
+          prevSwclk = swclk
+        }
+
+        spi.pushTx(0, txBytes)
+        spi.writeCfg(CfgAddr.RunMerge, 0x71)
+        spi.step(580)
+        spi.onCycle = () => ()
+        spi.writeCfg(CfgAddr.RunMerge, 0x70)
+        (hdr, wrWord, wrParityGot)
+      }
+
+      // 1. Valid 32-bit Read (DPIDR = 0x2ba01477)
+      val dpidr = 0x2ba01477L
+      val (hdr1, _, _) = runSwdTransaction(Seq(0xa5), dpidr, injectReadParityErr = false)
+      hdr1 should be (0xa5)
+      spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+
+      // 2. Corrupted Read parity bit -> IrqSticky[0] latches fault!
+      runSwdTransaction(Seq(0xa5), dpidr, injectReadParityErr = true)
+      spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // 3. Valid 32-bit Write with odd-parity data (0x5a3cc3a4 -> 15 ones -> HW parity=1)
+      val wrData = 0x5a3cc3a4L
+      val wrBytes = Seq(0x81, 0xa4, 0xc3, 0x3c, 0x5a)
+      val (hdr3, wrGot, wrPar) = runSwdTransaction(wrBytes, 0L)
+      hdr3 should be (0x81)
+      wrGot should be (wrData)
+      wrPar should be (java.lang.Long.bitCount(wrData) & 1)
+      val ackRx = spi.popRx(0)
+      ((ackRx >> 5) & 0x07) should be (0x01)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+    }
+  }
+
+  it should "pass randomized wire-level protocol fuzzing across UART RX, CS-gated SPI Slave, and 1x48 CAN 2.0A" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+      val rng = new scala.util.Random(0x2026cafeL)
+      val b0  = CfgAddr.EngBase
+
+      // A. Randomized UART RX with mixed valid bytes and bad stop-bit framing errors (8 rounds)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 9, 0)
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 4, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)
+      spi.loadProgram(0, Protocols.uartRxRules())
+      spi.setUioIn(0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
+
+      for (round <- 0 until 8) {
+        val b      = rng.nextInt(256)
+        val badStop = (round % 3 == 1)
+        spi.setUioIn(0x00); spi.step(10)
+        for (bit <- 0 until 8) {
+          spi.setUioIn((b >> bit) & 1); spi.step(10)
+        }
+        if (badStop) {
+          spi.setUioIn(0x00); spi.step(12)
+          spi.setUioIn(0x01); spi.step(10)
+          (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+          (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+          spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+        } else {
+          spi.setUioIn(0x01); spi.step(14)
+          (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
+          spi.popRx(0) should be (b)
+        }
+      }
+
+      // B. Randomized 4-byte burst over CS_N-gated SPI Slave + spurious deselected clocks
+      spi.writeCfg(CfgAddr.RunMerge, 0x00)
+      spi.writeCfg(CfgAddr.FlushFifo, 0x11)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      spi.writeCfg(CfgAddr.OdMask, 0x00)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x81)     // inA=pin1(MOSI), inB=pin8(SCLK)
+      spi.writeCfg(b0 + CfgAddr.OffEvPinSel, 0xd9)  // ev0=pin9(CS_N)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x07)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)    // MSB-first
+      spi.loadProgram(0, Protocols.spiSlaveCsMode0Rules())
+
+      val slaveTxRand = Seq.fill(4)(rng.nextInt(256))
+      val mosiRand    = Seq.fill(4)(rng.nextInt(256))
+      spi.pushTx(0, slaveTxRand)
+      spi.setProtoUiIn(0x02) // CS_N=1
+      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.step(5)
+      for (_ <- 0 until 3) { spi.setProtoUiIn(0x03); spi.step(4); spi.setProtoUiIn(0x02); spi.step(4) }
+
+      val misoCaptured = ArrayBuffer[Int]()
+      spi.setUioIn(((mosiRand.head >> 7) & 1) << 1)
+      spi.setProtoUiIn(0x00)
+      spi.step(5)
+      for (byteVal <- mosiRand) {
+        var rxM = 0
+        for (bit <- 7 to 0 by -1) {
+          spi.setUioIn(((byteVal >> bit) & 1) << 1)
+          spi.step(4)
+          rxM = (rxM << 1) | (dut.io.uio_out.peek().litValue.toInt & 1)
+          spi.setProtoUiIn(0x01)
+          spi.step(5)
+          spi.setProtoUiIn(0x00)
+          spi.step(5)
+        }
+        misoCaptured += rxM
+      }
+      spi.setProtoUiIn(0x02)
+      spi.step(5)
+      misoCaptured should be (slaveTxRand)
+      spi.popRxBurst(0, 4) should be (mosiRand)
+
+      // C. Randomized 3-byte frames on 1x48 CAN 2.0A TX verified with bit-unstuffer
+      spi.writeCfg(CfgAddr.RunMerge, 0x70)
+      spi.writeCfg(CfgAddr.FlushFifo, 0xff)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      spi.writeCfg(CfgAddr.OdMask, 0x01)
+      spi.writeCfg(CfgAddr.UioOutSel0, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x80)     // MSB-first
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 7, 0)       // 8 cycles Seg1
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 3, 0)       // 4 cycles Seg2 (12 cycles/bit)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x37)  // auxCfg=3, nCfg=7
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0x00)
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x04)  // nrziRxMode=1 (AuxOp.LoadAuxCfg captures lastSampledBit)
+      spi.loadProgram(0, Protocols.can20aTxArb1x48Rules(), rulesPerBank = 12)
+
+      for (_ <- 0 until 2) {
+        val frameBytes = Seq.fill(3)(rng.nextInt(256))
+        val busLog = ArrayBuffer[Int]()
+        spi.setUioIn(0x01)
+        spi.step(6)
+        spi.pushTx(0, frameBytes)
+        spi.onCycle = () => {
+          val oe  = dut.io.uio_oe.peek().litValue.toInt & 1
+          val out = dut.io.uio_out.peek().litValue.toInt & 1
+          val bus = if (oe != 0 && out == 0) 0 else 1
+          spi.setUioIn(bus)
+          busLog += bus
+        }
+        spi.writeCfg(CfgAddr.RunMerge, 0x71)
+        spi.step(750)
+        spi.onCycle = () => ()
+        spi.writeCfg(CfgAddr.RunMerge, 0x70)
+
+        val sof = busLog.indexOf(0)
+        sof should be >= 144 // >= 12 recessive bit-times (12 * 12 = 144 cycles) before SOF
+        val bitSeq = ArrayBuffer[Int]()
+        var pos = sof
+        while (pos < busLog.length) {
+          if (pos + 6 < busLog.length) bitSeq += busLog(pos + 6)
+          pos += 12
+        }
+        val unstuffed = ArrayBuffer[Int]()
+        var sameCnt = 1
+        var prevB   = 0 // SOF was 0
+        var idx     = 1
+        while (unstuffed.length < 24 && idx < bitSeq.length) {
+          val curB = bitSeq(idx)
+          if (sameCnt == 5) {
+            curB should be (1 - prevB) // stuff bit must be complementary
+            sameCnt = 1
+            prevB = curB
+          } else {
+            unstuffed += curB
+            if (curB == prevB) sameCnt += 1 else { sameCnt = 1; prevB = curB }
+          }
+          idx += 1
+        }
+        val decoded = (0 until 3).map { bi =>
+          (0 until 8).foldLeft(0)((acc, k) => (acc << 1) | unstuffed(bi * 8 + k))
+        }
+        decoded should be (frameBytes)
+        (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+      }
+    }
+  }
 }
+

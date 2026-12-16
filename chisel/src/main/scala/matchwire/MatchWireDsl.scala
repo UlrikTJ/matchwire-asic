@@ -22,7 +22,8 @@ object MatchWireDsl {
     srBit:     Option[Int] = None,
     sameBit:   Option[Int] = None,
     auxZero:   Option[Int] = None,
-    evIn:      Option[Int] = None
+    evIn:      Option[Int] = None,
+    evInMask:  Option[Int] = None
   ) {
     def encode: (Int, Int) = {
       var v = 0
@@ -56,7 +57,14 @@ object MatchWireDsl {
       putField(15, 1, srBit)
       putField(16, 1, sameBit)
       putField(17, 1, auxZero)
-      putField(18, 2, evIn)
+      require(evIn.isDefined || evInMask.isEmpty, "evInMask requires evIn to be set")
+      evIn.foreach { e =>
+        val em = evInMask.getOrElse(0x03)
+        require((e & ~0x03) == 0, s"Value $e out of range for 2-bit evIn")
+        require((em & ~0x03) == 0, s"Mask $em out of range for 2-bit evInMask")
+        v |= (e & em) << 18
+        m |= em << 18
+      }
       (v, m)
     }
   }

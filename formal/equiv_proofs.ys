@@ -24,7 +24,7 @@ equiv_simple
 equiv_induct
 equiv_status -assert
 
-# 2. BankGangingCluster (4x12 <-> 2x24 <-> 1x48 vs 4-bank linear priority merge spec)
+# 2. BankGangingCluster (4x12 <-> 2x24 <-> 1x48 vs monolithic 48-rule linear-scan spec)
 design -reset
 read_verilog -sv BankGangingCluster.v
 read_verilog -sv -DGANG_GATE bank_ganging_equiv.sv
@@ -32,7 +32,7 @@ prep -flatten -top BankGangingGateWrap
 design -stash gang_gate
 
 design -reset
-read_verilog -sv BankGangingCluster.v
+read_verilog -sv -DTCAM_GOLD tcam_bank_equiv.sv
 read_verilog -sv -DGANG_GOLD bank_ganging_equiv.sv
 prep -flatten -top BankGangingGoldWrap
 check -assert

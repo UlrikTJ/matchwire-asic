@@ -185,7 +185,7 @@ object MatchWireVerifier {
                 val earlierUnion = activeRules.take(j).flatMap(_.cubeOpt).toSeq
                 cj.intersect(c).foreach { inter =>
                   if (!isCovered(inter, earlierUnion)) {
-                    warnings += s"Cross-cutting overlap between ${labelRule(hj.origIdx, hj.rule)} and ${labelRule(pr.origIdx, pr.rule)} (neither subsumes the other; higher index ${hj.origIdx} wins)."
+                    warnings += s"Cross-cutting overlap between ${labelRule(hj.origIdx, hj.rule)} and ${labelRule(pr.origIdx, pr.rule)} (neither subsumes the other; lower index (higher priority) ${hj.origIdx} wins)."
                   }
                 }
               }
@@ -366,8 +366,10 @@ object ProtocolCatalog {
   val all: Seq[ProtocolEntry] = Seq(
     ProtocolEntry("uart_tx", "UART TX (8N1)", 1, Protocols.uartTxRules(), VerifyConfig(12)),
     ProtocolEntry("uart_rx", "UART RX (8N1 + Glitch Filter)", 1, Protocols.uartRxRules(), VerifyConfig(12)),
-    ProtocolEntry("spi_master_mode0", "SPI Master Mode 0", 1, Protocols.spiMasterRules(mode3 = false), VerifyConfig(12)),
-    ProtocolEntry("spi_master_mode3", "SPI Master Mode 3", 1, Protocols.spiMasterRules(mode3 = true), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode0", "SPI Master Mode 0", 1, Protocols.spiMasterRules(cpol = false, cpha = false), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode1", "SPI Master Mode 1", 1, Protocols.spiMasterRules(cpol = false, cpha = true), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode2", "SPI Master Mode 2", 1, Protocols.spiMasterRules(cpol = true, cpha = false), VerifyConfig(12)),
+    ProtocolEntry("spi_master_mode3", "SPI Master Mode 3", 1, Protocols.spiMasterRules(cpol = true, cpha = true), VerifyConfig(12)),
     ProtocolEntry(
       "i2c_master_tx",
       "I2C Master TX (2x24 Open-Drain)",
@@ -397,8 +399,10 @@ object ProtocolCatalog {
       VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true),
       phaseKeyMode = true
     ),
-    ProtocolEntry("i2s_stereo_tx", "I2S Stereo Audio TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12)),
+    ProtocolEntry("i2s_stereo_tx", "Left-Justified I2S Stereo TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12)),
+    ProtocolEntry("i2s_stereo_rx", "Left-Justified I2S Stereo RX", 1, Protocols.i2sStereoRxRules(), VerifyConfig(12)),
     ProtocolEntry("spi_slave_mode0", "SPI Slave Mode 0", 1, Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
+    ProtocolEntry("spi_slave_cs_mode0", "SPI Slave Mode 0 + CS_N", 1, Protocols.spiSlaveCsMode0Rules(), VerifyConfig(12)),
     ProtocolEntry("dmx512_tx", "DMX512 Stage-Lighting TX", 1, Protocols.dmx512TxRules(), VerifyConfig(12)),
     ProtocolEntry("nec_ir_rx", "NEC Infrared Pulse-Distance RX", 1, Protocols.necIrRxRules(), VerifyConfig(12)),
     ProtocolEntry("event_spi_dac_tx", "Event-Triggered SPI DAC TX", 1, Protocols.eventSpiDacTxRules(), VerifyConfig(12)),
@@ -422,11 +426,18 @@ object ProtocolCatalog {
     ProtocolEntry("eth_10baset_sfd_rx", "10BASE-T Manchester SFD Snooper", 1, Protocols.eth10BaseTSfdRxRules(), VerifyConfig(12), srEqMode = true),
     ProtocolEntry(
       "can_20a_tx_arb",
-      "CAN 2.0A Open-Drain TX + Arb (2x24)",
-      2,
-      Protocols.can20aTxArb2x24Rules(),
-      VerifyConfig(24, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true),
+      "CAN 2.0A Open-Drain TX + Arb (1x48)",
+      4,
+      Protocols.can20aTxArb1x48Rules(),
+      VerifyConfig(48, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true),
       nrziRxMode = true
+    ),
+    ProtocolEntry(
+      "swd_master_1x48",
+      "ARM SWD ADIv5 Master (1x48)",
+      4,
+      Protocols.swdMaster1x48Rules(),
+      VerifyConfig(48, t0 = Some(4), bidirPinA = true)
     ),
     ProtocolEntry("jtag_tap_master", "IEEE 1149.1 JTAG TAP Master (2x24)", 2, Protocols.jtagTapMaster2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("eth_10baset_fcs32_tx", "10BASE-T Ethernet + FCS-32 TX (2x24)", 2, Protocols.eth10BaseTFcs32Tx2x24Rules(), VerifyConfig(24)),

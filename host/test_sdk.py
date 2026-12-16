@@ -76,10 +76,9 @@ def test_builtin_python_rule_tables():
     assert ((act0 >> 20) & 0x3) == FifoOp.POP_TX
 
 
-def test_read_timestamp_is_tear_free_across_rollover():
-    # Hardware spiTsHiLatch snapshots timestamp[15:8] atomically when TIMESTAMP_LO (0x08) is read.
-    # Even if the live free-running timestamp rolls over from 0x00FF -> 0x0100 before TIMESTAMP_HI
-    # is read, TIMESTAMP_HI must return the latched 0x00 epoch matching lo=0xFF.
+def test_read_timestamp_reads_lo_before_hi_for_hw_latch():
+    # Verifies SDK call order (TIMESTAMP_LO before TIMESTAMP_HI) against a model of
+    # hardware spiTsHiLatch. Actual RTL rollover atomicity is verified in MatchWireProtocolSpec & test.py.
     read_order = []
     live_ts = 0x00FF
     spi_ts_hi_latch = 0x00
@@ -297,21 +296,25 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
 
     expected_counts = {
         "uart_tx": 7,
-        "uart_rx": 6,
+        "uart_rx": 8,
         "spi_master_mode0": 6,
+        "spi_master_mode1": 6,
+        "spi_master_mode2": 6,
         "spi_master_mode3": 6,
         "i2c_master_tx": 14,
         "photonic_coincidence": 8,
         "ws2812b_tx": 12,
         "manchester_tx": 6,
         "onewire_master_tx": 12,
-        "ps2_rx": 5,
+        "ps2_rx": 6,
         "usb_nrzi_stuff_tx": 16,
         "photonic_timestamp": 11,
         "framed_crc16_tx": 19,
         "i2c_master_bidir_1x48": 34,
         "i2s_stereo_tx": 10,
+        "i2s_stereo_rx": 8,
         "spi_slave_mode0": 7,
+        "spi_slave_cs_mode0": 11,
         "dmx512_tx": 10,
         "nec_ir_rx": 12,
         "event_spi_dac_tx": 7,
@@ -325,11 +328,12 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "eth_10baset_tx": 8,
         "eth_10baset_nlp": 4,
         "eth_10baset_sfd_rx": 12,
-        "can_20a_tx_arb": 24,
+        "can_20a_tx_arb": 31,
         "jtag_tap_master": 16,
         "eth_10baset_fcs32_tx": 15,
         "modbus_crc16_tx": 12,
         "usb_ls_data_crc16_tx": 24,
+        "swd_master_1x48": 31,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 
@@ -338,7 +342,20 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         assert meta["verified_strict"] is True
         assert meta["rule_count"] == expected_len
         assert len(rules) == expected_len
-        for key in ("bidir_pin_a", "bidir_pin_b", "t0", "t1", "sr_eq_mode", "sr_eq_7bit", "nrzi_rx_mode", "phase_key_mode"):
+        for key in (
+            "bidir_pin_a",
+            "bidir_pin_b",
+            "open_drain_a",
+            "open_drain_b",
+            "od_mask_enabled",
+            "wdog_limit",
+            "t0",
+            "t1",
+            "sr_eq_mode",
+            "sr_eq_7bit",
+            "nrzi_rx_mode",
+            "phase_key_mode",
+        ):
             assert key in meta
 
     # Cross-language bit-exact check across 47 rules shared with Python SDK

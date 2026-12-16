@@ -48,6 +48,8 @@ object EmitBitstreams extends App {
          |      "verified_strict": ${report.isStrictClean},
          |      "open_drain_a": ${entry.verifyCfg.openDrainA},
          |      "open_drain_b": ${entry.verifyCfg.openDrainB},
+         |      "od_mask_enabled": ${entry.verifyCfg.odMaskEnabled},
+         |      "wdog_limit": ${entry.verifyCfg.wdogLimit},
          |      "bidir_pin_a": ${entry.verifyCfg.bidirPinA},
          |      "bidir_pin_b": ${entry.verifyCfg.bidirPinB},
          |      "t0": $t0Str,
@@ -64,7 +66,7 @@ object EmitBitstreams extends App {
 
     s"""{
        |  "schema_version": 1,
-       |  "architecture": "MatchWire v1.3 (4x12 <-> 2x24 <-> 1x48)",
+       |  "architecture": "MatchWire v1.4 (4x12 <-> 2x24 <-> 1x48)",
        |  "rules_per_bank": $rulesPerBank,
        |  "protocols": {
        |$entriesJson
