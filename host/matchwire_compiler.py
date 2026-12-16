@@ -244,7 +244,7 @@ def unpack_rule(rule_bytes):
         if ((km >> shift) & fmask) == fmask:
             key_fields[name] = (kv >> shift) & fmask
         elif ((km >> shift) & fmask) != 0:
-            key_fields[f"{name}_val"] = (kv >> shift) & fmask
+            key_fields[name] = (kv >> shift) & fmask
             key_fields[f"{name}_mask"] = (km >> shift) & fmask
 
     action_fields = {
@@ -480,10 +480,10 @@ def _format_preds(u, state_names=None, sr_eq_mode=False, phase_key_mode=False):
             disp = "sr_eq"
         elif name == "same_bit" and phase_key_mode:
             disp = "phase"
-        if name in kf:
+        if name in kf and f"{name}_mask" in kf:
+            parts.append(f"{disp}=0x{kf[name]:X}&0x{kf[name + '_mask']:X}")
+        elif name in kf:
             parts.append(f"{disp}={kf[name]}")
-        elif f"{name}_val" in kf:
-            parts.append(f"{disp}=0x{kf[name + '_val']:X}&0x{kf[name + '_mask']:X}")
     return ", ".join(parts) if parts else "*"
 
 

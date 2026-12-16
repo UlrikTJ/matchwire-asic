@@ -1,4 +1,4 @@
-# MatchWire v1.3 — Architecture Specification
+# MatchWire v1.4 — Architecture Specification
 
 **Tiled, Gangable TCAM Match-Action Protocol Engine with Static Verification & Hardware Pin Safety**
 
@@ -6,9 +6,9 @@
 * **Submission Deadline:** January 18, 2027 (11:59 pm AoE) · **RTL Freeze:** January 13, 2027
 * **Silicon Target:** IHP 130nm `sg13cmos5l` · **Max Area:** `8×4` tiles (~1.225 mm² die / ~1.208 mm² core, 4 thin routing layers `M1–M4` + `TopMetal1`)
 * **Target Clock:** 50 MHz (`PL_RESIZER_ALLOW_SETUP_VIOS: false` strict signoff)
-* **Latency:** **1-cycle internal decision latency / 3-cycle synchronized pin-to-pin latency** (60 ns at 50 MHz, due to unconditional 2-FF input synchronizers)
+* **Latency:** **1-cycle internal decision latency / 3-cycle internal digital pin-to-pin latency** (`60 ns` @ 50 MHz due to unconditional 2-FF input synchronizers + registered engine stage; add ~`10 ns` external Tiny Tapeout pad round-trip)
 * **HDL & Flow:** Chisel 7.17.0 (Scala 2.13.18 + CIRCT `firtool`) → Yosys/Icarus/Verilator-clean Verilog (`src/MatchWireTop.v`) → LibreLane (`TinyTapeout/ttihp-verilog-template` + `tt-gds-action` CI)
-* **Preserved Silicon Baselines:** [`tapeout-v1.0-baseline`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.0-baseline) (`727c21c` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516), `50.47 MHz`, `10/10` Precheck, `7/7` GLS) and [`tapeout-v1.2-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.2-frozen) (`1d1b8d1` / GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513), `51.04 MHz`, `10/10` GLS, `0` DRC/LVS)
+* **Preserved Silicon Baselines:** [`tapeout-v1.0-baseline`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.0-baseline) (`727c21c` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516), `50.47 MHz`, `10/10` Precheck, `7/7` GLS), [`tapeout-v1.2-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.2-frozen) (`1d1b8d1` / GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513), `51.04 MHz`, `10/10` GLS, `0` DRC/LVS), and [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen) (`fd9b3a5` / GDS [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410), `53.25 MHz`, `Metal3 66.93%`, `10/10` Precheck, `15/15` GLS, `0` DRC/LVS); `v1.4` GDS [`49903685532`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532) currently building in CI.
 
 ---
 
@@ -117,8 +117,8 @@ To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416
 | :---: | :--- | :--- | :--- |
 | `0x01` | `WRITE_STAGING` | 1–9 bytes | Shifts bytes into the 72-bit staging register |
 | `0x02` | `COMMIT_RULE` | `[rule_idx[5:0]]` | 1-hot writes staging register into rule `rule_idx` (`bank = rule_idx[5:4]`), gated by `!bank_locked[bank]` |
-| `0x03` | `WRITE_CFG` | `[addr, data_bytes...]` | Writes global (`run_en`, `merge_*`, `od_mask`, pin muxes, `crc_poly[15:0]`, `CrcCtrl` `0x04`: `[0]=crc_init_ones`, `[1]=crc_xorout`, `[2]=crc_reflect`, `[3]=crc_32_mode`) or per-engine (`T0`, `T1`, `N_cfg`, `AUX_cfg`, `CONST_cfg`, `msb_first`, `ev_in_sel`, `wdog_limit`, `OffMatchMode`) registers |
-| `0x04` | `READ_STATUS` | `[status_addr] → byte` | Reads `RunWdog` (`0x00`), `FifoFlags` (`0x01`), `StickyErr` (`0x02`), `Eng0..3State` (`0x03`, `0x05..0x07`), `WhoAmI` (`0x04`=`0xA5`), `TimestampLo/Hi` (`0x08/0x09`, atomic latch) |
+| `0x03` | `WRITE_CFG` | `[addr, data_bytes...]` | Writes global (`0x00 RunMerge` with merge write-lock protection, `0x01 OdMask`, `0x02..0x04 CRC`, `0x05 IrqEn`, `0x06 ClearSticky`, `0x07 ClearIrq` W1C, `0x08 FlushFifo` `[3:0]` TX / `[7:4]` RX, `0x09 EvCntCtrl`, pin muxes) or per-engine registers (`0x40..0x7B`) |
+| `0x04` | `READ_STATUS` | `[status_addr] → byte` | Reads `RunWdog` (`0x00`), `FifoFlags` (`0x01`), `StickyErr` (`0x02`), `Eng0..3State` (`0x03`, `0x05..0x07`), `WhoAmI` (`0x04`=`0xA5`), `TimestampLo/Hi` (`0x08/0x09`, atomic `spiTsHiLatch`), `IrqSticky` (`0x0A`), `Version` (`0x0B`=`0x14`), `UioIn` (`0x0C`), `EvCntLo/Hi` (`0x0D/0x0E`) |
 | `0x05` | `PUSH_TX` | `[engine_id[1:0]], bytes...` | Streaming burst push into `E[engine_id]` TX FIFO (`8` deep on `E0`, `4` deep on `E1..E3`) |
 | `0x06` | `POP_RX` | `[engine_id[1:0], cont...] → bytes` | Pops 1st byte on byte 1; streaming mode pops on subsequent bytes while `mosi[0]==1` (`cs_n` low) |
 
@@ -133,6 +133,7 @@ To avoid both a routing-heavy 64×69-bit parallel write/readback bus and a 4,416
 | `0x07` | `OffCtrlEv` | `[2:0]=ev_in0_sel`, `[5:3]=ev_in1_sel`, `[6]=ts_capture_mode`, `[7]=msb_first` |
 | `0x08..0x09` | `OffWdogLo/Hi` | 16-bit watchdog timeout `wdog_limit` |
 | `0x0a` | `OffMatchMode` | `[0]=sr_eq_mode` (Key[14]=`sr==constCfg`), `[1]=sr_eq_7bit`, `[2]=nrzi_rx_mode`, `[3]=phase_key_mode` (Key[16]=`outC`) |
+| `0x0b` | `OffEvPinSel` | `[3:0]=ev_in0` external pin (`0..12` = `syncPins`, `13..15` = `evBus`), `[7:4]=ev_in1` external pin (`v1.4`, reset `0xDD`) |
 
 ---
 
@@ -157,7 +158,8 @@ Each engine `E0..E3` contains strictly general, protocol-agnostic primitives:
   * **`CrcCtrl[3]` (`crc_32_mode`, `E0` only, `v1.3`):** Fixed standard IEEE 802.3 / Zlib / PKZIP CRC-32 (`0xEDB88320` LSB-first, unlike programmable 16-bit `crc_poly`); combined with `SrOp.LoadCrcLo` (`CrcOp.Hold`), `E0` auto-shifts `crc := crc >> 8` so successive `LoadCrcLo` actions stream all 4 FCS bytes cleanly (`crc[7:0]`, `[15:8]`, `[23:16]`, `[31:24]`).
 * **TX / RX FIFOs (`8`-deep `E0` TX FIFO / `4`-deep elsewhere):** `8`-byte `E0` TX buffer for longer wire bursts (`10BASE-T`/`CAN`/`SPI`/`I²C`) + `4`-byte FIFOs elsewhere with sticky overflow/underflow status flags.
 * **Atomic 16-bit Global Cycle Timestamp (`timestamp[15:0]`):** Free-running 50 MHz (20 ns) counter readable atomically over Host SPI via `spiTsHiLatch` (`0x08` snapshots `timestamp[15:8]` for `0x09`) or inside any engine when `OffCtrlEv[6]` (`ts_capture_mode`) is set (`LOAD_TIMER_LO` samples `timestamp[7:0]` and atomically snapshots `timestamp[15:8]` in `tsHiLatch` for tear-free `LOAD_TIMER_HI`).
-* **Cross-Engine Event Bus (`ev_bus[7:0]`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. Each engine selects its `ev_in[1:0]` using two 3-bit config muxes (`ev_bus[0..7]`), preventing unintended self-triggering while allowing 2-bit feed-forward decisions (e.g., `START`/`STOP` or `PATH_0`/`PATH_1`).
+* **Cross-Engine Event Bus (`ev_bus[7:0]`) & `OffEvPinSel` (`0x0B`, `v1.4`):** Each engine outputs **2 registered 1-cycle pulse bits** (`ev0_out`, `ev1_out`) onto the 8-wire `ev_bus[7:0]`. By default (`OffEvPinSel = 0xDD`), `ev_in[1:0]` selects from `ev_bus[0..7]` via `ev_in0_sel`/`ev_in1_sel`; setting `OffEvPinSel[3:0]` / `[7:4]` to `0..12` routes any synchronized external pad (`syncPins[0..12]`) directly onto `ev_in[0]` / `ev_in[1]` in `MatchWireTop`, giving engines 4-input protocol matching (e.g. `CS_N` + `MOSI` + `SCLK` or `LRCLK` + `BCLK` + `SD`). `EvCntCtrl` (`0x09`) + `EvCntLo/Hi` (`0x0D/0x0E`) count rising pulses on any selected `ev_bus` channel.
+* **Persistent Per-Engine Interrupts & Explicit FIFO Flush (`v1.4`):** `EvOutOp.FireHostIrq` sets sticky `IrqSticky[e]` (`StatusIdx 0x0A`, W1C via `ClearIrq 0x07`), holding `host_irq` high until cleared by the host rather than pulsing for a single 20 ns cycle. `FlushFifo` (`0x08`, `[3:0]` TX / `[7:4]` RX) explicitly clears FIFOs without clearing FIFOs unexpectedly on halt.
 
 ---
 
@@ -216,62 +218,66 @@ Both the Chisel RTL and the Scala Golden Simulator must obey these exact orderin
 
 ### Hardware Pad-Edge Safety Interlocks (Unbypassable in Silicon)
 1. **`od_mask[7:0]` (True Open-Drain Guard):** At the `uio[7:0]` pad edge, if `od_mask[p] == 1`, any output state attempting to drive `1` (`out_val == 1`) is forced to `uio_oe[p] = 0` (`HI-Z`), eliminating bus contention on I²C / 1-Wire.
-2. **`wdog_limit` (Max-Active / Bus-Hang Watchdog):** Per-engine watchdog counts continuous cycles spent outside `state == 0` (or continuous active drive). Exceeding `wdog_limit` forces the engine to `state = 0`, drops its outputs to safe idle, sets sticky `wdog_fault[e]`, and asserts `host_irq`.
-3. **Run-Mode Write Lock:** `COMMIT_RULE` is ignored (and flags `write_locked_err`) if the target bank or its ganged master engine has `run_en == 1`.
+2. **`wdog_limit` (Max-Active / Bus-Hang Watchdog):** Per-engine watchdog counts continuous cycles spent outside `state == 0` (active drive while staying in `state == 0` is not counted). Exceeding `wdog_limit` forces the engine to `state = 0`, drops its outputs to safe idle, sets sticky `wdog_fault[e]`, and asserts `host_irq`.
+3. **Run-Mode & Merge Write Lock (`v1.4`):** `COMMIT_RULE` is ignored (and flags `write_locked_err`) if the target bank or its ganged master engine has `run_en == 1`. Writes to `RunMerge` (`0x00`) that alter merge bits while an affected bank/engine remains running both before and after the write are rejected (preserving atomic single-write halt+unmerge `0x11 -> 0x00` while blocking live bypass via unmerge/remap).
 
-### Scala Static Rule Verifier (Host Toolchain)
-Before emitting a rule bitstream, the Scala compiler/verifier checks:
+### Scala & Python Static Rule Verifiers (Host Toolchain)
+Before emitting a rule bitstream, [MatchWireVerifier.scala](chisel/src/main/scala/matchwire/MatchWireVerifier.scala) and [matchwire_compiler.py](host/matchwire_compiler.py) check:
 * **Dead / shadowed rules:** Rule $j > i$ whose match space is a subset of higher-priority rule $i$.
-* **Priority overlap diagnostics:** Overlapping wildcard rules flagged for explicit designer sign-off.
+* **Priority overlap diagnostics:** Overlapping wildcard rules flagged for explicit designer sign-off, explicitly noting that the **lower index (higher priority)** rule wins.
 * **State-graph reachability & deadlock BFS (control-state projection):** Over-approximates timer/counter/FIFO predicates as nondeterministic and verifies no unintended control-state sinks or unreachable rules.
-* **Open-drain contract check:** Ensures pins configured as open-drain never emit active `DRIVE_1` / `TOGGLE` unless masked by `od_mask`.
-* **3-cycle bidirectional pin self-readback hazard check:** Warns if a rule transitions from driving `out*` on a bidirectional pin to immediately sampling `inA`/`inB` on that same pin within `< 3` cycles (catching 2-FF synchronizer readback hazards on I²C clock-stretching).
-* **Exact cycle-latency / WCET bounds:** Computes guaranteed worst-case path latency in clock cycles for feed-forward and protocol loops.
+* **Open-drain contract check:** Ensures pins configured as open-drain never emit active `DRIVE_1` / `TOGGLE` unless `od_mask_enabled = true` (explicitly recorded in `verified_bitstreams.json` so `_infer_verify_config` fails closed).
+* **2-FF bidirectional pin self-readback hazard check:** Warns if a rule transitions from driving `out*` on a bidirectional pin to immediately sampling `inA`/`inB` on that same pin without sufficient timer/sync separation (catching 2-FF synchronizer readback hazards on I²C clock-stretching and CAN/1-Wire).
+* **3-cycle pin-to-pin synchronizer latency model:** Reports `latency=3 cyc` (internal digital: 2-FF input synchronizer + 1 registered engine update; ~60 ns @ 50 MHz before ~10 ns pad delay) rather than worst-case multi-cycle loop execution times (WCET).
 
 ---
 
-## 7. Verified Protocol Reference (34 Built-In Programs), Silicon Metrics & Verification
+## 7. Verified Protocol Reference (39 Built-In Programs), Silicon Metrics & Verification
 
-### Verified Protocol Catalog (All 34 Strict-Checked in `VerifyAllProtocols`)
+### Verified Protocol Catalog (All 39 Strict-Checked in `VerifyAllProtocols`)
 | Protocol ID | Mode | Rules | States | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| `uart_tx` (8N1) | `1×12` | 7/12 | 4 | Back-to-back `T0` baud timer, `LOAD_TX`, start/data/stop |
-| `uart_rx` (8N1 + Glitch Filter) | `1×12` | 6/12 | 4 | `T1 = 0.5T` start centering + `T0 = 1.0T`, tested at +2.5–3% drift |
-| `spi_master_mode0` / `mode3` | `1×12` | 6/12 | 4 | Single `SHIFT` handles full-duplex TX/RX |
-| `spi_slave_mode0` | `1×12` | 7/12 | 4 | External `SCLK` (`inB`) / `CS_N` slave emulation |
+| `uart_tx` (8N1) | `1×12` | 7/12 | 4 | Back-to-back `T0` baud timer, `LOAD_TX`, start/data/stop; tested up to `115200` baud |
+| `uart_rx` (8N1 + Glitch Filter) | `1×12` | 8/12 | 5 | `T1 = 0.5T` centering + `T0 = 1.0T` + stop-bit framing check -> `BREAK_WAIT` + `FireHostIrq` |
+| `spi_master_mode0`..`mode3` | `1×12` | 6/12 | 4 | Single `SHIFT` handles full-duplex TX/RX across all 4 `(CPOL, CPHA)` modes |
+| `spi_slave_mode0` / `spi_slave_cs_mode0` | `1×12` | 7 / 11 | 4 / 4 | External `SCLK` (`inB`); `v1.4` `spi_slave_cs_mode0` adds `OffEvPinSel` `CS_N` Hi-Z gating + `FireHostIrq` |
 | `i2c_master_tx` | `2×24` | 14/24 | 12 | Open-drain `od_mask`, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | `1×48` | 34/48 | 25 | Uses **`phase_key_mode`** (`OffMatchMode[3]`) to merge TX & RADDR subroutines + `MACK_WAIT_SCL` stretching (down from `42/32`), `cocotbext-i2c` `I2cMemory` |
-| `i2c_target_slave` | `2×24` | 24/24 | 13 | Uses `sr_eq_mode` + `sr_eq_7bit` hardware 7-bit address filter (`cocotbext-i2c` `I2cMaster`) |
-| `spi_snoop_trigger` + `fault_injector` | `2× 1×12` | 10+4 | 5+3 | Passive `sr_eq_mode` byte match → `ev_bus` → 60 ns deterministic bus glitch/trigger |
+| `i2c_master_bidir_1x48` | `1×48` | 34/48 | 25 | `phase_key_mode` + `MACK_WAIT_SCL` stretching (`100`/`400 kHz` vs `cocotbext-i2c` `I2cMemory`) |
+| `i2c_target_slave` | `2×24` | 24/24 | 13 | `sr_eq_mode` + `sr_eq_7bit` hardware 7-bit address filter (`cocotbext-i2c` `I2cMaster`) |
+| `spi_snoop_trigger` + `fault_injector` | `2× 1×12` | 10+4 | 5+3 | Passive `sr_eq_mode` byte match → `ev_bus` → 120 ns (6-cycle) OD glitch at 120 ns snoop latency |
 | `ws2812b_tx` | `1×12` | 12/12 | 5 | Asymmetric `T0`/`T1` duty-cycle PWM |
 | `manchester_tx` / `manchester_rx` | `1×12` | 6 / 8 | 3 / 4 | IEEE 802.3 TX (`DriveInvSr`/`DriveSrBit`) + clock-recovering RX |
-| `eth_10baset_tx` / `eth_10baset_nlp` / `eth_10baset_sfd_rx` | `1×12` | 8/4/12 | 4/3/5 | `2+3` (`40/60 ns` = `10.000 Mbps`, `0 ppm`) TX + `15.73 ms` NLP + `0xD5` SFD snooper |
-| `eth_10baset_fcs32_tx` (`v1.3`) | `2×24` | 15/24 | 8 | `E0` `CrcCtrl[3]` IEEE 802.3 FCS-32 (`0xEDB88320`) + `0x55`/`0xD5` + `TP_IDL` |
+| `eth_10baset_tx` / `nlp` / `sfd_rx` | `1×12` | 8/4/12 | 4/3/5 | `2+3` (`40/60 ns`, exact divider @ 50 MHz) TX + `15.73 ms` NLP + `0xD5` SFD snooper |
+| `eth_10baset_fcs32_tx` (`v1.3`) | `2×24` | 15/24 | 8 | `E0` `CrcCtrl[3]` IEEE 802.3 FCS-32 (`0xEDB88320`) + `0xD5` SFD + payload + FCS + `TP_IDL` (no `0x55` preamble) |
 | `modbus_crc16_tx` (`v1.3`) | `1×12` | 12/12 | 7 | `CrcCtrl[2]` reflected CRC-16 (`0xA001`) UART TX (`Lo` then `Hi` bytes) |
-| `onewire_master_tx` | `1×12` | 12/12 | 7 | Multi-`T0` reset via `aux`, presence capture, recovery slots |
-| `ps2_rx` | `1×12` | 5/12 | 4 | Variable external clock (`inBFall`) + `TimerOp.Pause` |
-| `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | `2×24` | 16 / 14 | 9 / 6 | NRZI `Toggle` / `nrzi_rx_mode` + 6-ones bit-stuffing / unstuffing across bytes |
-| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | `2×24` | 24 / 16 | 8 / 9 | Edge-resynced `33.33` cyc/bit differential DPLL RX + `SE0` -> `ev_bus` -> differential `ACK` TX |
-| `usb_ls_data_crc16_tx` (`v1.3`) | `2×24` | 24/24 | 11 | `CrcCtrl=0x07` reflected `CRC-16/USB` (`0xA001`) `DATA` packet (`SYNC+PID+Payload+CRC16+SE0`) verified into `usb_ls_dpll_rx` |
-| `can_20a_tx_arb` | `2×24` | 23/24 | 11 | Open-drain `od_mask`, 5-same-bit stuffing (`nrziRxMode`), bitwise arbitration loss -> `Ev0` |
-| `jtag_tap_master` | `2×24` | 16/24 | 12 | Programmable `TMS` prefix (`Shift-IR`/`Shift-DR`) + full-duplex 32-bit `IDCODE` scan |
+| `onewire_master_tx` | `1×12` | 12/12 | 7 | Multi-`T0` reset via `aux`, `OutOp.HiZ` release, presence capture, recovery slots |
+| `ps2_rx` | `1×12` | 6/12 | 4 | Variable external clock (`inBFall`) + `TimerOp.Pause` + stop-bit framing check -> `FireHostIrq` |
+| `usb_nrzi_stuff_tx` / `unstuff_rx` | `2×24` | 16 / 14 | 9 / 6 | NRZI `Toggle` / `nrzi_rx_mode` + 6-ones bit-stuffing / unstuffing across bytes |
+| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | `2×24` | 24 / 16 | 8 / 9 | Edge-resynced `33.33` cyc/bit DPLL RX + `SE0` -> `ev_bus` -> differential `ACK` TX (`4–6` cyc turnaround) |
+| `usb_ls_data_crc16_tx` (`v1.3`) | `2×24` | 24/24 | 11 | `CrcCtrl=0x07` reflected `CRC-16/USB` (`0xA001`) `DATA` packet verified into `usb_ls_dpll_rx` |
+| `can_20a_tx_arb` | `1×48` | 31/48 | 16 | `12`-bit recessive bus-idle monitor, `od_mask`, 5-same-bit stuffing, arbitration loss -> `ARB_DRAIN` + IRQ |
+| `swd_master_1x48` (`v1.4`) | `1×48` | 31/48 | 22 | ARM ADIv5 32-bit R/W (`TRN1`/`ACK`/`TRN2`) + HW even parity (`crcPoly=0x0001`, `CrcCtrl=0x04`) |
+| `jtag_tap_master` | `2×24` | 16/24 | 12 | Programmable `TMS` prefix (`Shift-IR`/`Shift-DR`), 4-bit ARM IR + 32-bit `IDCODE` scan |
 | `framed_crc16_tx` | `2×24` | 19/24 | 12 | `constCfg` SOF/EOF + shared CRC-16/CCITT (`0x1021`) |
-| `i2s_stereo_tx` / `dmx512_tx` / `nec_ir_rx` | `1×12` | 10/10/12 | 5/6/6 | Left-justified stereo audio, 250 kbps lighting frame, NEC IR pulse-distance decode |
-| `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | `1×12` | 8/11/7 | 4/8/4 | Optical coincidence window + 20 ns `tsHiLatch` ΔT + `ev_bus` SPI Pockels DAC router |
+| `i2s_stereo_tx` / `i2s_stereo_rx` (`v1.4`) | `1×12` | 10 / 8 | 5 / 4 | Left-justified stereo audio TX & `OffEvPinSel` RX (MSB at `LRCLK` edge) |
+| `dmx512_tx` / `nec_ir_rx` | `1×12` | 10 / 12 | 6 / 6 | 250 kbps lighting frame TX; NEC IR pulse-distance decode |
+| `photonic_coincidence` / `timestamp` / `dac` | `1×12` | 8/11/7 | 4/8/4 | Coincidence strobe + 20 ns `tsHiLatch` ΔT + `ev_bus` Pockels DAC router |
 
 ### Silicon Area & Signoff Record (`ihp-sg13cmos5l`, `8×4` Tiles = `1.225 mm²` Die / `1.208 mm²` Core)
 * **Locked Baseline (`tapeout-v1.0-baseline` / GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516)):** `40,351` active stdcells (`4,622` FFs, `51.04%` core utilization), **`50.4671 MHz`** worst slow corner (`+0.1851 ns` setup WS, `+0.4933 ns` hold WS), `80.7389 MHz` nom, `122.4203 MHz` fast (`+0.0594 ns` hold WS), `Metal2 49.55%` / **`Metal3 55.64%`** / `Metal4 1.84%` (`0` overflow), `1,865,533 µm` routed wirelength, `19.09 mW` nominal power, `0` DRC/LVS/Antenna/Slew/Cap/Hold errors, **`10/10` Precheck**, **`7/7` `gl_test` (`400.3 s`)**.
 * **Frozen MatchWire v1.2 (`tapeout-v1.2-frozen` / GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513)):** `42,143` stdcells (`4,654` FFs, `51.83%` core utilization), **`51.0406 MHz`** worst slow corner (`+0.4077 ns` setup WS, `+0.5001 ns` hold WS), `81.4885 MHz` nom, `124.6751 MHz` fast (`+0.0264 ns` hold WS), `Metal2 55.18%` / **`Metal3 62.55%`** / `Metal4 3.92%` (`0` overflow), `2,116,462 µm` routed wirelength, `19.22 mW` nominal power, `0` DRC/Magic DRC/LVS/Antenna errors, **`10/10` `gl_test`**, `viewer` pass, strict `"PL_RESIZER_ALLOW_SETUP_VIOS": false` + zero-flag pre-registration.
-* **Locked MatchWire v1.3 (`tapeout-v1.3-frozen` at `fd9b3a5` / GDS [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410)) — 4/4 Green Signoff:** Adds `crc_reflect` (`CrcCtrl[2]`), optional `E0`-only fixed IEEE 802.3 / Zlib / PKZIP `crc_32_mode` (`0xEDB88320`, `CrcCtrl[3]`), **`E0` 8-deep TX FIFO**, **streaming `POP_RX`**, **`phase_key_mode` (`OffMatchMode[3]`)**, **`stateMask` DSL**, **`host/matchwire_compiler.py`**, `eth_10baset_fcs32_tx`, `modbus_crc16_tx`, `usb_ls_data_crc16_tx`, `MACK_WAIT_SCL`, `EXTRA_EXCLUDED_CELLS: ["sg13cmos5l_IOPad*"]`, and `RUN_POST_GRT_RESIZER_TIMING: true` (`GRT_RESIZER_SETUP_MAX_BUFFER_PCT: 5`, `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`): **`53.25 MHz`** worst slow corner (`+1.2209 ns` setup WS, `+0.5094 ns` hold WS), **`84.54 MHz`** nom (`+8.1711 ns` setup WS), **`128.04 MHz`** fast (`+0.0598 ns` hold WS), `42,856` stdcells (`4,711` FFs, `52.61%` core utilization), `Metal2 56.51%` / **`Metal3 66.93%`** / `Metal4 4.75%` (`0` overflow), `2,237,991 µm` routed wirelength, `19.43 mW` nominal power, `0` DRC/Magic DRC/LVS/Antenna/Slew/Cap/Hold/Setup violations, **`10/10` Precheck**, **`15/15` `gl_test` (`1,352.7 s`)**, and **`viewer` pass**. *(Also mapped to Lattice ECP5-25F in [`49456583849`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49456583849): `8,996/24,288` `TRELLIS_COMB` (`37%`), `4,711/24,288` `TRELLIS_FF` (`19%`), `39.91 MHz` post-route vs. `198%` overflow on `iCE40UP5K`.)*
+* **Locked MatchWire v1.3 (`tapeout-v1.3-frozen` at `fd9b3a5` / GDS [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410)) — 4/4 Green Signoff Fallback:** **`53.25 MHz`** worst slow corner (`+1.2209 ns` setup WS, `+0.5094 ns` hold WS), **`84.54 MHz`** nom (`+8.1711 ns` setup WS), **`128.04 MHz`** fast (`+0.0598 ns` hold WS), `42,856` stdcells (`4,711` FFs, `52.61%` util), `Metal2 56.51%` / **`Metal3 66.93%`** / `Metal4 4.75%` (`0` overflow), `2,237,991 µm` wirelength, `19.43 mW` nominal power, `0` DRC/Magic DRC/LVS/Antenna/Slew/Cap/Hold/Setup violations, **`10/10` Precheck**, **`15/15` `gl_test` (`1,352.7 s`)**, and **`viewer` pass**. *(Also mapped to Lattice ECP5-25F in [`49456583849`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49456583849): `8,996/24,288` `TRELLIS_COMB` (`37%`), `4,711/24,288` `TRELLIS_FF` (`19%`), `39.91 MHz` post-route vs. `198%` overflow on `iCE40UP5K`.)*
+* **MatchWire v1.4 Candidate (`0x14`, `12a1ee9` / GDS [`49903685532`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532)):** Adds `OffEvPinSel`, W1C `IrqSticky`, `FlushFifo`, `UioIn`, `EvCnt`, `Version`, and `RunMerge` write-lock enforcement; GDS signoff in progress against Track B2 gates.
+* **Known Limitations & Timing Caveats:** (1) Single-engine `photonic_timestamp` has a 2-cycle ΔT floor (`{0,1,2} -> 2` cycles) because Lo/Hi byte pushes are sequential on 1 RX FIFO; 2-engine `E0+E1` achieves zero dead-time at 20 ns resolution (+2–3 cycles strobe latency over `ev_bus`). (2) `crc_poly` and `CrcCtrl` are shared globally across engines (`crc_32_mode` is `E0`-only). (3) `can_20a_tx_arb` omits CRC-15, ACK slot, and EOF framing; `i2s_stereo_*` uses Left-Justified (zero-delay) framing rather than 1-BCLK-delayed Philips I²S. (4) Add ~10 ns pad round-trip to internal 3-cycle (60 ns) latency; protocol frequency accuracy tracks the external crystal ppm, and RP2350 demo `60 MHz` (`120 MHz / 2`) sits above slow-corner signoff (`53.25 MHz`) while well inside typical (`84.54 MHz`).
 
-### Layered Verification Suite (MatchWire v1.3)
-1. **Static Rule Verifier (`MatchWireVerifier` + Compiler + Mutation Suite):** Exact 20-bit ternary cube solver (**`34/34`** `[PASS (STRICT)]` across both Scala and [host/matchwire_compiler.py](host/matchwire_compiler.py)) plus automated `stateMask` & negative mutation tests (`MatchWireVerifierSpec`) planting dead rules, missing 2-FF waits, open-drain hazards, deadlock sinks, and watchdog traps.
-2. **Differential Fuzzing (`ChiselSim` + Verilator, `50` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`, including `phaseKeyMode`, `E0` 8-deep TX FIFO, `crcReflect`, and `crc32Mode`) plus `verilator --lint-only -Wall` and end-to-end USB-LS DPLL + reflected `CRC-16/USB` `DATA` transaction, 10BASE-T + FCS-32, Modbus CRC-16, CAN 2.0A, JTAG, and `E0` 8-deep FIFO / streaming `POP_RX` specs.
-3. **Dual-Simulator Protocol Suites (`15` `cocotb` suites on Verilator & Icarus Verilog + `pytest` SDK & Compiler):** `cocotbext-uart`, `cocotbext-spi`, `cocotbext-i2c` (`I2cMemory` EEPROM + `I2cMaster` driving `i2c_target_slave`), SPI bus snooper + 60 ns fault injector, live Bank 2 hot-swapping, 10BASE-T + FCS-32, Modbus CRC-16, JTAG, USB-LS DPLL + reflected `CRC-16/USB`, CAN 2.0A, and streaming `POP_RX` / `E0` 8-deep TX suites, plus [test_sdk.py](host/test_sdk.py) and [test_compiler.py](host/test_compiler.py).
-4. **Formal Verification (16 SymbiYosys Tasks + 2 Yosys Unbounded Equivalence Proofs):**
+### Layered Verification Suite (MatchWire v1.4)
+1. **Static Rule Verifier (`MatchWireVerifier` + Compiler + Mutation Suite):** Exact 20-bit ternary cube solver (**`39/39`** `[PASS (STRICT)]` across both Scala and [host/matchwire_compiler.py](host/matchwire_compiler.py)) plus `stateMask` checks and a programmatic mutation sweep across all 39 protocols (`MatchWireVerifierSpec`).
+2. **Differential Fuzzing (`ChiselSim` + Verilator, `60` Scala specs):** Independent Scala Golden Simulator vs. RTL over **`100,000` randomized cycles** (`60,000` single-bank `1×12` + `40,000` ganged `4×12`/`2×24`/`1×48`, covering states `0..31`, multi-bit masks, randomized `t0/t1/nCfg/auxCfg/wdog`, `phaseKeyMode`, `E0` 8-deep TX FIFO, `crcReflect`, and `crc32Mode`) plus `HostSpiSlave`, SWD parity, and wire-level protocol fuzzing.
+3. **Dual-Simulator Protocol Suites (`20` `cocotb` suites on Verilator & Icarus Verilog + `15` `pytest` SDK/Compiler tests):** `cocotbext-uart` (115200 baud + drift/framing fuzzing), `cocotbext-spi` (`SpiMaster` vs `spi_slave_cs_mode0`), `cocotbext-i2c` (`I2cMemory` @ `100/400 kHz` + stretching & `I2cMaster`), `i2s_stereo_rx`, `swd_master_1x48`, live `spiTsHiLatch` rollover, Host SPI phase sweep (`clk/8`, `clk/10`), photonic 2-engine zero-deadtime ΔT, 120 ns snoop-to-glitch, Glitch-Free hot-swap, CAN `1×48`, and JTAG 4-bit IR + 32-bit `IDCODE`.
+4. **Formal Verification (16 SymbiYosys Tasks + 2 Compositional Yosys Unbounded Equivalence Proofs):**
    * **SymbiYosys (`sync_fifo`, `sync_fifo8`, `tcam_bank`, `safety_interlock`, `bank_ganging`, `engine_datapath`):** `6` unbounded `prove` tasks, `4` bounded `bmc` tasks (`d=16` ZipCPU depth-4 FIFO ordering, `d=20` depth-8 `E0` FIFO ordering, `d=5` priority/equiv), and `6` `cover` tasks (`engine_datapath` proves `timerZeroReg`/`cntZeroReg`/`auxZeroReg` and watchdog safe-idle unboundedly).
-   * **Yosys `equiv_*` (`formal/equiv_proofs.ys`):** Proves `TcamBank` (`862/862` `$equiv` cells across all $2^{828}$ 12-rule tables) and `BankGangingCluster` (`3,684/3,684` `$equiv` cells across all $2^{3312}$ 48-rule tables) equivalent to monolithic linear-scan golden specs for all inputs and all rule images.
-5. **Gate-Level Simulation (`GATES=yes`) & Precheck:** Verified `15/15 PASS` (`1,352.7 s`) + `10/10` Precheck + `0` DRC/LVS/Antenna errors on `tapeout-v1.3-frozen` ([`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410)).
+   * **2-Step Compositional Yosys `equiv_*` (`formal/equiv_proofs.ys`):** Proves `TcamBank` (`862/862` `$equiv` cells across all $2^{828}$ 12-rule tables) and `BankGangingCluster` (`3,530/3,530` `$equiv` cells proving 4-bank ganging/priority/write-lock over bank cutpoints, implying full 48-rule cluster equivalence by congruence).
+5. **Gate-Level Simulation (`GATES=yes`) & Precheck:** Verified `15/15 PASS` (`1,352.7 s`) + `10/10` Precheck + `0` DRC/LVS/Antenna errors on `tapeout-v1.3-frozen` ([`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410)); `v1.4` GDS [`49903685532`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532) currently running in CI.
 
 ---
 
