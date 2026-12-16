@@ -1338,6 +1338,7 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     assert tx_pairs[se0_end] == (1, 0)
 
     # Part B: CAN 2.0A Open-Drain TX (1x48) + 12-bit bus-idle + 5-Same-Bit Stuffing + Multi-Byte Arb Drain
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_OD_MASK, 0x01)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)
@@ -1781,8 +1782,8 @@ async def test_spi_slave_cs_with_cocotbext(dut):
     spi = await setup_dut(dut)
     await write_cfg(spi, CFG_OD_MASK, 0x00)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)        # uio[0] = E0.outA (MISO, push-pull w/ Hi-Z on CS_N=1)
-    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x91)         # inA = pin1 (uio[1]=MOSI), inB = pin9 (ui[4]=SCLK)
-    await write_cfg(spi, CFG_ENG0_EV_PIN_SEL, 0xDA)     # ev0 = pin10 (ui[5]=CS_N), ev1 = evBus
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x21)         # inA = pin1 (uio[1]=MOSI), inB = pin2 (uio[2]=SCLK)
+    await write_cfg(spi, CFG_ENG0_EV_PIN_SEL, 0xD3)     # ev0 = pin3 (uio[3]=CS_N), ev1 = evBus
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)        # 8 bits
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x55)      # idle fallback MISO byte
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)        # MSB-first
@@ -1879,6 +1880,7 @@ async def test_i2s_rx_and_swd_master(dut):
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
     # Part B: 1x48 ARM ADIv5 SWD Master (Read DPIDR + parity error IRQ + Write w/ HW parity)
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
@@ -2231,14 +2233,21 @@ async def test_real_rates_and_vip_fuzzing(dut):
     # Part B: True 400 kHz & 100 kHz I2C Master (1x48) + randomized I2C stretching VIP fuzzing
     class RandomStretchingI2cMemory(I2cMemory):
         async def handle_write(self, data):
-            if len(data) > 0:
-                await Timer(200 if IS_GLS else rng.choice((100, 300, 600)), unit="ns")
+            await Timer(200 if IS_GLS else rng.choice((100, 300, 600)), unit="ns")
             await super().handle_write(data)
 
-        async def handle_read(self, length):
+        async def handle_read(self):
             await Timer(200 if IS_GLS else rng.choice((100, 300, 600)), unit="ns")
-            return await super().handle_read(length)
+            return await super().handle_read()
 
+        async def _send_byte_ack(self, b):
+            await self._send_byte(b)
+            ack = await self._recv_bit()
+            if not ack and int(self.scl.value):
+                await FallingEdge(self.scl)
+            return ack
+
+    await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_OD_MASK, 0x03)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)
@@ -2268,7 +2277,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
             await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
             await write_cfg(spi, CFG_ENG0_T0_LO, q_div, 0)
             await write_cfg(spi, CFG_ENG0_T1_LO, q_div, 0)
-            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)
+            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # write-only: auxCfg=0
             await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)
             await write_cfg(spi, CFG_RUN_MERGE, 0x71)
             await ClockCycles(dut.clk, 6)
@@ -2280,6 +2289,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
             assert i2c_mem.read_mem(ptr, len(payload)) == bytes(payload)
 
             await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)  # repeated-start 2-byte read
             await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr])
             await write_cfg(spi, CFG_RUN_MERGE, 0x71)
             for _ in range(150):
