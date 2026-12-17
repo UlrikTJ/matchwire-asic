@@ -302,7 +302,6 @@ async def test_uart_tx_with_cocotbext(dut):
 
     # 3.125 Mbaud @ 50 MHz -> 16 cycles/bit (T0 = 15)
     baud = 3_125_000
-    uart_sink = UartSink(dut.uart_tx_pin, baud=baud, bits=8, stop_bits=1)
 
     # Configure UART TX on uo_out[2] (uart_tx_pin)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
@@ -317,6 +316,10 @@ async def test_uart_tx_with_cocotbext(dut):
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 10)
     assert int(dut.uart_tx_pin.value) == 1
+    # Attach the sink only once the line idles high: rerouting uo_out[2] (UoOutSel 14 -> 0) can produce a
+    # zero-width delta glitch in zero-delay gate-level sim, which UartSink (FallingEdge, no mid-bit start
+    # check) would decode as a 0x00 byte.
+    uart_sink = UartSink(dut.uart_tx_pin, baud=baud, bits=8, stop_bits=1)
 
     payload = b"MW7!"
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + list(payload))
@@ -2150,7 +2153,6 @@ async def test_real_rates_and_vip_fuzzing(dut):
     rng = random.Random(0xF0221152)
 
     # Part A1: True 115200 baud UART TX + RX against cocotbext-uart (4 bytes RTL / 1 byte GLS)
-    uart_sink = UartSink(dut.uart_tx_pin, baud=115200, bits=8, stop_bits=1)
     uart_src = UartSource(dut.uart_rx_pin, baud=115200, bits=8, stop_bits=1)
 
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
@@ -2169,6 +2171,8 @@ async def test_real_rates_and_vip_fuzzing(dut):
 
     await write_cfg(spi, CFG_RUN_MERGE, 0x03)
     await ClockCycles(dut.clk, 10)
+    assert int(dut.uart_tx_pin.value) == 1
+    uart_sink = UartSink(dut.uart_tx_pin, baud=115200, bits=8, stop_bits=1)  # attach after the line idles high
     tx_data = bytes(rng.randrange(256) for _ in range(1 if IS_GLS else 4))
     rx_data = bytes(rng.randrange(256) for _ in range(1 if IS_GLS else 4))
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + list(tx_data))
