@@ -1,38 +1,41 @@
-# MatchWire Verification & Simulation Suite
+# Tests
 
-This directory hosts the `cocotb` + `cocotbext-{spi,uart,i2c}` verification harness ([test.py](test.py) and [tb.v](tb.v)) that tests MatchWire as a black-box Tiny Tapeout peripheral (`tt_um_matchwire`) across **Verilator**, **Icarus Verilog**, and **Post-PnR Gate-Level Simulation (`GATES=yes`)**.
+This folder holds the cocotb testbench ([test.py](test.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 20 tests run on Verilator, on Icarus, and on the routed gate-level netlist.
 
-## Running Tests
+## Running
 
-First emit fresh Verilog from the Chisel 7 source (requires JDK 21 + sbt):
+Generate fresh Verilog from the Chisel source first (needs JDK 21 and sbt):
 
 ```sh
 cd ../chisel && sbt --batch "runMain matchwire.EmitVerilog" && cd ../test
 ```
 
-Then run `cocotb` on either simulator:
+Then pick a simulator:
 
 ```sh
-# Fast Verilator RTL simulation + FST waveform
-make -B SIM=verilator
-
-# Event-driven 4-state Icarus Verilog simulation
-make -B SIM=icarus
-
-# Gate-level simulation (after copying the routed netlist to test/gate_level_netlist.v)
-make -B GATES=yes
+make -B SIM=verilator   # fastest
+make -B SIM=icarus      # four-state, event-driven
+make -B GATES=yes       # gate level; copy the routed netlist to test/gate_level_netlist.v first
 ```
 
-Inspect waveforms (`tb.fst`):
+To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`.
 
-```sh
-gtkwave tb.fst tb.gtkw
-# or: surfer tb.fst
-```
+Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 
-## Full Chisel, Static Verifier & Formal Suite
+## Things that bite
 
-- **ChiselSim + Differential Fuzzers + Protocol Specs + Verifier Tests:** `cd ../chisel && sbt --batch test`
-- **Protocol Verification Certificate CLI:** `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
-- **Host Python SDK Tests:** `pytest ../host/test_sdk.py`
-- **SymbiYosys Unbounded Formal Proofs:** `cd ../chisel && sbt --batch "runMain matchwire.EmitFormal" && cd ../formal && sby -f sync_fifo.sby && sby -f tcam_bank.sby && sby -f safety_interlock.sby`
+- **Fast TX protocols.** One host SPI byte takes 80 system clocks. For fast TX protocols (10BASE-T, JTAG), push the TX bytes before starting the engine, or the FIFO runs dry mid-frame.
+- **Receiver models and pin routing.** Attach receiver models such as `UartSink` only after the pin is routed and idling. Rerouting a pin can make a zero-width glitch in gate-level simulation, and the receiver will read it as a start bit.
+- **Gate-level speed.** Keep timer values small, so the gate-level run stays reasonably fast.
+
+## Other test suites
+
+- Chisel unit, fuzzing, protocol and verifier tests: `cd ../chisel && sbt --batch test`
+- Verify all 39 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
+- Host SDK and compiler: `pytest ../host/test_sdk.py ../host/test_compiler.py`
+- Formal proofs:
+  ```sh
+  cd ../chisel && sbt --batch "runMain matchwire.EmitFormal" && cd ../formal
+  for f in sync_fifo sync_fifo8 tcam_bank safety_interlock bank_ganging engine_datapath; do sby -f $f.sby; done
+  yosys -s equiv_proofs.ys
+  ```

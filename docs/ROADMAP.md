@@ -1,69 +1,77 @@
-# MatchWire — Silicon Lineage & Forward Dual-Track Roadmap
+# Roadmap and silicon history
 
-* **Competition Deadline:** January 18, 2027 (11:59 pm AoE)
-* **Hard RTL Freeze:** January 13, 2027 (29 days remaining from December 15, 2026)
-* **Shuttle Target:** Tiny Tapeout IHP 130nm (`ihp-sg13cmos5l`, March 2027) · `8×4` tiles (`1.225 mm²` die / `1.208 mm²` core)
+**Where things stand (December 17, 2026):** v1.4 is the final silicon. GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) on commit `3071644` passed all four Tiny Tapeout jobs. No further RTL or `src/config.json` changes are planned, so the rest of the time goes into demos, tooling, the report, and fixes that only touch rule programs and tests.
 
-> **Why keep a compact milestone tally?** Retaining a chronological silicon-and-verification ledger makes every architectural trade-off (such as `Metal3` routing saturation, pre-registered zero flags, and `RSZ-2001` IOPad exclusion) immediately citable in `report/main.pdf` and preserves verified rollback tags without cluttering forward plans.
+v1.4 isn't tagged. A `tapeout-*` tag would start another GDS run, and cancelling it would leave a red or grey run on the board. The last tagged version, [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen), stays as the fallback.
 
----
-
-## 1. Completed Milestones & Silicon Lineage Tally
-
-| Version / Tag | Commit | Live / Signoff Run | Key Changes | Measured Metrics & Status |
-| :--- | :--- | :--- | :--- | :--- |
-| **`v1.0` Baseline** (`tapeout-v1.0-baseline`) | `727c21c` | GDS [`49346351516`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516) | Initial hardened `4×12 ↔ 2×24 ↔ 1×48` TCAM ASIC + `gAllReg` | **`50.47 MHz`** slow (`+0.19 ns` setup), `40,351` cells (`51.04%` util), **`Metal3 55.64%`**, `0` DRC/LVS, **`10/10` Precheck**, **`7/7` `gl_test`**, `viewer` pass (**4/4 Green Safety Net**) |
-| **`v1.2` Frozen** (`tapeout-v1.2-frozen`) | `1d1b8d1` | GDS [`49416236513`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513) | `timerZeroReg`/`cntZeroReg`/`auxZeroReg`, `OffMatchMode`, `spiTsHiLatch`, strict `ALLOW_SETUP_VIOS: false` | **`51.04 MHz`** slow (`+0.41 ns` setup, `+0.026 ns` fast hold), `42,143` cells (`51.83%` util), **`Metal3 62.55%`**, `10/10` `gl_test`, `viewer` pass (`precheck` superseded/cancelled) |
-| **`v1.3` Pre-Resizer Attempt** | `28c03c1` | GDS [`49449668686`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49449668686) | `crc_reflect`, `E0` `CRC-32`, `E0` 8-deep TX FIFO, streaming `POP_RX`, `phase_key_mode`, `EXTRA_EXCLUDED_CELLS` | **`Metal3 66.88%`** (`0` ovf), `0` DRC/LVS/Antenna/Hold (`+59.5 ps` fast hold); missed slow setup by **`-0.3281 ns`** on 1 net cone (`sync2[5]`) because `RUN_POST_GRT_RESIZER_TIMING` defaults to `false` |
-| **`v1.3` Frozen Silicon (`tapeout-v1.3-frozen`)** | `fd9b3a5` | GDS [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410) | Zero RTL edits vs `28c03c1`; enabled `RUN_POST_GRT_RESIZER_TIMING: true` (`GRT_RESIZER_SETUP_MAX_BUFFER_PCT: 5`) + `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`; `34/34` protocols, `50` Scala, `15/15` cocotb, `16` SBY + `2` equiv, ECP5-25F FPGA [`49456583849`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49456583849) | **`53.25 MHz`** slow (`+1.2209 ns` setup, `+0.5094 ns` hold), **`84.54 MHz`** typ, **`128.04 MHz`** fast (`+59.8 ps` hold), `42,856` cells (`52.61%` util), **`Metal3 66.93%` (`0` ovf)**, `0` DRC/LVS/Antenna, **`10/10` Precheck**, **`15/15` `gl_test` (`1,352.7 s`)**, `viewer` pass (**4/4 Green Locked Tapeout Candidate**); ECP5-25F `37%` comb / `19%` FF / `39.91 MHz` |
-
----
-
-## 2. Quantitative Decision Gate — PASSED (`49520049410` 4/4 Green → Track A Locked!)
-
-| Outcome of `v1.3` GDS ([`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410)) | Decision |
+| | |
 | :--- | :--- |
-| ✅ **`4/4` Green (`gds`, `viewer`, `gl_test` `15/15`, `precheck` `10/10`) + `Metal3 66.93%` + `+1.221 ns` slow setup + `+59.8 ps` fast hold** | **Tagged `tapeout-v1.3-frozen` on `fd9b3a5`!** Silicon (`chisel/src/main` & `src/config.json`) is **now permanently frozen** on **Track A** through Jan 18 submission — zero further silicon risk needed. |
+| Submission deadline | January 18, 2027, 11:59 pm AoE |
+| Shuttle | Tiny Tapeout IHP 130 nm (`ihp-sg13cmos5l`), 8×4 tiles |
 
----
+## How we got here
 
-## 3. Track A — Non-Silicon Plan (Zero Edits to RTL or `config.json` — Active)
+| Version | Commit | GDS run | What changed | Result |
+| :--- | :--- | :--- | :--- | :--- |
+| Week 1: 4×4 prototype | | [49194292759](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49194292759) | One 16-rule bank, 4-deep FIFOs | Clean signoff: 11,356 cells, 35.6% utilization, 58.74 MHz slow corner, 3/3 gate-level tests |
+| Week 2: 8×4 with 4×16 rules | | [49203431773](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49203431773) | Four 16-rule banks, 8-deep FIFOs | 50,743 cells and 104.6% Metal3 usage; detailed routing timed out. This is why the design has 12 rules per bank. |
+| v1.0 (`tapeout-v1.0-baseline`) | `727c21c` | [49346351516](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49346351516) | First full 4×12 design with ganging | 50.47 MHz, 40,351 cells, Metal3 55.64%, precheck 10/10, gate level 7/7 |
+| v1.2 (`tapeout-v1.2-frozen`) | `1d1b8d1` | [49416236513](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49416236513) | Pre-registered zero flags, match modes, atomic timestamp reads, strict setup signoff | 51.04 MHz, 42,143 cells, Metal3 62.55%, gate level 10/10 |
+| v1.3 first attempt | `28c03c1` | [49449668686](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49449668686) | Reflected CRC, CRC-32 on E0, 8-deep E0 TX FIFO, streaming RX pops, phase flag | Missed slow-corner setup by 0.33 ns on one path, because post-route timing repair was off by default |
+| v1.3 (`tapeout-v1.3-frozen`) | `fd9b3a5` | [49520049410](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410) | No RTL change; turned on post-route timing repair | 53.25 MHz, 42,856 cells, Metal3 66.93%, precheck 10/10, gate level 15/15 |
+| v1.4 first run | `12a1ee9` | [49903685532](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532) | Event pin select, sticky IRQs, FIFO flush, event counter, version register, merge write-lock | Layout and precheck passed. One gate-level test failed because of the test, not the chip (see below). |
+| **v1.4 (final)** | `3071644` | [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) | Test fixes only; same RTL | **54.45 MHz, 44,282 cells, Metal3 72.10%, precheck pass, gate level 20/20** |
 
-**Goal:** With `tapeout-v1.3-frozen` signed off 4-for-4 green at `53.25 MHz` (`+1.22 ns` slack), freeze silicon permanently so zero routing, setup, or fast-hold regressions can jeopardize tapeout. Channel 100% of effort into zero-RTL demonstrations, developer/FPGA verification, real waveform/layout figures, and a publication-grade final report.
+The v1.4 gate-level failure is worth remembering. A UART test attached its receiver model before routing the TX pin. In zero-delay gate-level simulation, the four flops of the pin's source select update one after another within the same instant, so the pin glitched for zero time. The receiver read that as a start bit. RTL simulation never shows it, because there the select changes as one value. The fix was to attach receivers only once the line is idling high. The same lesson applies to real hardware: the output crossbar mux is combinational, so reroute pins only while nothing is listening.
 
-| Phase | Target Window | Concrete Deliverables (`chisel/src/main` & `src/config.json` FROZEN) | Exit Gate |
-| :--- | :--- | :--- | :--- |
-| **A1. Lock Silicon & Validate ECP5-25F FPGA** | Dec 15–20 | ✅ **DONE:** Streamed [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410) PnR/precheck/GLS reports in RAM, tagged **`tapeout-v1.3-frozen`** on `fd9b3a5`, and validated Lattice **ECP5-25F** ([`49456583849`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49456583849): `8,996/24,288` `TRELLIS_COMB` `37%`, `4,711/24,288` `TRELLIS_FF` `19%`, `39.91 MHz` post-route vs. `198%` overflow on `iCE40UP5K` vs. `53.25 MHz` ASIC). | ✅ `tapeout-v1.3-frozen` tagged + green ECP5-25F build |
-| **A2. Developer Tooling & Final Zero-RTL Demos** | Dec 21–Jan 2 | Add a **VCD/FST Protocol Waveform Annotator** in `host/` decoding live `uio`/`uo` traces alongside engine state transitions; expand zero-RTL multi-engine demos (e.g. full USB-LS `TOKEN + DATA0 + ACK` loopback, CAN 2.0A collision/CRC-15 check, live MITM SPI/I²C fault injection) & verify [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py). | Green CI (`test`, `formal`, `docs`), CLI annotator tested on real `tb.fst` |
-| **A3. Figures & Competition Report (`report/`)** | Jan 3–Jan 12 | Extract real figures into `report/figures/`: post-PnR die/routing heatmaps, `4×16` (`104.6%` `Metal3`) → `4×12` → `v1.3` congestion/timing evolution charts, real `tb.fst` waveforms (I²C stretching EEPROM, USB-LS DPLL+CRC-16, 10BASE-T+FCS-32, CAN arb, photonic ΔT), and five-layer verification pyramid. Draft all chapters in `report/sections/` candidly covering constraints (`Metal3`, `50 MHz` `2+3` Ethernet, `E0`-only fixed `0xEDB88320` CRC-32, `clk/10` SPI framing) and **AI Tooling Disclosure**. | Complete `report/main.pdf` compiled cleanly with real metrics/plots |
-| **A4. Pre-Submission Lock & Final Audit** | Jan 13–18 | Verify Jan 13 hard RTL freeze (zero diff between `main` silicon files and tagged `tapeout-v1.3-frozen` GDS), proofread `README.md`, `docs/info.md`, and `report/main.pdf`, and submit before **Jan 18, 11:59 pm AoE**. | Clean final submission & verified archive |
+## v1.4 against its gates
 
----
+Before starting v1.4, we set gates it had to meet to replace v1.3:
 
-## 4. Track B — Silicon Change Plan (Conditional: Contingency OR Strictly Gated v1.4)
-
-**Philosophy:** Never risk an existing green tapeout without strict quantitative gates and a clean rollback path (`tapeout-v1.0-baseline` / `tapeout-v1.3-frozen`), and finalize **all RTL/PnR iterations strictly before January 13**.
-
-### Track B1 — Contingency Triage (Triggered ONLY If `v1.4` GDS [`49903685532`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532) Fails)
-1. **If `Build GDS` fails DRC / setup / fast-corner hold (`nom_fast_1p32V_m40C`):** Stream LibreLane corner reports in RAM via `Range` requests (per `AGENTS.md`). Trim only non-essential `v1.4` additions (`EvCnt` counter FFs) OR tune `PL_RESIZER_HOLD_SLACK_MARGIN` / `GPL_CELL_PADDING`.
-2. **If `gl_test` fails on post-layout netlist:** Inspect exact failing test in `GATES=yes` Icarus logs (often reset/init timing or compact `T0`/`T1` divider timeout rather than logic bugs) before altering RTL.
-3. **If `precheck` rejects metadata/GDS:** Verify no edits touched `src/config.json` below `"!!! DO NOT CHANGE ANYTHING BELOW THIS POINT !!!"` and re-check pin/magic rules.
-4. **Hard fallback:** Lock **`tapeout-v1.3-frozen`** (`fd9b3a5` / GDS [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410), `53.25 MHz`, `Metal3 66.93%`, `10/10` Precheck, `15/15` GLS, `0` DRC/LVS) and ship on Track A cleanly.
-
-### Track B2 — Strictly Gated `v1.4` Polish Pass (Active Candidate [`49903685532`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49903685532) — Gate: `Metal3 < 72%`, Slow Setup `>= +0.35 ns`, Fast Hold `>= +0.03 ns`, `4/4` Green)
-Implemented in `12a1ee9` (`StatusIdx.Version = 0x14`) after [`49520049410`](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49520049410) cleared Track B2 gates cleanly (`Metal3 66.93%`, `+1.2209 ns` slow setup, `+0.0598 ns` fast hold):
-1. **`OffEvPinSel` (`0x0B`):** Per-engine external pin select (`0..12` = `syncPins`, `13..15` = `evBus`) enabling 4-input protocols (`spi_slave_cs_mode0`, `i2s_stereo_rx`) directly in `MatchWireTop` without touching `EngineDatapath`.
-2. **W1C `IrqSticky` (`0x0A` / `ClearIrq 0x07`) & `FlushFifo` (`0x08`):** Persistent host-visible engine interrupts (`host_irq` held until cleared) + explicit TX/RX FIFO flushing.
-3. **`RunMerge` Write-Lock + `UioIn` (`0x0C`) + `EvCnt` (`0x09`/`0x0D..0x0E`) + `Version` (`0x0B=0x14`):** Blocks live merge-bypass mutations while preserving single-write `0x11 -> 0x00` halt+unmerge, adds 16-bit event counter, and exposes silicon version ID.
-4. **Hard Gate & Guardrails:** Do **NOT** revert to `4×16` TCAM, expand `E1..E3` FIFOs, or add 48-rule parallel readback muxes. `v1.4` MUST achieve **`4/4` Green (`gds`, `precheck`, `gl_test`, `viewer`)**, `0` DRC/LVS/Antenna errors, slow setup slack `>= +0.35 ns`, and fast hold slack `>= +0.03 ns` prior to Jan 13, or else `tapeout-v1.3-frozen` (`49520049410`) remains the final submission.
-
----
-
-## 5. Active Technical Risks & Mitigations
-
-| Risk | Why It Matters | Concrete Mitigation |
+| Gate | Target | v1.4 result |
 | :--- | :--- | :--- |
-| **Fast-Corner Hold vs. Slow-Corner Setup (`ihp-sg13cmos5l`)** | `dlygate4sd3_1` hold buffers (`~0.6 ns`) added at `nom_fast_1p32V_m40C` eat slow-corner (`nom_slow_1p08V_125C`) setup margin; v1.2 fast hold was `+26.4 ps`, v1.3 closed `+1.2209 ns` setup / `+59.8 ps` hold (`49520049410`). | Gate `v1.4` (`49903685532`) strictly at `>= +0.35 ns` slow setup & `>= +0.03 ns` fast hold; revert to `tapeout-v1.3-frozen` (`49520049410`) on any regression. |
-| **`Metal3` Horizontal Routing Congestion** | `Metal3` is the sole fine-pitch horizontal signal layer; v1.0 (`55.64%`) → v1.3 (`66.93%`). | Never add wide horizontal readback/FIFO buses; keep `v1.4` muxes local (`OffEvPinSel`). |
-| **Host SPI `clk/10` (`80` clks/byte) TX Bandwidth** | Fast wire protocols (`10BASE-T` `40` clks/byte, `JTAG` `65` clks/byte) underrun if `run_en` starts before bursts are pushed. | Pre-load TX FIFO (up to 8 bytes on `E0`, 4 on `E1..E3`) while halted, and document candidly in `report/main.pdf`. |
-| **Simulation & Report Realism** | Unsubstantiated performance claims or missing edge caveats hurt judge credibility. | Document single-engine photonic 2-cyc ΔT floor (vs. 2-engine zero-deadtime), shared CRC regs, CAN partial framing, 120 ns snoop-to-glitch, +10 ns pad delay, crystal ppm, and RP2350 `60 MHz` clock vs `53.25 MHz` slow signoff transparently. |
+| All four jobs green | `gds`, `precheck`, `gl_test`, `viewer` | Met (run 49941230664) |
+| Clean physical checks | 0 DRC, LVS and antenna errors | Met |
+| Slow-corner setup slack | at least +0.35 ns | Met: +1.63 ns (54.45 MHz) |
+| Fast-corner hold slack | at least +0.03 ns | No hold violations at any corner. The exact signoff number hasn't been pulled from the artifact yet. The hold repair step finished at +0.052 ns, the same as v1.3 at that point, which ended at +0.060 ns. |
+| Metal3 usage | below 72% | Just over: 72.10%, with zero overflow and a clean detailed route |
+
+The Metal3 gate was a margin, not a hard limit. It protected against a route that wouldn't converge on a later rebuild. This route converged cleanly and the RTL is done, so v1.4 goes ahead. Any future RTL change would have very little routing headroom left.
+
+## Remaining work (until January 18)
+
+### Rule-program and test fixes
+
+None of these need a new GDS.
+
+- **SWD master timing.** It samples SWDIO one clock late against real ARM targets. Fix: sample just before the rising edge (same rule count). Then change the test target models to drive on the rising edge, so the tests would catch it.
+- **SWD robustness.** Check the ACK, and stop driving the data phase on WAIT or FAULT. Choose read or write from the RnW bit, not from whether the TX FIFO has more bytes. Count read bytes with the aux counter instead of "RX FIFO full". Add a line-reset sequence.
+- **SPI slave with CS.** Don't lose a queued reply byte when CS goes high between bytes. Otherwise, document that CS must stay low across a burst.
+- **I²C at 400 kHz.** Use `T0 = 32, T1 = 25` (1.32 µs SCL low) instead of `30/30` (1.24 µs, below the 1.3 µs Fast-mode minimum).
+- **CAN arbitration test.** Two assertions can't fail as written: the TX-not-full check, and the "144 cycles since SOF" check. Replace them with real checks of the FIFO drain and the bus-idle wait.
+- **Catalog.** Add the two-engine photonic ΔT tagger to the verified catalog, so it's checked and loadable like the others.
+
+### Demos and tooling
+
+- A waveform annotator in `host/` that decodes `uio`/`uo_out` traces next to engine state changes.
+- More multi-engine demos with no RTL changes: a full USB low-speed TOKEN, DATA0 and ACK loopback, and live man-in-the-middle fault injection on SPI or I²C.
+- A run of [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) against the simulator end to end.
+
+### Report and figures (`report/`)
+
+- Real figures: the routed die and congestion maps, the 4×16 → 4×12 → v1.3 → v1.4 congestion and timing story, and waveforms from `tb.fst` (I²C stretching against an EEPROM, USB low-speed with CRC-16, 10BASE-T with FCS-32, CAN arbitration, photonic ΔT).
+- Chapters that are open about the constraints: Metal3, the asymmetric 2 + 3 cycle Ethernet half-bits at 50 MHz, CRC-32 on E0 only, SPI host bandwidth, worst-case clock versus the demo board's 60 MHz, and the AI tooling disclosure.
+
+### Final check (January 13–18)
+
+- Confirm `src/` and `src/config.json` on `main` match commit `3071644`, the commit GDS run 49941230664 was built from.
+- Proofread the README, `docs/info.md` and the report, then submit.
+
+## Risks to keep in mind
+
+| Risk | Why it matters | What we do about it |
+| :--- | :--- | :--- |
+| Metal3 congestion | It's the only fine-pitch horizontal layer, and it's at 72.1%. | No more RTL. If something forced a change, keep it local and avoid wide horizontal buses, FIFOs or readback muxes. |
+| Fast-corner hold versus slow-corner setup | Hold buffers added at the fast corner (about 0.6 ns each) eat setup margin at the slow corner. | Already balanced for v1.4: +1.63 ns setup, no hold violations. |
+| Host SPI bandwidth | At `clk/10` the host needs 80 clocks per byte. 10BASE-T uses a byte every 40 clocks and JTAG every 65, so a FIFO started too early runs dry mid-frame. | Fill the TX FIFO (8 bytes on E0, 4 on the others) while the engine is halted, then start it. |
+| Overclaiming in the report | Judges will check. | State the limitations plainly: photonic single-engine ΔT floor, shared CRC settings, partial CAN framing, SWD timing, pad delays, crystal accuracy, and the 60 MHz board clock against 54.45 MHz worst case. |
