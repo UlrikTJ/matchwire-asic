@@ -99,7 +99,7 @@ Instead of engines selecting pins (which would require runtime collision arbitra
 * `12` → `CONST_0`
 * `13` → `CONST_1`
 * `14..15` → `HI-Z`
-* **Pin-type semantics:** All outputs are registered. On `uio[7:0]`, `HI-Z` sets `uio_oe = 0` (subject to `od_mask[7:0]` in Section 6). On `uo_out[7:2]` (dedicated push-pull outputs with no `oe`), `HI-Z` safely drives `0`.
+* **Pin-type semantics:** Engine outputs and output-select registers (`UoOutSel`/`UioOutSel`) are registered, while the output crossbar mux itself is combinational. Changing `UoOutSel`/`UioOutSel` can therefore produce a brief combinational hazard, so pins should only be rerouted while receivers are detached or idle. On `uio[7:0]`, `HI-Z` sets `uio_oe = 0` (subject to `od_mask[7:0]` in Section 6). On `uo_out[7:2]` (dedicated push-pull outputs with no `oe`), `HI-Z` and halted engines (`oe = 0`) drive `0`, so active-high-idle pins such as UART TX sit low from reset until `run_en = 1`.
 
 ---
 

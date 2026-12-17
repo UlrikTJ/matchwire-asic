@@ -1520,10 +1520,10 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
     await load_program(spi, load_verified_rules("modbus_crc16_tx"), bank=0)
 
-    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 10)
     assert int(dut.uart_tx_pin.value) == 1
+    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)  # attach after the line idles high
 
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x01, 0x03, 0x00, 0x00])
     rx = bytearray()
