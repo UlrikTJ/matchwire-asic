@@ -6,7 +6,7 @@ MatchWire is a programmable protocol emulator chip for [Tiny Tapeout](https://ti
 
 Instead of fixed UART, SPI and I²C blocks, or a small CPU bit-banging pins, MatchWire runs protocols as tables of ternary match rules. Every clock cycle, each engine compares its current state, input pins, counters and FIFO status against all of its rules at once. The highest-priority matching rule says what happens next: the next state, what the output pins do, and what the timer, counters, shift register, FIFOs and CRC unit should do.
 
-The chip has 48 rules split into four banks of 12. The banks can drive four independent engines, or be ganged so that one engine gets 24 or all 48 rules. A protocol is just a rule program loaded over SPI. The repo ships 39 of them, each checked by a static verifier before it ever reaches the chip.
+The chip has 48 rules split into four banks of 12. The banks can drive four independent engines, or be ganged so that one engine gets 24 or all 48 rules. A protocol is just a rule program loaded over SPI. The repo ships 41 of them, each checked by a static verifier before it ever reaches the chip.
 
 Rule decisions take one clock cycle. From an input pin changing to an output pin responding takes three cycles (60 ns at 50 MHz): two synchronizer flops, then one engine cycle. The pads add roughly another 10 ns.
 
@@ -77,11 +77,11 @@ The full register map and rule format are in [docs/ARCHITECTURE.md](docs/ARCHITE
 - **Version register**: reads `0x14`.
 - **Merge write-lock** on `RunMerge`, so a running engine's bank layout can't be changed under it.
 
-Five new protocol programs came with v1.4, bringing the total to 39.
+Five new protocol programs came with v1.4, and two more (the two-engine photonic ΔT tagger pair) were promoted after the RTL freeze, bringing the total to 41.
 
 ## Protocols
 
-All 39 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protocols.scala). Each one passes the strict static verifier and is simulated cycle by cycle in [MatchWireProtocolSpec.scala](chisel/src/test/scala/matchwire/MatchWireProtocolSpec.scala) and [test/test.py](test/test.py).
+All 41 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protocols.scala). Each one passes the strict static verifier and is simulated cycle by cycle in [MatchWireProtocolSpec.scala](chisel/src/test/scala/matchwire/MatchWireProtocolSpec.scala) and [test/test.py](test/test.py).
 
 "Layout" means the bank arrangement a program needs: `1×12` fits in one bank, `2×24` needs two banks ganged, and `1×48` needs all four.
 
@@ -90,9 +90,9 @@ All 39 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | UART TX (8N1) | 1×12 | 7 | 4 | Streams from the TX FIFO; tested up to 115200 baud |
 | UART RX (8N1) | 1×12 | 8 | 5 | Samples mid-bit, checks the stop bit, raises an IRQ on a break |
 | SPI master, modes 0–3 | 1×12 | 6 | 4 | Full duplex in all four CPOL/CPHA modes |
-| SPI slave, mode 0 / with CS | 1×12 | 7 / 11 | 4 / 4 | CS version tri-states MISO when deselected (v1.4) |
+| SPI slave, mode 0 / with CS | 1×12 | 7 / 12 | 4 / 6 | CS version tri-states MISO when deselected and keeps queued replies across frames (v1.4) |
 | I²C master TX | 2×24 | 14 | 12 | Open-drain, clock stretching, ACK capture |
-| I²C master, write + read + repeated start | 1×48 | 34 | 25 | Tested against an I²C EEPROM model at 100 and 400 kHz |
+| I²C master, write + read + repeated start | 1×48 | 34 | 25 | Tested against an I²C EEPROM model at 100 and 400 kHz (UM10204 `tLOW`/`tHIGH` checked) |
 | I²C target (slave) | 2×24 | 24 | 13 | Hardware 7-bit address match |
 | SPI snooper + trigger | 1×12 | 10 | 5 | Watches a live bus and fires an event on a matching byte |
 | Fault injector | 1×12 | 4 | 3 | Pulls a line low for 120 ns, 120 ns after a snooper trigger |
@@ -107,12 +107,12 @@ All 39 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | USB low-speed DATA packet with CRC-16 | 2×24 | 24 | 11 | SYNC, PID, payload, CRC-16, end of packet |
 | USB low-speed receive (DPLL) / handshake TX | 2×24 | 24 / 16 | 8 / 9 | Clock recovery at 33.33 cycles per bit; ACK in 4–6 cycles |
 | CAN 2.0A TX with arbitration | 1×48 | 31 | 16 | Waits for bus idle, bit stuffing, backs off on lost arbitration |
-| ARM SWD master | 1×48 | 31 | 22 | 32-bit reads and writes with parity; see known limitations |
+| ARM SWD master | 1×48 | 48 | 27 | ADIv5 rising-edge timing, ACK/WAIT/FAULT handling, RnW latch, aux read count, line reset, HW parity |
 | JTAG TAP master | 2×24 | 16 | 12 | Programmable TMS sequence; 4-bit IR, reads a 32-bit IDCODE |
 | Framed packet TX with CRC-16/CCITT | 2×24 | 19 | 12 | Start and end markers, uses two banks |
 | I²S stereo TX / RX | 1×12 | 10 / 8 | 5 / 4 | Left-justified framing; RX uses event pin select (v1.4) |
 | DMX512 TX / NEC IR receive | 1×12 | 10 / 12 | 6 / 6 | Lighting frames with break and mark-after-break; IR pulse decode |
-| Photonic coincidence / ΔT timestamp / DAC | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence detection, 20 ns timestamps, SPI DAC update |
+| Photonic coincidence / ΔT / DAC / 2-engine ΔT | 1×12 | 8 / 11 / 7 / 7+2 | 4 / 8 / 4 / 5+2 | Coincidence strobe, 20 ns timestamps, SPI DAC update, zero-deadtime signed ΔT pair |
 
 Multi-engine setups tested end to end:
 
@@ -140,7 +140,7 @@ Multi-engine setups tested end to end:
 | Max clock, typical (1.20 V, 25 °C) | 86.25 MHz | 84.54 MHz |
 | Max clock, fast corner (1.32 V, −40 °C) | 131.22 MHz | 128.04 MHz |
 | Setup slack at 50 MHz, slow corner | +1.63 ns | +1.22 ns |
-| Hold | no violations at any corner | +0.060 ns worst (fast corner) |
+| Hold | +0.0041 ns worst (fast corner, 0 violations) | +0.060 ns worst (fast corner) |
 | Routed wire length | 2,373,372 µm | 2,237,991 µm |
 | Power (typical) | 19.6 mW | 19.4 mW |
 | Gate-level simulation | 20 / 20 | 15 / 15 |
@@ -153,7 +153,7 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 
 ## How it's verified
 
-1. **Static rule checks.** All 39 programs pass `[PASS (STRICT)]` in both the Scala verifier and the Python compiler. A mutation sweep also feeds the verifier deliberately broken variants of all 39 programs ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
+1. **Static rule checks.** All 41 programs pass `[PASS (STRICT)]` in both the Scala verifier and the Python compiler. A mutation sweep also feeds the verifier deliberately broken variants of all 41 programs ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
 2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against an independent Scala model ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). This is part of 60 Scala test specs.
 3. **Simulation.** 20 cocotb tests run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. There are also 15 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
 4. **Formal.** 16 SymbiYosys tasks (6 unbounded proofs, 4 bounded checks, 6 cover). They cover the FIFOs, a rule bank, the pin safety logic, bank ganging, and the engine's zero flags and watchdog. Yosys equivalence proofs show the rule bank matches its spec for every possible 12-rule table (862 of 862 cells). The ganging cluster is shown equivalent with the banks treated as black boxes (3,530 of 3,530 cells). See [formal/equiv_proofs.ys](formal/equiv_proofs.ys).
@@ -161,11 +161,9 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 
 ## Known limitations
 
-- **Program size.** 48 rules is the whole budget, and the biggest programs (I²C bidirectional, CAN, SWD) already use 31–34 of them.
+- **Program size.** 48 rules is the whole budget, and the biggest programs (I²C bidirectional, CAN, SWD) use 31–48 of them.
 - **CAN is partial.** It handles bus-idle detection, bit stuffing and arbitration, but not CRC-15, the ACK slot or end-of-frame.
-- **SWD reads are one clock late against real targets.** The master samples SWDIO after the rising edge, but ARM targets change SWDIO on that edge. The test's target model changes it on the falling edge, which hides the problem. The master also doesn't check ACK, and there's no line-reset sequence. All of this is fixable in rules alone.
-- **SPI slave with CS loses queued bytes between frames.** The next reply byte is pulled from the FIFO at the end of the current byte. If CS goes high in between, that byte is dropped. Keep CS low for multi-byte replies.
-- **I²C at 400 kHz.** The tests use `T0 = T1 = 30`, which gives an SCL low time of 1.24 µs, slightly under the 1.3 µs Fast-mode minimum. `T0 = 32, T1 = 25` gives 1.32 µs low and exactly 400 kHz.
+- **Post-freeze rule fixes (no RTL changes).** After freezing v1.4 silicon (`3071644`), we found and fixed three protocol-compliance bugs purely in rule bitstreams: `swd_master_1x48` (ADIv5 rising-edge sampling, ACK/WAIT/FAULT abort + write drain, `outC` RnW latch, `aux`-counted 4-byte reads, and 112+8-cycle line reset), `spi_slave_cs_mode0` (preserving preloaded TX replies across `CS_N` deassertions), and `i2c_master_bidir_1x48` (`RX_SCL_LO` routing + `T0 = 32, T1 = 29` for UM10204 `tLOW >= 1.32 µs` / `tHIGH >= 0.60 µs`). We also promoted the two-engine photonic ΔT tagger into the verified catalog and strengthened the CAN arbitration assertions.
 - **Outputs that idle high.** `uo_out` pins are push-pull and drive 0 whenever they're unrouted or their engine is halted (including after a watchdog trip). A UART TX on `uo_out` therefore looks like a break until its engine runs. A `uio` pin with a pull-up avoids this.
 - **Rerouting a pin can glitch.** The output crossbar mux is combinational, so change pin routing only while nothing is listening on that pin.
 - **Photonic ΔT on a single engine** can't tell 0, 1 or 2 cycles apart; all read as 2. The two-engine tagger removes that floor and measures signed gaps at 20 ns resolution.

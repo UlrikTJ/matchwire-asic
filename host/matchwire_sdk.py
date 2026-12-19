@@ -353,7 +353,7 @@ def i2c_master_bidir_1x48_rules():
         pack_rule(*pack_key(state=RX_SCL_LO, timer_zero=1), next_state=RX_BIT_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RX_BIT_LOW, timer_zero=1), next_state=RX_BIT_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=RX_BIT_WAIT_SCL, timer_zero=1, in_b=1), next_state=RX_BIT_HIGH, timer=TimerOp.LOAD_T0),
-        pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=0), next_state=RX_BIT_LOW, out_a=OutOp.HI_Z, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
+        pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=0), next_state=RX_SCL_LO, out_a=OutOp.HI_Z, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.DEC, sr=SrOp.SHIFT),
         # Bank 2 (24..33)
         pack_rule(*pack_key(state=RX_BIT_HIGH, timer_zero=1, cnt_zero=1), next_state=MACK_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.SHIFT, fifo=FifoOp.PUSH_RX),
         pack_rule(*pack_key(state=MACK_SCL_LO, timer_zero=1, aux_zero=0), next_state=MACK_LOW, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),

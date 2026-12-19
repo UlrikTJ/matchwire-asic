@@ -1411,24 +1411,37 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     can_bytes = [sum(unstuffed[i * 8 + (7 - k)] << k for k in range(8)) for i in range(3)]
     assert can_bytes == [0x00, 0xFF, 0x5A], f"CAN decoded bytes mismatch: {[hex(x) for x in can_bytes]}"
 
-    # Arbitration loss test: 3-byte frame [0x55, 0xAA, 0x0F] vs 40-bit competing node frame
+    # Arbitration loss test: hold bus dominant 24 cycles first to prove real 12-bit bus-idle wait,
+    # then drive a 3-byte frame [0x55, 0xAA, 0x0F] vs a 40-bit competing node frame.
     await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x55, 0xAA, 0x0F])
+    dut.i2c_sda_slave_o.value = 0  # bus initially busy (dominant)
     await ClockCycles(dut.clk, 6)
 
     winner_bits = [0] + [1, 0, 1, 1, 0, 1, 0, 0, 1, 1] * 4
+    arb_cycle = 0
+    idle_release_cycle = 24
+    first_oe_cycle = None
     since_sof = -1
     arb_released = True
     saw_late_drive = False
     arb_active = True
 
     async def inject_arb_loss():
-        nonlocal since_sof, arb_released, saw_late_drive
+        nonlocal arb_cycle, first_oe_cycle, since_sof, arb_released, saw_late_drive
         while arb_active:
             await ClockCycles(dut.clk, 1)
-            bus_now = int(dut.i2c_sda_bus.value)
-            if since_sof < 0 and bus_now == 0:
+            arb_cycle += 1
+            oe_now = int(dut.uio_oe.value) & 0x01
+            if arb_cycle < idle_release_cycle:
+                dut.i2c_sda_slave_o.value = 0
+                assert oe_now == 0, "CAN drove bus while dominant busy before idle release"
+                continue
+            if arb_cycle == idle_release_cycle:
+                dut.i2c_sda_slave_o.value = 1
+            if first_oe_cycle is None and oe_now != 0:
+                first_oe_cycle = arb_cycle
                 since_sof = 0
             elif since_sof >= 0:
                 since_sof += 1
@@ -1437,25 +1450,35 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
                 dut.i2c_sda_slave_o.value = winner_bits[bit_slot]
             else:
                 dut.i2c_sda_slave_o.value = 1
-            if since_sof >= 36 and (int(dut.uio_oe.value) & 0x01) != 0:
+            if since_sof >= 36 and oe_now != 0:
                 arb_released = False
                 saw_late_drive = True
 
     arb_task = cocotb.start_soon(inject_arb_loss())
     try:
         await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-        await ClockCycles(dut.clk, 650)
+        await ClockCycles(dut.clk, 950)
     finally:
         arb_active = False
         await arb_task
         dut.i2c_sda_slave_o.value = 1
         dut.i2c_bus_en.value = 0
 
-    assert since_sof >= 144
+    assert first_oe_cycle is not None, "CAN never transmitted SOF after bus became idle"
+    assert (first_oe_cycle - idle_release_cycle) >= 144, (
+        f"CAN violated 12-bit continuous recessive idle wait: {first_oe_cycle - idle_release_cycle} cycles"
+    )
+    assert since_sof >= len(winner_bits) * 12 + 200, "Did not observe >=200 idle cycles after winning frame"
     assert arb_released and not saw_late_drive, "Expected permanent open-drain release & TX drain on CAN arb loss"
-    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x01, "Aborted TX FIFO must be drained cleanly"
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert await read_status(spi, STAT_ENG0_STATE) == 0
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+    # Verify E0's 8-deep TX FIFO is truly empty (0 leftover bytes): 7 pushes leave txReady=1, 8th fills it (txReady=0).
+    await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + [0x10 + i for i in range(7)])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x01, "Expected 1 free slot after 7 pushes into drained E0 TX FIFO"
+    await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x77])
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x01) == 0x00, "Expected E0 TX FIFO full after 8th push"
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
 
@@ -1837,6 +1860,24 @@ async def test_spi_slave_cs_with_cocotbext(dut):
         assert miso_rand == tx_rand
         assert (int(dut.uio_oe.value) & 0x01) == 0
         assert await pop_rx_burst(spi, 0, 4) == mosi_rand
+
+        # Separate 1-byte-per-CS frames: preloaded TX replies must NOT be dropped across CS_N deassertion
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA1, 0xB2])
+        await pspi.write([0x11], burst=False)
+        r1 = list(await pspi.read())
+        await ClockCycles(dut.clk, 40)
+        await pspi.write([0x22], burst=False)
+        r2 = list(await pspi.read())
+        assert r1 == [0xA1] and r2 == [0xB2], f"Queued reply byte lost across CS frames: r1={r1}, r2={r2}"
+        await ClockCycles(dut.clk, 40)
+        await pspi.write([0x33], burst=False)
+        r3 = list(await pspi.read())
+        assert r3 == [0x55], f"Expected constCfg fallback 0x55, got {r3}"
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xC3])
+        await pspi.write([0x44], burst=False)
+        r4 = list(await pspi.read())
+        assert r4 == [0xC3], f"Expected newly pushed 0xC3, got {r4}"
+        assert await pop_rx_burst(spi, 0, 4) == [0x11, 0x22, 0x33, 0x44]
         assert await read_status(spi, STAT_STICKY_ERR) == 0
     finally:
         dut.spi_proto_en.value = 0
@@ -1882,7 +1923,7 @@ async def test_i2s_rx_and_swd_master(dut):
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
-    # Part B: 1x48 ARM ADIv5 SWD Master (Read DPIDR + parity error IRQ + Write w/ HW parity)
+    # Part B: 1x48 ARM ADIv5 SWD Master (ADIv5 rising-edge target, ACK/WAIT/FAULT, RnW latch, aux count, line reset)
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_RUN_MERGE, 0x70)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
@@ -1891,23 +1932,32 @@ async def test_i2s_rx_and_swd_master(dut):
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)  # uio[0]=SWDIO, uio[1]=SWCLK
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)        # LSB-first
+    await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08)     # phaseKeyMode=1 (latches RnW & line-reset phase)
     await write_cfg(spi, CFG_ENG0_T0_LO, 4, 0)          # 5 cycles/half-bit
-    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)        # auxCfg=2 (3-bit ACK), nCfg=7
+    await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)        # auxCfg=3 (4 bytes/4-bit slices), nCfg=7
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0x00, 0x04)  # poly=0x0001, crcReflect=1
     await load_program(spi, load_verified_rules("swd_master_1x48"), rules_per_bank=12, bank=0)
 
-    async def run_swd_op(tx_bytes, rdata_word=0, flip_rd_par=False):
+    async def run_swd_ops(tx_bytes, resps, run_cycles):
+        phase = "WAIT_START"
+        op_idx = 0
+        bit_idx = 0
         hdr = 0
         wr_word = 0
         wr_par = -1
-        phase = "HDR"
-        bit_idx = 0
         prev_swclk = 0
-        rd_par = (bin(rdata_word & 0xFFFFFFFF).count("1") & 1) ^ (1 if flip_rd_par else 0)
+        ones_run = 0
+        lows_run = 0
+        lrst_high = 0
+        lrst_low = 0
+        bad_drive = False
+        contention = False
+        obs_ops = []
         swd_active = True
 
         async def swd_target():
-            nonlocal hdr, wr_word, wr_par, phase, bit_idx, prev_swclk
+            nonlocal phase, op_idx, bit_idx, hdr, wr_word, wr_par, prev_swclk
+            nonlocal ones_run, lows_run, lrst_high, lrst_low, bad_drive, contention
             dut.uio_in.value = 0x01
             while swd_active:
                 await RisingEdge(dut.clk)
@@ -1917,92 +1967,176 @@ async def test_i2s_rx_and_swd_master(dut):
                 swdio_o = uio_o & 1
                 swdio_e = uio_e & 1
                 rise = prev_swclk == 0 and swclk == 1
-                fall = prev_swclk == 1 and swclk == 0
-                if rise:
-                    if phase == "HDR":
-                        assert swdio_e == 1
-                        hdr |= swdio_o << bit_idx
-                        bit_idx += 1
-                        if bit_idx == 8:
-                            phase = "HDR_DONE"
-                            bit_idx = 0
-                    elif phase == "TRN1":
-                        assert swdio_e == 0, "SWDIO must be Hi-Z on TRN1"
-                        phase = "TRN1_DONE"
-                    elif phase == "ACK":
-                        bit_idx += 1
-                        if bit_idx == 3:
-                            bit_idx = 0
-                            phase = "RD" if ((hdr >> 2) & 1) else "TRN2"
-                    elif phase == "RD":
-                        bit_idx += 1
-                        if bit_idx == 32:
-                            phase = "RDPAR"
-                            bit_idx = 0
-                    elif phase == "RDPAR":
-                        phase = "END"
-                    elif phase == "TRN2":
-                        assert swdio_e == 0, "SWDIO must be Hi-Z on TRN2"
-                        phase = "WR"
-                        bit_idx = 0
-                    elif phase == "WR":
-                        assert swdio_e == 1
-                        wr_word |= swdio_o << bit_idx
-                        bit_idx += 1
-                        if bit_idx == 32:
-                            phase = "WRPAR"
-                            bit_idx = 0
-                    elif phase == "WRPAR":
-                        assert swdio_e == 1
-                        wr_par = swdio_o
-                        phase = "END"
-                if fall:
-                    if phase == "HDR_DONE":
-                        phase = "TRN1"
-                    elif phase == "TRN1_DONE":
-                        phase = "ACK"
-                        bit_idx = 0
-                        dut.uio_in.value = 1
-                    elif phase == "ACK":
-                        dut.uio_in.value = (0x1 >> bit_idx) & 1
-                    elif phase == "RD":
-                        dut.uio_in.value = (rdata_word >> bit_idx) & 1
-                    elif phase == "RDPAR":
-                        dut.uio_in.value = rd_par
-                    elif phase == "END":
-                        dut.uio_in.value = 1
                 prev_swclk = swclk
+                if not rise:
+                    continue
+                if phase == "WAIT_START":
+                    if swdio_e == 1 and swdio_o == 1:
+                        if ones_run >= 50 or (op_idx < len(resps) and resps[op_idx][0] == "LRST"):
+                            ones_run += 1
+                        else:
+                            phase = "HDR"
+                            hdr = 1
+                            bit_idx = 1
+                    elif swdio_e == 1 and swdio_o == 0:
+                        if ones_run >= 50:
+                            lows_run += 1
+                            if lows_run == 8:
+                                lrst_high, lrst_low = ones_run, lows_run
+                                obs_ops.append(("LRST", 0, 0, 0))
+                                op_idx += 1
+                                ones_run = 0
+                                lows_run = 0
+                        else:
+                            ones_run = 0
+                    else:
+                        ones_run = 0
+                elif phase == "HDR":
+                    assert swdio_e == 1
+                    hdr |= swdio_o << bit_idx
+                    bit_idx += 1
+                    if bit_idx == 8:
+                        phase = "TRN1"
+                        bit_idx = 0
+                elif phase == "TRN1":
+                    assert swdio_e == 0, "SWDIO must be Hi-Z on TRN1"
+                    ack = resps[op_idx][1]
+                    dut.uio_in.value = ack & 1  # ADIv5: target drives on SWCLK rise
+                    phase = "ACK"
+                    bit_idx = 0
+                elif phase == "ACK":
+                    assert swdio_e == 0
+                    resp = resps[op_idx]
+                    bit_idx += 1
+                    if bit_idx < 3:
+                        dut.uio_in.value = (resp[1] >> bit_idx) & 1
+                    else:
+                        is_read = bool((hdr >> 2) & 1)
+                        if resp[1] != 1:
+                            dut.uio_in.value = 1
+                            obs_ops.append(("BAD_ACK", hdr, resp[1], 0))
+                            op_idx += 1
+                            phase = "BAD_END"
+                        elif is_read:
+                            dut.uio_in.value = resp[2] & 1
+                            phase = "RD"
+                            bit_idx = 0
+                        else:
+                            dut.uio_in.value = 1
+                            phase = "TRN2"
+                            bit_idx = 0
+                            wr_word = 0
+                elif phase == "BAD_END":
+                    if swdio_e == 1:
+                        bad_drive = True
+                    phase = "WAIT_START"
+                elif phase == "RD":
+                    if swdio_e == 1:
+                        contention = True
+                    resp = resps[op_idx]
+                    bit_idx += 1
+                    if bit_idx < 32:
+                        dut.uio_in.value = (resp[2] >> bit_idx) & 1
+                    else:
+                        par = (bin(resp[2] & 0xFFFFFFFF).count("1") & 1) ^ (1 if resp[3] else 0)
+                        dut.uio_in.value = par
+                        phase = "RDPAR"
+                elif phase == "RDPAR":
+                    if swdio_e == 1:
+                        contention = True
+                    dut.uio_in.value = 1
+                    obs_ops.append(("RD", hdr, 0, 0))
+                    op_idx += 1
+                    phase = "END"
+                elif phase == "TRN2":
+                    assert swdio_e == 0, "SWDIO must be Hi-Z on TRN2"
+                    phase = "WR"
+                    bit_idx = 0
+                elif phase == "WR":
+                    assert swdio_e == 1
+                    wr_word |= swdio_o << bit_idx
+                    bit_idx += 1
+                    if bit_idx == 32:
+                        phase = "WRPAR"
+                elif phase == "WRPAR":
+                    assert swdio_e == 1
+                    wr_par = swdio_o
+                    obs_ops.append(("WR", hdr, wr_word, wr_par))
+                    op_idx += 1
+                    phase = "END"
+                elif phase == "END":
+                    assert swdio_e == 0
+                    phase = "WAIT_START"
 
         t = cocotb.start_soon(swd_target())
         try:
             await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + tx_bytes)
             await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-            await ClockCycles(dut.clk, 580)
+            await ClockCycles(dut.clk, run_cycles)
         finally:
             swd_active = False
             await t
             await write_cfg(spi, CFG_RUN_MERGE, 0x70)
-        return hdr, wr_word, wr_par
+        return obs_ops, lrst_high, lrst_low, bad_drive, contention
 
     dpidr = 0x2BA01477
-    hdr1, _, _ = await run_swd_op([0xA5], rdata_word=dpidr, flip_rd_par=False)
-    assert hdr1 == 0xA5
+    ops1, _, _, _, cont1 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    assert ops1 == [("RD", 0xA5, 0, 0)] and not cont1
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
-    await run_swd_op([0xA5], rdata_word=dpidr, flip_rd_par=True)
+    ops2, _, _, _, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, True)], 600)
+    assert ops2 == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
 
     wr_data = 0x5A3CC3A4
-    hdr3, wr_got, wr_par = await run_swd_op([0x81, 0xA4, 0xC3, 0x3C, 0x5A])
-    assert hdr3 == 0x81
-    assert wr_got == wr_data
-    assert wr_par == (bin(wr_data).count("1") & 1)
-    ack_rx = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
-    assert ((ack_rx >> 5) & 0x07) == 0x01
-    assert await read_status(spi, STAT_STICKY_ERR) == 0
+    wr_bytes = [0x81, 0xA4, 0xC3, 0x3C, 0x5A]
+    ops3, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
+    assert ops3 == [("WR", 0x81, wr_data, bin(wr_data).count("1") & 1)]
+    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x01
+
+    # Write with ACK=WAIT (0b010): no WDATA driven, drains 4 bytes, pushes ACK + IRQ, then Read succeeds
+    ops4, _, _, bad4, cont4 = await run_swd_ops(
+        wr_bytes + [0xA5], [("WR", 2, 0, False), ("RD", 1, 0x12345678, False)], 1100
+    )
+    assert not bad4 and not cont4 and ops4 == [("BAD_ACK", 0x81, 2, 0), ("RD", 0xA5, 0, 0)]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x02
+    assert await pop_rx_burst(spi, 0, 4) == [0x78, 0x56, 0x34, 0x12]
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+
+    # Read with ACK=FAULT (0b100): stops immediately, pushes ACK + IRQ
+    ops4b, _, _, bad4b, cont4b = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
+    assert not bad4b and not cont4b and ops4b == [("BAD_ACK", 0xA5, 4, 0)]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x04
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+
+    # Two back-to-back queued Reads -> zero bus contention
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+    ops5, _, _, _, cont5 = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
+    assert not cont5 and ops5 == [("RD", 0xA5, 0, 0), ("RD", 0xA5, 0, 0)]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+
+    # Read with 1 stale byte in RX FIFO -> still clocks all 32 data + parity bits (IRQ=0)
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+    await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
+    ops6, _, _, _, cont6 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    assert not cont6 and ops6 == [("RD", 0xA5, 0, 0)]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+
+    # ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
+    await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+    ops7, lh7, ll7, _, cont7 = await run_swd_ops([0x00, 0xA5], [("LRST", 0, 0, False), ("RD", 1, dpidr, False)], 2000)
+    assert not cont7 and ops7 == [("LRST", 0, 0, 0), ("RD", 0xA5, 0, 0)]
+    assert lh7 >= 50 and ll7 >= 2
+    assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+    assert (await read_status(spi, STAT_STICKY_ERR) & 0x8E) == 0
 
 
 @cocotb.test()
@@ -2042,26 +2176,13 @@ async def test_review_probes_and_hw_rollover(dut):
         tb = b[2] | (b[3] << 8)
         assert ((tb - ta) & 0xFFFF) == expected_dt
 
-    # Part A2: 2-engine zero-deadtime E0+E1 tagger across {-3, -1, 0, 1, 2, 3, 7}
+    # Part A2: 2-engine zero-deadtime E0+E1 tagger (loaded from verified catalog) across {-3, -1, 0, 1, 2, 3, 7}
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
-    e0_tagger = [
-        pack_rule(*pack_key(state=0, in_a_rise=1, in_b_rise=1), next_state=1, out_a=OutOp.DRIVE_1, timer=TimerOp.LOAD_T1, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX, ev_out=EvOutOp.FIRE_EV0),
-        pack_rule(*pack_key(state=0, in_a_rise=1), next_state=2, timer=TimerOp.LOAD_T0, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX),
-        pack_rule(*pack_key(state=1), next_state=4, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
-        pack_rule(*pack_key(state=2), next_state=3, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
-        pack_rule(*pack_key(state=3, in_b_rise=1), next_state=4, out_a=OutOp.DRIVE_1, timer=TimerOp.LOAD_T1, ev_out=EvOutOp.FIRE_EV0),
-        pack_rule(*pack_key(state=3, timer_zero=1, in_b_rise=0), next_state=0),
-        pack_rule(*pack_key(state=4, timer_zero=1), next_state=0, out_a=OutOp.DRIVE_0),
-    ]
-    e1_tagger = [
-        pack_rule(*pack_key(state=0, in_a_rise=1), next_state=1, sr=SrOp.LOAD_TIMER_LO, fifo=FifoOp.PUSH_RX),
-        pack_rule(*pack_key(state=1), next_state=0, sr=SrOp.LOAD_TIMER_HI, fifo=FifoOp.PUSH_RX),
-    ]
     b1 = 0x50
     await write_cfg(spi, b1 + 0x06, 0x0A)  # E1 inA = pin10 (proto_in_hi[1])
     await write_cfg(spi, b1 + 0x07, 0x40)  # E1 tsCaptureMode=1
-    await load_program(spi, e0_tagger, rules_per_bank=12, bank=0)
-    await load_program(spi, e1_tagger, rules_per_bank=12, bank=1)
+    await load_program(spi, load_verified_rules("photonic_dt_primary"), rules_per_bank=12, bank=0)
+    await load_program(spi, load_verified_rules("photonic_dt_secondary"), rules_per_bank=12, bank=1)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0x30)
     await write_cfg(spi, CFG_RUN_MERGE, 0x03)
     await ClockCycles(dut.clk, 5)
@@ -2270,37 +2391,71 @@ async def test_real_rates_and_vip_fuzzing(dut):
         addr=0x50, size=256,
     )
     try:
-        i2c_runs = [(30, 0x20, [0x12, 0x34])]
+        # True 400 kHz uses T0=32, T1=29 -> tLOW=1.32 us (>=1.30 us UM10204), tHIGH=1.26 us (>=0.60 us)
+        i2c_runs = [(32, 29, 0x20, [0x12, 0x34], (1300, 600))]
         if not IS_GLS:
-            i2c_runs.append((124, 0x30, [0xBE, 0xEF]))  # true 100 kHz
+            i2c_runs.append((124, 124, 0x30, [0xBE, 0xEF], (4700, 4000)))  # true 100 kHz
             for k in range(4):
-                i2c_runs.append((4, 0x40 + k * 4, [rng.randrange(256), rng.randrange(256)]))
+                i2c_runs.append((4, 4, 0x40 + k * 4, [rng.randrange(256), rng.randrange(256)], None))
 
-        for q_div, ptr, payload in i2c_runs:
-            await write_cfg(spi, CFG_RUN_MERGE, 0x70)
-            await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
-            await write_cfg(spi, CFG_ENG0_T0_LO, q_div, 0)
-            await write_cfg(spi, CFG_ENG0_T1_LO, q_div, 0)
-            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # write-only: auxCfg=0
-            await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)
-            await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-            await ClockCycles(dut.clk, 6)
-            await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
-            for _ in range(150):
-                if await read_status(spi, STAT_ENG0_STATE) == 0 and i2c_mem.read_mem(ptr, len(payload)) == bytes(payload):
-                    break
-                await ClockCycles(dut.clk, max(80, q_div * 16))
-            assert i2c_mem.read_mem(ptr, len(payload)) == bytes(payload)
+        for t0_div, t1_div, ptr, payload, limits_ns in i2c_runs:
+            q_div = max(t0_div, t1_div)
+            lows, highs = [], []
+            scl_rec = limits_ns is not None
 
-            await write_cfg(spi, CFG_RUN_MERGE, 0x70)
-            await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)  # repeated-start 2-byte read
-            await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr])
-            await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-            for _ in range(150):
-                if (await read_status(spi, STAT_ENG0_STATE) == 0) and ((await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x10):
-                    break
-                await ClockCycles(dut.clk, max(80, q_div * 16))
-            assert await pop_rx_burst(spi, 0, len(payload)) == payload
+            async def mon_scl():
+                run_len, lvl = 0, 1
+                while scl_rec:
+                    await RisingEdge(dut.clk)
+                    v = int(dut.i2c_scl_bus.value)
+                    if v == lvl:
+                        run_len += 1
+                    else:
+                        (lows if lvl == 0 else highs).append(run_len)
+                        lvl, run_len = v, 1
+
+            mon_task = cocotb.start_soon(mon_scl()) if scl_rec else None
+            try:
+                await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+                await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+                await write_cfg(spi, CFG_ENG0_T0_LO, t0_div, 0)
+                await write_cfg(spi, CFG_ENG0_T1_LO, t1_div, 0)
+                await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)  # write-only: auxCfg=0
+                await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xA1)
+                await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+                await ClockCycles(dut.clk, 6)
+                await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
+                for _ in range(150):
+                    if await read_status(spi, STAT_ENG0_STATE) == 0 and i2c_mem.read_mem(ptr, len(payload)) == bytes(payload):
+                        break
+                    await ClockCycles(dut.clk, max(80, q_div * 16))
+                assert i2c_mem.read_mem(ptr, len(payload)) == bytes(payload)
+
+                await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+                await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x27)  # repeated-start 2-byte read
+                await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xA0, ptr])
+                await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+                for _ in range(150):
+                    if (await read_status(spi, STAT_ENG0_STATE) == 0) and ((await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x10):
+                        break
+                    await ClockCycles(dut.clk, max(80, q_div * 16))
+                assert await pop_rx_burst(spi, 0, len(payload)) == payload
+            finally:
+                if mon_task is not None:
+                    scl_rec = False
+                    await mon_task
+
+            if limits_ns is not None:
+                min_low_ns, min_high_ns = limits_ns
+                lows_mid = lows[1:]
+                highs_mid = highs[1:]
+                assert lows_mid and highs_mid
+                assert min(lows_mid) * 20 >= min_low_ns, (
+                    f"I2C tLOW violated @ T0={t0_div}/T1={t1_div}: {min(lows_mid) * 20} ns < {min_low_ns} ns"
+                )
+                assert min(highs_mid) * 20 >= min_high_ns, (
+                    f"I2C tHIGH violated @ T0={t0_div}/T1={t1_div}: {min(highs_mid) * 20} ns < {min_high_ns} ns"
+                )
     finally:
         dut.i2c_sda_slave_o.value = 1
         dut.i2c_scl_slave_o.value = 1

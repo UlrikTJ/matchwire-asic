@@ -437,12 +437,15 @@ object ProtocolCatalog {
       "ARM SWD ADIv5 Master (1x48)",
       4,
       Protocols.swdMaster1x48Rules(),
-      VerifyConfig(48, t0 = Some(4), bidirPinA = true)
+      VerifyConfig(48, t0 = Some(4), bidirPinA = true),
+      phaseKeyMode = true
     ),
     ProtocolEntry("jtag_tap_master", "IEEE 1149.1 JTAG TAP Master (2x24)", 2, Protocols.jtagTapMaster2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("eth_10baset_fcs32_tx", "10BASE-T Ethernet + FCS-32 TX (2x24)", 2, Protocols.eth10BaseTFcs32Tx2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("modbus_crc16_tx", "Modbus RTU UART + CRC-16 TX", 1, Protocols.modbusCrc16TxRules(), VerifyConfig(12)),
-    ProtocolEntry("usb_ls_data_crc16_tx", "USB-LS DATA0 + CRC-16 TX (2x24)", 2, Protocols.usbLsDataCrc16Tx2x24Rules(), VerifyConfig(24), phaseKeyMode = true)
+    ProtocolEntry("usb_ls_data_crc16_tx", "USB-LS DATA0 + CRC-16 TX (2x24)", 2, Protocols.usbLsDataCrc16Tx2x24Rules(), VerifyConfig(24), phaseKeyMode = true),
+    ProtocolEntry("photonic_dt_primary", "Photonic Zero-Deadtime dT Primary (E0)", 1, Protocols.photonicDtPrimaryRules(), VerifyConfig(12)),
+    ProtocolEntry("photonic_dt_secondary", "Photonic Zero-Deadtime dT Secondary (E1)", 1, Protocols.photonicDtSecondaryRules(), VerifyConfig(12))
   )
 }
 

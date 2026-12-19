@@ -2921,6 +2921,37 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
       (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0)
+
+      // Separate 1-byte-per-CS frames must preserve preloaded TX reply bytes (and fallback/reload cleanly)
+      def xferOneByteCs(mosiByte: Int): Int = {
+        var rxMiso = 0
+        spi.setUioIn(((mosiByte >> 7) & 1) << 1)
+        spi.setProtoUiIn(0x00) // CS_N=0
+        spi.step(6)
+        (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (1)
+        for (bit <- 7 to 0 by -1) {
+          spi.setUioIn(((mosiByte >> bit) & 1) << 1)
+          spi.step(4)
+          rxMiso = (rxMiso << 1) | (dut.io.uio_out.peek().litValue.toInt & 1)
+          spi.setProtoUiIn(0x01) // SCLK=1
+          spi.step(6)
+          spi.setProtoUiIn(0x00) // SCLK=0
+          spi.step(6)
+        }
+        spi.setProtoUiIn(0x02) // CS_N=1 between frames
+        spi.step(8)
+        (dut.io.uio_oe.peek().litValue.toInt & 0x01) should be (0)
+        rxMiso
+      }
+      spi.pushTx(0, Seq(0xa1, 0xb2))
+      xferOneByteCs(0x11) should be (0xa1)
+      xferOneByteCs(0x22) should be (0xb2)
+      spi.popRxBurst(0, 2) should be (Seq(0x11, 0x22))
+      xferOneByteCs(0x33) should be (0x55) // constCfg fallback when TX FIFO empty
+      spi.popRx(0) should be (0x33)
+      spi.pushTx(0, Seq(0xc3))
+      xferOneByteCs(0x44) should be (0xc3)
+      spi.popRx(0) should be (0x44)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -2963,7 +2994,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "emulate 1x48 ARM SWD Master Read, parity error IRQ, and Write with CRC-1 hardware parity" in {
+  it should "emulate 1x48 ARM SWD Master (ADIv5 rising-edge timing, ACK/WAIT/FAULT, RnW latch, aux count, line reset)" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -2975,51 +3006,131 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.UioOutSel0, 0x00, 0x01)
       spi.writeCfg(b0 + CfgAddr.OffInMux, 0x00)
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)     // LSB-first
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x08)  // phaseKeyMode=1 (latches RnW & line-reset phase in outC)
       spi.writeCfg(b0 + CfgAddr.OffT0Lo, 4, 0)       // 5 cycles/half-bit (SWCLK = 10 cycles/bit)
-      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x27)  // auxCfg=2 (3-bit ACK), nCfg=7
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x37)  // auxCfg=3 (4 bytes/4-bit slices), nCfg=7
       spi.writeCfg(CfgAddr.CrcPolyLo, 0x01, 0x00)    // poly=0x0001
       spi.writeCfg(CfgAddr.CrcCtrl, 0x04)            // crcReflect=1, initOnes=0 -> crc(0) = running even parity
       spi.loadProgram(0, Protocols.swdMaster1x48Rules(), rulesPerBank = 12)
 
-      def runSwdTransaction(txBytes: Seq[Int], rdataWord: Long, injectReadParityErr: Boolean = false): (Int, Long, Int) = {
-        var hdr         = 0
-        var wrWord      = 0L
-        var wrParityGot = -1
-        var phase       = "HDR"
-        var bitIdx      = 0
-        var prevSwclk   = 0
-        val rdParBit    = ((java.lang.Long.bitCount(rdataWord & 0xffffffffL) & 1) ^ (if (injectReadParityErr) 1 else 0))
+      // ADIv5-compliant rising-edge SWD target supporting multi-op queues, WAIT/FAULT ACKs, and line reset
+      case class SwdResp(kind: String, ack: Int = 1, rdata: Long = 0L, flipPar: Boolean = false)
+      case class SwdObs(
+        ops: Seq[(String, Int, Long, Int)],
+        lrstHighClks: Int,
+        lrstLowClks: Int,
+        hostDroveAfterBadAck: Boolean,
+        busContention: Boolean
+      )
+
+      def runSwdOps(txBytes: Seq[Int], resps: Seq[SwdResp], runCycles: Int): SwdObs = {
+        var phase     = "WAIT_START"
+        var opIdx     = 0
+        var bitIdx    = 0
+        var hdr       = 0
+        var wrWord    = 0L
+        var wrPar     = -1
+        var prevSwclk = 0
+        var onesRun   = 0
+        var lowsRun   = 0
+        var lrstHigh  = 0
+        var lrstLow   = 0
+        var badDrive  = false
+        var cont      = false
+        val obsOps    = ArrayBuffer[(String, Int, Long, Int)]()
 
         spi.setUioIn(0x01)
         spi.onCycle = () => {
-          val swclk  = (dut.io.uio_out.peek().litValue.toInt >> 1) & 1
-          val swdioO = dut.io.uio_out.peek().litValue.toInt & 1
-          val swdioE = dut.io.uio_oe.peek().litValue.toInt & 1
+          val uo     = dut.io.uio_out.peek().litValue.toInt
+          val ue     = dut.io.uio_oe.peek().litValue.toInt
+          val swclk  = (uo >> 1) & 1
+          val swdioO = uo & 1
+          val swdioE = ue & 1
           val rise   = (prevSwclk == 0 && swclk == 1)
-          val fall   = (prevSwclk == 1 && swclk == 0)
+          prevSwclk  = swclk
 
           if (rise) {
             phase match {
+              case "WAIT_START" =>
+                if (swdioE == 1 && swdioO == 1) {
+                  if (onesRun >= 50 || (opIdx < resps.length && resps(opIdx).kind == "LRST")) {
+                    onesRun += 1
+                  } else {
+                    phase = "HDR"
+                    hdr = 1
+                    bitIdx = 1
+                  }
+                } else if (swdioE == 1 && swdioO == 0) {
+                  if (onesRun >= 50) {
+                    lowsRun += 1
+                    if (lowsRun == 8) {
+                      lrstHigh = onesRun
+                      lrstLow  = lowsRun
+                      obsOps += (("LRST", 0, 0L, 0))
+                      opIdx += 1
+                      onesRun = 0
+                      lowsRun = 0
+                    }
+                  } else {
+                    onesRun = 0
+                  }
+                } else {
+                  onesRun = 0
+                }
               case "HDR" =>
                 swdioE should be (1)
                 hdr |= (swdioO << bitIdx)
                 bitIdx += 1
-                if (bitIdx == 8) { phase = "HDR_DONE"; bitIdx = 0 }
-              case "HDR_DONE" =>
+                if (bitIdx == 8) { phase = "TRN1"; bitIdx = 0 }
               case "TRN1" =>
                 swdioE should be (0) // turnaround Hi-Z
-                phase = "TRN1_DONE"
-              case "TRN1_DONE" =>
+                val ack = resps(opIdx).ack
+                spi.setUioIn(ack & 1) // ADIv5: target drives ACK[0] on SWCLK rise
+                phase = "ACK"
+                bitIdx = 0
               case "ACK" =>
+                swdioE should be (0)
+                val resp = resps(opIdx)
                 bitIdx += 1
-                if (bitIdx == 3) {
-                  bitIdx = 0
-                  phase = if (((hdr >> 2) & 1) != 0) "RD" else "TRN2"
+                if (bitIdx < 3) {
+                  spi.setUioIn((resp.ack >> bitIdx) & 1)
+                } else {
+                  val isRead = ((hdr >> 2) & 1) != 0
+                  if (resp.ack != 1) {
+                    spi.setUioIn(1)
+                    obsOps += (("BAD_ACK", hdr, resp.ack.toLong, 0))
+                    opIdx += 1
+                    phase = "BAD_END"
+                  } else if (isRead) {
+                    spi.setUioIn((resp.rdata & 1L).toInt)
+                    phase = "RD"
+                    bitIdx = 0
+                  } else {
+                    spi.setUioIn(1)
+                    phase = "TRN2"
+                    bitIdx = 0
+                    wrWord = 0L
+                  }
                 }
+              case "BAD_END" =>
+                if (swdioE == 1) badDrive = true
+                phase = "WAIT_START"
               case "RD" =>
+                if (swdioE == 1) cont = true
+                val resp = resps(opIdx)
                 bitIdx += 1
-                if (bitIdx == 32) { phase = "RDPAR"; bitIdx = 0 }
+                if (bitIdx < 32) {
+                  spi.setUioIn(((resp.rdata >> bitIdx) & 1L).toInt)
+                } else {
+                  val par = (java.lang.Long.bitCount(resp.rdata & 0xffffffffL) & 1) ^ (if (resp.flipPar) 1 else 0)
+                  spi.setUioIn(par)
+                  phase = "RDPAR"
+                }
               case "RDPAR" =>
+                if (swdioE == 1) cont = true
+                spi.setUioIn(1)
+                obsOps += (("RD", hdr, 0L, 0))
+                opIdx += 1
                 phase = "END"
               case "TRN2" =>
                 swdioE should be (0)
@@ -3029,67 +3140,89 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
                 swdioE should be (1)
                 wrWord |= (swdioO.toLong << bitIdx)
                 bitIdx += 1
-                if (bitIdx == 32) { phase = "WRPAR"; bitIdx = 0 }
+                if (bitIdx == 32) phase = "WRPAR"
               case "WRPAR" =>
                 swdioE should be (1)
-                wrParityGot = swdioO
+                wrPar = swdioO
+                obsOps += (("WR", hdr, wrWord, wrPar))
+                opIdx += 1
                 phase = "END"
               case "END" =>
+                swdioE should be (0)
+                phase = "WAIT_START"
             }
           }
-          if (fall) {
-            phase match {
-              case "HDR_DONE" =>
-                phase = "TRN1"
-              case "TRN1_DONE" =>
-                phase = "ACK"
-                bitIdx = 0
-                spi.setUioIn(1) // ACK OK bit 0 = 1
-              case "ACK" =>
-                spi.setUioIn((0x1 >> bitIdx) & 1)
-              case "RD" =>
-                spi.setUioIn(((rdataWord >> bitIdx) & 1L).toInt)
-              case "RDPAR" =>
-                spi.setUioIn(rdParBit)
-              case "END" =>
-                spi.setUioIn(1)
-              case _ =>
-            }
-          }
-          prevSwclk = swclk
         }
 
         spi.pushTx(0, txBytes)
         spi.writeCfg(CfgAddr.RunMerge, 0x71)
-        spi.step(580)
+        spi.step(runCycles)
         spi.onCycle = () => ()
         spi.writeCfg(CfgAddr.RunMerge, 0x70)
-        (hdr, wrWord, wrParityGot)
+        SwdObs(obsOps.toSeq, lrstHigh, lrstLow, badDrive, cont)
       }
 
-      // 1. Valid 32-bit Read (DPIDR = 0x2ba01477)
+      // 1. Valid 32-bit Read (DPIDR = 0x2ba01477) vs spec rising-edge target
       val dpidr = 0x2ba01477L
-      val (hdr1, _, _) = runSwdTransaction(Seq(0xa5), dpidr, injectReadParityErr = false)
-      hdr1 should be (0xa5)
+      val o1 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
+      o1.ops should be (Seq(("RD", 0xa5, 0L, 0)))
+      o1.busContention should be (false)
       spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
 
-      // 2. Corrupted Read parity bit -> IrqSticky[0] latches fault!
-      runSwdTransaction(Seq(0xa5), dpidr, injectReadParityErr = true)
+      // 2. Corrupted Read parity bit -> IrqSticky[0] latches fault
+      val o2 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr, flipPar = true)), 600)
+      o2.ops should be (Seq(("RD", 0xa5, 0L, 0)))
       spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
       spi.writeCfg(CfgAddr.ClearIrq, 0x01)
 
       // 3. Valid 32-bit Write with odd-parity data (0x5a3cc3a4 -> 15 ones -> HW parity=1)
-      val wrData = 0x5a3cc3a4L
+      val wrData  = 0x5a3cc3a4L
       val wrBytes = Seq(0x81, 0xa4, 0xc3, 0x3c, 0x5a)
-      val (hdr3, wrGot, wrPar) = runSwdTransaction(wrBytes, 0L)
-      hdr3 should be (0x81)
-      wrGot should be (wrData)
-      wrPar should be (java.lang.Long.bitCount(wrData) & 1)
-      val ackRx = spi.popRx(0)
-      ((ackRx >> 5) & 0x07) should be (0x01)
-      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+      val o3 = runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600)
+      o3.ops should be (Seq(("WR", 0x81, wrData, java.lang.Long.bitCount(wrData) & 1)))
+      ((spi.popRx(0) >> 5) & 0x07) should be (0x01)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+
+      // 4. Write with ACK=WAIT (0b010): must NOT drive WDATA, drains 4 bytes, pushes ACK, raises IRQ
+      val o4 = runSwdOps(wrBytes ++ Seq(0xa5), Seq(SwdResp("WR", 2), SwdResp("RD", 1, 0x12345678L)), 1100)
+      o4.hostDroveAfterBadAck should be (false)
+      o4.busContention should be (false)
+      o4.ops should be (Seq(("BAD_ACK", 0x81, 2L, 0), ("RD", 0xa5, 0L, 0)))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      ((spi.popRx(0) >> 5) & 0x07) should be (0x02)
+      spi.popRxBurst(0, 4) should be (Seq(0x78, 0x56, 0x34, 0x12))
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // 5. Two back-to-back queued Reads -> zero bus contention
+      spi.writeCfg(CfgAddr.FlushFifo, 0xff)
+      val o5 = runSwdOps(Seq(0xa5, 0xa5), Seq(SwdResp("RD", 1, dpidr), SwdResp("RD", 1, 0xdeadbeefL)), 1250)
+      o5.busContention should be (false)
+      o5.ops should be (Seq(("RD", 0xa5, 0L, 0), ("RD", 0xa5, 0L, 0)))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x01) // TX empty
+
+      // 6. Read with 1 stale byte in RX FIFO -> still clocks all 32 data + parity bits (IRQ=0)
+      spi.writeCfg(CfgAddr.FlushFifo, 0xff)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600) // leaves 1 ACK byte in RX FIFO
+      val o6 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
+      o6.ops should be (Seq(("RD", 0xa5, 0L, 0)))
+      o6.busContention should be (false)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+
+      // 7. ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
+      spi.writeCfg(CfgAddr.FlushFifo, 0xff)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
+      val o7 = runSwdOps(Seq(0x00, 0xa5), Seq(SwdResp("LRST"), SwdResp("RD", 1, dpidr)), 2000)
+      o7.ops should be (Seq(("LRST", 0, 0L, 0), ("RD", 0xa5, 0L, 0)))
+      (o7.lrstHighClks >= 50) should be (true)
+      (o7.lrstLowClks >= 2) should be (true)
+      spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+      // Note: step 6 deliberately overflows E0's 4-deep RX FIFO by 1 byte to verify aux-counted 32-bit clocking.
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8e) should be (0)
     }
   }
 

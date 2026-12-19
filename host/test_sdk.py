@@ -314,7 +314,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "i2s_stereo_tx": 10,
         "i2s_stereo_rx": 8,
         "spi_slave_mode0": 7,
-        "spi_slave_cs_mode0": 11,
+        "spi_slave_cs_mode0": 12,
         "dmx512_tx": 10,
         "nec_ir_rx": 12,
         "event_spi_dac_tx": 7,
@@ -333,7 +333,9 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "eth_10baset_fcs32_tx": 15,
         "modbus_crc16_tx": 12,
         "usb_ls_data_crc16_tx": 24,
-        "swd_master_1x48": 31,
+        "swd_master_1x48": 48,
+        "photonic_dt_primary": 7,
+        "photonic_dt_secondary": 2,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
 
