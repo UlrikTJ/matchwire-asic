@@ -1938,7 +1938,7 @@ async def test_i2s_rx_and_swd_master(dut):
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0x00, 0x04)  # poly=0x0001, crcReflect=1
     await load_program(spi, load_verified_rules("swd_master_1x48"), rules_per_bank=12, bank=0)
 
-    async def run_swd_ops(tx_bytes, resps, run_cycles):
+    async def run_swd_ops(tx_bytes, resps, run_cycles, pop_first_mid_at=-1):
         phase = "WAIT_START"
         op_idx = 0
         bit_idx = 0
@@ -2069,23 +2069,29 @@ async def test_i2s_rx_and_swd_master(dut):
                     phase = "WAIT_START"
 
         t = cocotb.start_soon(swd_target())
+        early_byte = -1
         try:
             await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + tx_bytes)
             await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-            await ClockCycles(dut.clk, run_cycles)
+            if pop_first_mid_at > 0:
+                await ClockCycles(dut.clk, pop_first_mid_at)
+                early_byte = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
+                await ClockCycles(dut.clk, max(0, run_cycles - pop_first_mid_at - 250))
+            else:
+                await ClockCycles(dut.clk, run_cycles)
         finally:
             swd_active = False
             await t
             await write_cfg(spi, CFG_RUN_MERGE, 0x70)
-        return obs_ops, lrst_high, lrst_low, bad_drive, contention
+        return obs_ops, lrst_high, lrst_low, bad_drive, contention, early_byte
 
     dpidr = 0x2BA01477
-    ops1, _, _, _, cont1 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    ops1, _, _, _, cont1, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
     assert ops1 == [("RD", 0xA5, 0, 0)] and not cont1
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
-    ops2, _, _, _, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, True)], 600)
+    ops2, _, _, _, _, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, True)], 600)
     assert ops2 == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
@@ -2093,22 +2099,24 @@ async def test_i2s_rx_and_swd_master(dut):
 
     wr_data = 0x5A3CC3A4
     wr_bytes = [0x81, 0xA4, 0xC3, 0x3C, 0x5A]
-    ops3, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
+    ops3, _, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
     assert ops3 == [("WR", 0x81, wr_data, bin(wr_data).count("1") & 1)]
     assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x01
 
     # Write with ACK=WAIT (0b010): no WDATA driven, drains 4 bytes, pushes ACK + IRQ, then Read succeeds
-    ops4, _, _, bad4, cont4 = await run_swd_ops(
-        wr_bytes + [0xA5], [("WR", 2, 0, False), ("RD", 1, 0x12345678, False)], 1100
+    # (pop WAIT ACK mid-flight so all 4 RDATA bytes fit in E0's 4-deep RX FIFO with StickyErr=0)
+    ops4, _, _, bad4, cont4, wait_ack_b = await run_swd_ops(
+        wr_bytes + [0xA5], [("WR", 2, 0, False), ("RD", 1, 0x12345678, False)], 1150, pop_first_mid_at=220
     )
     assert not bad4 and not cont4 and ops4 == [("BAD_ACK", 0x81, 2, 0), ("RD", 0xA5, 0, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
-    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x02
+    assert ((wait_ack_b >> 5) & 0x07) == 0x02
     assert await pop_rx_burst(spi, 0, 4) == [0x78, 0x56, 0x34, 0x12]
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
 
     # Read with ACK=FAULT (0b100): stops immediately, pushes ACK + IRQ
-    ops4b, _, _, bad4b, cont4b = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
+    ops4b, _, _, bad4b, cont4b, _ = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
     assert not bad4b and not cont4b and ops4b == [("BAD_ACK", 0xA5, 4, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x04
@@ -2116,7 +2124,7 @@ async def test_i2s_rx_and_swd_master(dut):
 
     # Two back-to-back queued Reads -> zero bus contention
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
-    ops5, _, _, _, cont5 = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
+    ops5, _, _, _, cont5, _ = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
     assert not cont5 and ops5 == [("RD", 0xA5, 0, 0), ("RD", 0xA5, 0, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
@@ -2124,14 +2132,14 @@ async def test_i2s_rx_and_swd_master(dut):
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
     await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
-    ops6, _, _, _, cont6 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    ops6, _, _, _, cont6, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
     assert not cont6 and ops6 == [("RD", 0xA5, 0, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
     # ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
-    ops7, lh7, ll7, _, cont7 = await run_swd_ops([0x00, 0xA5], [("LRST", 0, 0, False), ("RD", 1, dpidr, False)], 2000)
+    ops7, lh7, ll7, _, cont7, _ = await run_swd_ops([0x00, 0xA5], [("LRST", 0, 0, False), ("RD", 1, dpidr, False)], 2000)
     assert not cont7 and ops7 == [("LRST", 0, 0, 0), ("RD", 0xA5, 0, 0)]
     assert lh7 >= 50 and ll7 >= 2
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]

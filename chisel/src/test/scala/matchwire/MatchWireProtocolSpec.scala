@@ -3023,7 +3023,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         busContention: Boolean
       )
 
-      def runSwdOps(txBytes: Seq[Int], resps: Seq[SwdResp], runCycles: Int): SwdObs = {
+      def runSwdOps(txBytes: Seq[Int], resps: Seq[SwdResp], runCycles: Int, popFirstMidAt: Int = -1): (SwdObs, Int) = {
         var phase     = "WAIT_START"
         var opIdx     = 0
         var bitIdx    = 0
@@ -3156,22 +3156,29 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
         spi.pushTx(0, txBytes)
         spi.writeCfg(CfgAddr.RunMerge, 0x71)
-        spi.step(runCycles)
+        var earlyByte = -1
+        if (popFirstMidAt > 0) {
+          spi.step(popFirstMidAt)
+          earlyByte = spi.popRx(0)
+          spi.step(math.max(0, runCycles - popFirstMidAt - 250))
+        } else {
+          spi.step(runCycles)
+        }
         spi.onCycle = () => ()
         spi.writeCfg(CfgAddr.RunMerge, 0x70)
-        SwdObs(obsOps.toSeq, lrstHigh, lrstLow, badDrive, cont)
+        (SwdObs(obsOps.toSeq, lrstHigh, lrstLow, badDrive, cont), earlyByte)
       }
 
       // 1. Valid 32-bit Read (DPIDR = 0x2ba01477) vs spec rising-edge target
       val dpidr = 0x2ba01477L
-      val o1 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
+      val (o1, _) = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
       o1.ops should be (Seq(("RD", 0xa5, 0L, 0)))
       o1.busContention should be (false)
       spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
 
       // 2. Corrupted Read parity bit -> IrqSticky[0] latches fault
-      val o2 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr, flipPar = true)), 600)
+      val (o2, _) = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr, flipPar = true)), 600)
       o2.ops should be (Seq(("RD", 0xa5, 0L, 0)))
       spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
@@ -3180,24 +3187,26 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       // 3. Valid 32-bit Write with odd-parity data (0x5a3cc3a4 -> 15 ones -> HW parity=1)
       val wrData  = 0x5a3cc3a4L
       val wrBytes = Seq(0x81, 0xa4, 0xc3, 0x3c, 0x5a)
-      val o3 = runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600)
+      val (o3, _) = runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600)
       o3.ops should be (Seq(("WR", 0x81, wrData, java.lang.Long.bitCount(wrData) & 1)))
       ((spi.popRx(0) >> 5) & 0x07) should be (0x01)
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
 
-      // 4. Write with ACK=WAIT (0b010): must NOT drive WDATA, drains 4 bytes, pushes ACK, raises IRQ
-      val o4 = runSwdOps(wrBytes ++ Seq(0xa5), Seq(SwdResp("WR", 2), SwdResp("RD", 1, 0x12345678L)), 1100)
+      // 4. Write with ACK=WAIT (0b010): must NOT drive WDATA, drains 4 bytes, pushes ACK, raises IRQ,
+      //    then immediately executes queued Read (pop WAIT ACK mid-flight so all 4 RDATA bytes fit in E0's RX FIFO).
+      val (o4, waitAckByte) = runSwdOps(wrBytes ++ Seq(0xa5), Seq(SwdResp("WR", 2), SwdResp("RD", 1, 0x12345678L)), 1150, popFirstMidAt = 220)
       o4.hostDroveAfterBadAck should be (false)
       o4.busContention should be (false)
       o4.ops should be (Seq(("BAD_ACK", 0x81, 2L, 0), ("RD", 0xa5, 0L, 0)))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
-      ((spi.popRx(0) >> 5) & 0x07) should be (0x02)
+      ((waitAckByte >> 5) & 0x07) should be (0x02)
       spi.popRxBurst(0, 4) should be (Seq(0x78, 0x56, 0x34, 0x12))
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
       spi.writeCfg(CfgAddr.ClearIrq, 0x01)
 
       // 5. Two back-to-back queued Reads -> zero bus contention
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
-      val o5 = runSwdOps(Seq(0xa5, 0xa5), Seq(SwdResp("RD", 1, dpidr), SwdResp("RD", 1, 0xdeadbeefL)), 1250)
+      val (o5, _) = runSwdOps(Seq(0xa5, 0xa5), Seq(SwdResp("RD", 1, dpidr), SwdResp("RD", 1, 0xdeadbeefL)), 1250)
       o5.busContention should be (false)
       o5.ops should be (Seq(("RD", 0xa5, 0L, 0), ("RD", 0xa5, 0L, 0)))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
@@ -3207,7 +3216,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
       spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
       runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600) // leaves 1 ACK byte in RX FIFO
-      val o6 = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
+      val (o6, _) = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
       o6.ops should be (Seq(("RD", 0xa5, 0L, 0)))
       o6.busContention should be (false)
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
@@ -3215,7 +3224,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       // 7. ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
       spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
-      val o7 = runSwdOps(Seq(0x00, 0xa5), Seq(SwdResp("LRST"), SwdResp("RD", 1, dpidr)), 2000)
+      val (o7, _) = runSwdOps(Seq(0x00, 0xa5), Seq(SwdResp("LRST"), SwdResp("RD", 1, dpidr)), 2000)
       o7.ops should be (Seq(("LRST", 0, 0L, 0), ("RD", 0xa5, 0L, 0)))
       (o7.lrstHighClks >= 50) should be (true)
       (o7.lrstLowClks >= 2) should be (true)
