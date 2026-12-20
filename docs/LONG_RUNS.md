@@ -37,7 +37,7 @@ Check the toolchain with the normal suite first: `cd test && make` (about 3 minu
 
 ## 1. Fuzz campaigns (most useful first)
 
-`test/test_fuzz.py` holds 14 randomized fuzzers. `FUZZ_SEED` picks the random stream and
+`test/test_fuzz.py` holds 16 randomized fuzzers. `FUZZ_SEED` picks the random stream and
 `FUZZ_SCALE` multiplies the number of cases. `test/run_fuzz_campaign.py` runs many seeds in
 parallel, one worker per core, each in its own directory:
 
@@ -48,7 +48,7 @@ python3 run_fuzz_campaign.py --seeds 201-2200 --scale 3     # overnight
 python3 run_fuzz_campaign.py --seeds 1-500 --scale 10 --tests 'fuzz_(swd_master|i2c_master|control_plane)'
 ```
 
-At scale 1 one seed of all 14 fuzzers takes about a minute of CPU with Icarus, so scale 3 is
+At scale 1 one seed of all 16 fuzzers takes about a minute of CPU with Icarus, so scale 3 is
 about 3 minutes per seed per core. `--sim verilator` also works.
 
 Each failing (seed, test) pair is printed with the exact command that reproduces it, and its log

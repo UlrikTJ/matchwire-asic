@@ -1,6 +1,6 @@
 # Tests
 
-This folder holds the cocotb testbench ([test.py](test.py), [test_fuzz.py](test_fuzz.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests and 14 fuzzers run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
+This folder holds the cocotb testbench ([test.py](test.py), [test_fuzz.py](test_fuzz.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests and 16 fuzzers run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
 
@@ -39,6 +39,8 @@ To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run s
 | `fuzz_ps2_rx` | `ps2_rx` | PS/2 device with an irregular clock and bad stop bits |
 | `fuzz_ws2812b_tx` | `ws2812b_tx` | Pulse-width checker |
 | `fuzz_manchester_loopback` | `manchester_tx` → `manchester_rx` | Independent Manchester decode of the wire, plus the receiver's output |
+| `fuzz_usb_ls_dpll_rx` | `usb_ls_dpll_rx` | Low-speed USB host: NRZI, bit stuffing, EOP, bit rate off by up to ±1.5% |
+| `fuzz_can_arbitration` | `can_20a_tx_arb` | Competing CAN node: random busy time, wins arbitration at a random recessive bit or stays quiet |
 | `fuzz_control_plane` | (no program) | Random host traffic through the real SPI port against a model of the register docs |
 
 `FUZZ_SEED` (default 1) picks the random stream and `FUZZ_SCALE` (default 1) multiplies the number of cases; gate-level runs use a quarter. Every failure message names its parameters, so `FUZZ_SEED=<seed> make COCOTB_TEST_MODULES=test_fuzz COCOTB_TEST_FILTER=<test>` reproduces it. For many seeds at once, use `python3 run_fuzz_campaign.py --seeds 1-200 --scale 3` (see [docs/LONG_RUNS.md](../docs/LONG_RUNS.md)).

@@ -74,7 +74,7 @@ Still open from that phase: proving the full engine datapath (timer, bit counter
 
 ### Fuzzing (done in CI; long campaigns pending)
 
-`test/test_fuzz.py` adds 14 randomized fuzzers, each driving a program from the bundle against a model of the far end of the wire, plus one that throws random host traffic at the control plane through the real SPI port. Every failure prints a seed that reproduces it. CI runs one seed of each; `test/run_fuzz_campaign.py` runs many seeds in parallel. `MW_FUZZ_SCALE` and `MW_FUZZ_SEED` now scale the Scala differential fuzzing the same way.
+`test/test_fuzz.py` adds 16 randomized fuzzers. Fifteen drive a program from the bundle against a model of the far end of the wire, and one throws random host traffic at the control plane through the real SPI port. Every failure prints a seed that reproduces it. CI runs one seed of each; `test/run_fuzz_campaign.py` runs many seeds in parallel. `MW_FUZZ_SCALE` and `MW_FUZZ_SEED` now scale the Scala differential fuzzing the same way.
 
 What the fuzzers found so far:
 

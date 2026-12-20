@@ -1205,3 +1205,165 @@ async def fuzz_control_plane(dut):
         assert int(dut.uo_out.value) & 0x02 == 0, f"{ctx}: host IRQ pin high with nothing pending"
     dut._log.info(f"RunMerge writes: {accepted} accepted, {rejected} rejected")
     assert rejected > 0 or mw.IS_GLS or FUZZ_SCALE < 1, "no RunMerge write was ever rejected"
+
+
+# --------------------------------------------------------------------------------------------
+# USB low-speed receive with clock drift
+# --------------------------------------------------------------------------------------------
+
+@cocotb.test()
+async def fuzz_usb_ls_dpll_rx(dut):
+    """usb_ls_dpll_rx (2x24) against a low-speed USB host model: SYNC plus 1-4 random payload
+    bytes (biased towards 0xFF runs so bit stuffing kicks in), NRZI on D+/D-, EOP, and a bit
+    rate off by up to +/-1.5% from 1.5 Mb/s at 50 MHz. The receiver must hand back exactly the
+    payload bytes."""
+    rng = fuzz_rng(dut, "fuzz_usb_ls_dpll_rx")
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 15, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0x80)
+    await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)       # inA = uio[0] (D-), inB = uio[1] (D+)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x05)
+    await mw.load_program(spi, mw.load_verified_rules("usb_ls_dpll_rx"))
+    cell = 50e6 / 1.5e6
+    for _ in range(n_cases(6)):
+        payload = [rng.choice([0xFF, 0x7F, 0xFE, rng.randrange(256)]) for _ in range(rng.randrange(1, 5))]
+        drift = rng.uniform(-0.015, 0.015)
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)
+        await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0xFF)
+        dut.uio_in.value = 0x01                               # idle J: D- high, D+ low
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x11)
+        await ClockCycles(dut.clk, 40)
+        bits = [(b >> i) & 1 for b in [0x80] + payload for i in range(8)]
+        stuffed, ones = [], 0
+        for b in bits:
+            stuffed.append(b)
+            ones = ones + 1 if b else 0
+            if ones == 6:
+                stuffed.append(0)
+                ones = 0
+        j = True
+        syms = []
+        for b in stuffed:
+            if b == 0:
+                j = not j
+            syms.append(0x01 if j else 0x02)                  # J = D- high, K = D+ high
+        syms += [0x00, 0x00, 0x01]                            # EOP: SE0, SE0, J
+        period = cell * (1.0 + drift)
+        t = 0
+        for k, s in enumerate(syms):
+            nxt = round((k + 1) * period)
+            dut.uio_in.value = s
+            await ClockCycles(dut.clk, nxt - t)
+            t = nxt
+        dut.uio_in.value = 0x01
+        await ClockCycles(dut.clk, 200)
+        got = await mw.pop_rx_burst(spi, 0, len(payload))
+        assert got == payload, f"drift={drift * 100:+.2f}%: received {got}, sent {payload}"
+        assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, f"drift={drift * 100:+.2f}%: extra bytes"
+        assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
+    dut.uio_in.value = 0
+
+
+# --------------------------------------------------------------------------------------------
+# CAN 2.0A arbitration
+# --------------------------------------------------------------------------------------------
+
+def can_stuff(bits):
+    out, prev, run = [], None, 0
+    for b in bits:
+        out.append(b)
+        run = run + 1 if b == prev else 1
+        prev = b
+        if run == 5:
+            out.append(1 - b)
+            prev, run = 1 - b, 1
+    return out
+
+
+@cocotb.test()
+async def fuzz_can_arbitration(dut):
+    """can_20a_tx_arb (1x48, open drain on uio[0], 12 cycles per bit) on a shared bus with a
+    competing node model: random payload, random busy time before the bus goes idle, and either
+    no competitor or one that wins arbitration at a random recessive bit. Checks the 11-bit idle
+    wait before SOF, the stuffed bit stream (exact 12-cycle bits), that the node lets go of the
+    bus for good after losing, that it drains its TX FIFO, and the IRQ."""
+    rng = fuzz_rng(dut, "fuzz_can_arbitration")
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+    await mw.write_cfg(spi, mw.CFG_OD_MASK, 0x01)
+    await mw.write_cfg(spi, mw.CFG_UIO_OUT_SEL0, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 7, 0, 3, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x37)
+    await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x04)
+    await mw.load_program(spi, mw.load_verified_rules("can_20a_tx_arb"))
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    try:
+        for _ in range(n_cases(4)):
+            payload = [rng.randrange(256) for _ in range(rng.randrange(1, 5))]
+            ours = [0] + can_stuff([(b >> (7 - k)) & 1 for b in payload for k in range(8)])
+            ones = [i for i, b in enumerate(ours) if b == 1 and i >= 1]
+            lose_at = rng.choice(ones) if ones and rng.random() < 0.5 else None
+            busy = rng.randrange(0, 60)
+            await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+            await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0xFF)
+            await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
+            await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + payload)
+            dut.i2c_sda_slave_o.value = 0 if busy else 1
+            log, errors = [], []
+            state = {"sof": None, "release": busy, "late": False}
+            active = True
+
+            async def competitor():
+                cyc = 0
+                while active:
+                    await RisingEdge(dut.clk)
+                    cyc += 1
+                    oe = int(dut.uio_oe.value) & 1
+                    if oe and int(dut.uio_out.value) & 1:
+                        errors.append("CAN node drove the bus high")
+                    if cyc < busy:
+                        dut.i2c_sda_slave_o.value = 0
+                        continue
+                    if state["sof"] is None and oe:
+                        state["sof"] = cyc
+                    slot = (cyc - state["sof"]) // 12 if state["sof"] is not None else -1
+                    if lose_at is not None and slot >= lose_at:
+                        dut.i2c_sda_slave_o.value = 0 if slot == lose_at else rng.randrange(2)
+                        if slot >= lose_at + 2 and oe:
+                            state["late"] = True
+                    else:
+                        dut.i2c_sda_slave_o.value = 1
+                    log.append(int(dut.i2c_sda_bus.value))
+
+            task = cocotb.start_soon(competitor())
+            await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
+            await ClockCycles(dut.clk, busy + 160 + 12 * (len(ours) + 20))
+            active = False
+            await task
+            dut.i2c_sda_slave_o.value = 1
+            ctx = f"payload={payload} busy={busy} lose_at={lose_at}"
+            assert not errors, f"{ctx}: {errors[:2]}"
+            assert state["sof"] is not None, f"{ctx}: never sent SOF"
+            assert state["sof"] - busy >= 144, f"{ctx}: SOF only {state['sof'] - busy} cycles after the bus went idle"
+            if lose_at is None:
+                start = state["sof"] - busy - 1 + 1
+                wire = [log[start + 12 * i + 6] for i in range(len(ours))]
+                for i in range(len(ours)):
+                    cell = log[start + 12 * i:start + 12 * i + 12]
+                    assert len(set(cell)) == 1, f"{ctx}: bit {i} not a clean 12-cycle cell {cell}"
+                assert wire == ours, f"{ctx}: wire {wire}, expected {ours}"
+            else:
+                assert not state["late"], f"{ctx}: kept driving after losing arbitration"
+                assert await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01, f"{ctx}: TX FIFO not drained"
+            assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, f"{ctx}: no IRQ"
+            assert await mw.read_status(spi, mw.STAT_ENG0_STATE) == 0, f"{ctx}: not back to idle"
+            assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, ctx
+    finally:
+        dut.i2c_sda_slave_o.value = 1
+        dut.i2c_bus_en.value = 0
