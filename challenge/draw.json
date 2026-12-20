@@ -1,0 +1,16 @@
+{
+  "chain": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+  "round": 34996612,
+  "round_time_unix": 1797793200,
+  "signature": "afa3e98db772dccfe078f63e7f3f2a0a057a7c8e889033a6106a620b5986ddfbd7f74011a9e7e5cb2a108a2ff0fe4508",
+  "randomness": "73e98063f35b05188211b232e511ca164aaa986143ca806caf0a1569fa40b6de",
+  "pool_size": 49,
+  "picks": [
+    "ir_rc6",
+    "t55xx",
+    "maple_bus",
+    "am230x",
+    "morse",
+    "mcs48"
+  ]
+}
