@@ -3189,37 +3189,45 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val wrBytes = Seq(0x81, 0xa4, 0xc3, 0x3c, 0x5a)
       val (o3, _) = runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600)
       o3.ops should be (Seq(("WR", 0x81, wrData, java.lang.Long.bitCount(wrData) & 1)))
-      ((spi.popRx(0) >> 5) & 0x07) should be (0x01)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x00) // an OK write pushes nothing to RX
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
 
-      // 4. Write with ACK=WAIT (0b010): must NOT drive WDATA, drains 4 bytes, pushes ACK, raises IRQ,
-      //    then immediately executes queued Read (pop WAIT ACK mid-flight so all 4 RDATA bytes fit in E0's RX FIFO).
-      val (o4, waitAckByte) = runSwdOps(wrBytes ++ Seq(0xa5), Seq(SwdResp("WR", 2), SwdResp("RD", 1, 0x12345678L)), 1150, popFirstMidAt = 220)
+      // 4. Write with ACK=WAIT (0b010): must NOT drive WDATA, drains its 4 data bytes, pushes the ACK byte and
+      //    raises the IRQ. The host pops the ACK, clears the IRQ and retries with a Read, as real software would.
+      val (o4, _) = runSwdOps(wrBytes, Seq(SwdResp("WR", 2)), 600)
       o4.hostDroveAfterBadAck should be (false)
       o4.busContention should be (false)
-      o4.ops should be (Seq(("BAD_ACK", 0x81, 2L, 0), ("RD", 0xa5, 0L, 0)))
+      o4.ops should be (Seq(("BAD_ACK", 0x81, 2L, 0)))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
-      ((waitAckByte >> 5) & 0x07) should be (0x02)
-      spi.popRxBurst(0, 4) should be (Seq(0x78, 0x56, 0x34, 0x12))
-      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+      ((spi.popRx(0) >> 5) & 0x07) should be (0x02)
       spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+      val (o4r, _) = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, 0x12345678L)), 600)
+      o4r.busContention should be (false)
+      o4r.ops should be (Seq(("RD", 0xa5, 0L, 0)))
+      spi.popRxBurst(0, 4) should be (Seq(0x78, 0x56, 0x34, 0x12))
+      spi.readStatus(StatusIdx.StickyErr) should be (0)
 
-      // 5. Two back-to-back queued Reads -> zero bus contention
+      // 5. Two back-to-back queued Reads: no bus contention. Eight RDATA bytes don't fit E0's 4-deep RX FIFO,
+      //    so the second word overflows and StickyErr[0] flags it. The host must pop each word before the next read ends.
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
       val (o5, _) = runSwdOps(Seq(0xa5, 0xa5), Seq(SwdResp("RD", 1, dpidr), SwdResp("RD", 1, 0xdeadbeefL)), 1250)
       o5.busContention should be (false)
       o5.ops should be (Seq(("RD", 0xa5, 0L, 0), ("RD", 0xa5, 0L, 0)))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x01) // TX empty
+      (spi.readStatus(StatusIdx.StickyErr) & 0x01) should be (0x01)
+      spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
+      spi.writeCfg(CfgAddr.ClearSticky, 0x00)
 
-      // 6. Read with 1 stale byte in RX FIFO -> still clocks all 32 data + parity bits (IRQ=0)
+      // 6. Write then Read with no popping in between: the OK write leaves RX empty, so all 4 RDATA bytes fit
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
       spi.writeCfg(CfgAddr.ClearIrq, 0x0f)
-      runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600) // leaves 1 ACK byte in RX FIFO
+      runSwdOps(wrBytes, Seq(SwdResp("WR", 1)), 600)
       val (o6, _) = runSwdOps(Seq(0xa5), Seq(SwdResp("RD", 1, dpidr)), 600)
       o6.ops should be (Seq(("RD", 0xa5, 0L, 0)))
       o6.busContention should be (false)
+      spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
+      spi.readStatus(StatusIdx.StickyErr) should be (0)
 
       // 7. ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
       spi.writeCfg(CfgAddr.FlushFifo, 0xff)
@@ -3230,8 +3238,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       (o7.lrstLowClks >= 2) should be (true)
       spi.popRxBurst(0, 4) should be (Seq(0x77, 0x14, 0xa0, 0x2b))
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x00)
-      // Note: step 6 deliberately overflows E0's 4-deep RX FIFO by 1 byte to verify aux-counted 32-bit clocking.
-      (spi.readStatus(StatusIdx.StickyErr) & 0x8e) should be (0)
+      spi.readStatus(StatusIdx.StickyErr) should be (0)
     }
   }
 

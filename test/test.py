@@ -2101,19 +2101,20 @@ async def test_i2s_rx_and_swd_master(dut):
     wr_bytes = [0x81, 0xA4, 0xC3, 0x3C, 0x5A]
     ops3, _, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
     assert ops3 == [("WR", 0x81, wr_data, bin(wr_data).count("1") & 1)]
-    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x01
+    assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00, "An OK write must not push anything to RX"
+    assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
-    # Write with ACK=WAIT (0b010): no WDATA driven, drains 4 bytes, pushes ACK + IRQ, then Read succeeds
-    # (pop WAIT ACK mid-flight so all 4 RDATA bytes fit in E0's 4-deep RX FIFO with StickyErr=0)
-    ops4, _, _, bad4, cont4, wait_ack_b = await run_swd_ops(
-        wr_bytes + [0xA5], [("WR", 2, 0, False), ("RD", 1, 0x12345678, False)], 1150, pop_first_mid_at=220
-    )
-    assert not bad4 and not cont4 and ops4 == [("BAD_ACK", 0x81, 2, 0), ("RD", 0xA5, 0, 0)]
+    # Write with ACK=WAIT (0b010): no WDATA driven, its 4 data bytes are drained, the ACK byte is pushed and the
+    # IRQ fires. The host then pops the ACK, clears the IRQ and retries with a read, as real software would.
+    ops4, _, _, bad4, cont4, _ = await run_swd_ops(wr_bytes, [("WR", 2, 0, False)], 600)
+    assert not bad4 and not cont4 and ops4 == [("BAD_ACK", 0x81, 2, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
-    assert ((wait_ack_b >> 5) & 0x07) == 0x02
+    assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x02
+    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
+    ops4r, _, _, _, cont4r, _ = await run_swd_ops([0xA5], [("RD", 1, 0x12345678, False)], 600)
+    assert not cont4r and ops4r == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x78, 0x56, 0x34, 0x12]
     assert await read_status(spi, STAT_STICKY_ERR) == 0
-    await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
 
     # Read with ACK=FAULT (0b100): stops immediately, pushes ACK + IRQ
     ops4b, _, _, bad4b, cont4b, _ = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
@@ -2122,19 +2123,25 @@ async def test_i2s_rx_and_swd_master(dut):
     assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x04
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
 
-    # Two back-to-back queued Reads -> zero bus contention
+    # Two back-to-back queued reads: no bus contention. Eight RDATA bytes don't fit E0's 4-deep RX FIFO, so the
+    # second word overflows and StickyErr[0] says so. The host has to pop each word before the next read ends.
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     ops5, _, _, _, cont5, _ = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
     assert not cont5 and ops5 == [("RD", 0xA5, 0, 0), ("RD", 0xA5, 0, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+    assert (await read_status(spi, STAT_STICKY_ERR) & 0x01) == 0x01, "Expected the second queued read to overflow RX"
+    assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
+    await write_cfg(spi, CFG_CLEAR_STICKY, 0x00)
 
-    # Read with 1 stale byte in RX FIFO -> still clocks all 32 data + parity bits (IRQ=0)
+    # Write then read with no popping in between: the OK write leaves RX empty, so all 4 RDATA bytes fit
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
     await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
     ops6, _, _, _, cont6, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
     assert not cont6 and ops6 == [("RD", 0xA5, 0, 0)]
+    assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
 
     # ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
@@ -2144,7 +2151,144 @@ async def test_i2s_rx_and_swd_master(dut):
     assert lh7 >= 50 and ll7 >= 2
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
-    assert (await read_status(spi, STAT_STICKY_ERR) & 0x8E) == 0
+    assert await read_status(spi, STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def test_swd_jtag_to_swd_switch_via_program_swap(dut):
+    """SWJ-DP targets start in JTAG mode and ignore SWD until they see the JTAG-to-SWD select sequence
+    (>= 50 ones, then 0xE79E LSB first) followed by a line reset. swd_master_1x48 has no room for the select
+    sequence, so the host sends it with spi_master_mode0 (LSB first) on the same two pins, then swaps the SWD
+    program back in. Without the sequence, a line reset plus DPIDR read gets no answer (ACK reads 0b111)."""
+    spi = await setup_dut(dut)
+    dpidr = 0x2BA01477
+    tgt = {"mode": "JTAG", "ones": 0, "cand": None, "cand_n": 0, "active": True, "reads": 0}
+
+    async def swj_dp_target():
+        # SWDIO on uio[0] (host drives via E0.outA), SWCLK on uio[1]; the target samples and drives on SWCLK rise.
+        prev = 0
+        n = 0
+        hdr = 0
+        dut.uio_in.value = 0x01
+        while tgt["active"]:
+            await RisingEdge(dut.clk)
+            uo, oe = int(dut.uio_out.value), int(dut.uio_oe.value)
+            clk = (uo >> 1) & 1
+            rise = prev == 0 and clk == 1
+            prev = clk
+            if not rise:
+                continue
+            drv, bit = oe & 1, uo & 1
+            if tgt["mode"] in ("JTAG", "SELECTED") and n == 0:
+                if not drv:
+                    continue
+                if tgt["mode"] == "JTAG":
+                    if tgt["cand"] is not None:
+                        tgt["cand"] |= bit << tgt["cand_n"]
+                        tgt["cand_n"] += 1
+                        if tgt["cand_n"] == 16:
+                            tgt["mode"] = "SELECTED" if tgt["cand"] == 0xE79E else "JTAG"
+                            tgt["cand"], tgt["ones"] = None, 0
+                    elif bit:
+                        tgt["ones"] += 1
+                    else:
+                        if tgt["ones"] >= 50:
+                            tgt["cand"], tgt["cand_n"] = 0, 1  # this 0 is bit 0 of the candidate
+                        tgt["ones"] = 0
+                else:  # SELECTED: wait for a line reset (>= 50 ones, then >= 2 idle zeros)
+                    if bit:
+                        tgt["ones"] += 1
+                        tgt["zeros"] = 0
+                    else:
+                        tgt["zeros"] = tgt.get("zeros", 0) + 1 if tgt["ones"] >= 50 else 0
+                        if tgt["zeros"] >= 2:
+                            tgt["mode"], tgt["ones"] = "SWD", 0
+                        elif tgt["ones"] < 50:
+                            tgt["ones"] = 0
+                continue
+            if tgt["mode"] != "SWD":
+                continue
+            # SWD mode: answer DP reads of DPIDR (0xA5); ignore idle low cycles before the start bit
+            if n == 0:
+                if drv and bit:
+                    n, hdr = 1, 1
+                continue
+            n += 1
+            if n <= 8:
+                hdr |= bit << (n - 1)
+                continue
+            if 9 <= n <= 11:
+                dut.uio_in.value = (0b001 >> (n - 9)) & 1 if hdr == 0xA5 else 1
+                continue
+            if hdr != 0xA5:
+                n = 0
+                continue
+            if 12 <= n <= 43:
+                dut.uio_in.value = (dpidr >> (n - 12)) & 1
+            elif n == 44:
+                dut.uio_in.value = bin(dpidr).count("1") & 1
+            elif n == 45:
+                dut.uio_in.value = 1
+                tgt["reads"] += 1
+                n = 0
+
+    async def load_swd():
+        await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+        await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)        # LSB first
+        await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08)     # phase flag holds RnW
+        await write_cfg(spi, CFG_ENG0_T0_LO, 4, 0)
+        await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
+        await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0x00, 0x04)
+        await load_program(spi, load_verified_rules("swd_master_1x48"), rules_per_bank=12, bank=0)
+
+    await write_cfg(spi, CFG_OD_MASK, 0x00)
+    await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00, 0x01)      # uio[0] = SWDIO (E0.outA), uio[1] = SWCLK (E0.outB)
+    await write_cfg(spi, CFG_ENG0_IN_MUX, 0x00)
+    t = cocotb.start_soon(swj_dp_target())
+    try:
+        # 1. Line reset + DPIDR read straight away: the target is still in JTAG mode, so the ACK reads 0b111
+        await load_swd()
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x00, 0xA5])
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+        await ClockCycles(dut.clk, 2000)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+        assert tgt["mode"] == "JTAG" and tgt["reads"] == 0
+        assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
+        assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x07
+        await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
+        await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+
+        # 2. Swap in spi_master_mode0 (4x12, bank 0 only) and send 56 ones then 0xE79E, LSB first
+        await write_cfg(spi, CFG_RUN_MERGE, 0x00)
+        await load_program(spi, load_verified_rules("spi_master_mode0") + [[0] * 9] * 6, rules_per_bank=12, bank=0)
+        await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x00)
+        await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + [0xFF] * 7 + [0x9E])
+        await write_cfg(spi, CFG_RUN_MERGE, 0x01)
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0xE7])     # 9th byte once the 8-deep TX FIFO has room
+        for _ in range(40):
+            await ClockCycles(dut.clk, 100)
+            if tgt["mode"] == "SELECTED":
+                break
+        assert tgt["mode"] == "SELECTED", f"Target never saw the JTAG-to-SWD sequence (mode={tgt['mode']})"
+        # spi_master also pushes one (meaningless) MISO byte per byte sent; 9 of them overflow the 4-deep RX FIFO
+        await write_cfg(spi, CFG_CLEAR_STICKY, 0x00)
+
+        # 3. Swap swd_master_1x48 back in: line reset (0x00), then the DPIDR read now gets an answer
+        await load_swd()
+        await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
+        await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x00, 0xA5])
+        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
+        await ClockCycles(dut.clk, 2000)
+        await write_cfg(spi, CFG_RUN_MERGE, 0x70)
+        assert tgt["mode"] == "SWD" and tgt["reads"] == 1
+        assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
+        assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
+        assert await read_status(spi, STAT_STICKY_ERR) == 0
+    finally:
+        tgt["active"] = False
+        await t
 
 
 @cocotb.test()

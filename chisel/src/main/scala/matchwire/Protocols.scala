@@ -1814,12 +1814,15 @@ object Protocols {
    * 48-Rule ARM Serial Wire Debug (SWD ADIv5) Master (1x48 mode, bidir SWDIO + SWCLK, LSB-first).
    * outA/inA = SWDIO, outB = SWCLK. Requires lsbFirst=1, nCfg=7, auxCfg=3, OffMatchMode=0x08 (phaseKeyMode=1),
    * crcPoly=0x0001, CrcCtrl=0x04 (crcReflect=1, initOnes=0 -> bit 0 is exact running 32-bit even parity!), T0 >= 4.
-   * Samples SWDIO just before SWCLK rise (ADIv5 spec timing), latches RnW into outC/phaseKeyMode (safe for
-   * back-to-back queued reads), checks 3-bit ACK (aborts + drains write bytes + FireHostIrq on WAIT/FAULT),
-   * counts 4 read bytes via aux (immune to stale RX FIFO bytes), and triggers >=50-cycle line reset when req[0]==0:
-   *   - Push [0x00] for ADIv5 line reset (112 HIGH SWCLKs + 8 LOW SWCLKs)
-   *   - Push [req] for 32-bit SWD Read (pops 4 RDATA bytes; FireHostIrq on bad ACK or parity mismatch)
-   *   - Push [req, w0, w1, w2, w3] for 32-bit SWD Write (pops 1-byte ACK and sends HW-computed parity bit)
+   * Samples SWDIO just before SWCLK rise (ADIv5 spec timing), latches RnW into outC/phaseKeyMode (no bus
+   * contention on back-to-back queued requests), checks the 3-bit ACK (aborts, drains write bytes and fires
+   * FireHostIrq on WAIT/FAULT), counts the 4 read bytes with aux, and runs a line reset when req[0] == 0:
+   *   - Push [0x00] for an ADIv5 line reset (112 HIGH SWCLKs + 8 LOW SWCLKs)
+   *   - Push [req] for a 32-bit read: 4 RDATA bytes go to the RX FIFO; FireHostIrq on bad ACK or parity
+   *   - Push [req, w0, w1, w2, w3] for a 32-bit write with hardware parity; nothing goes to the RX FIFO on OK
+   * On WAIT/FAULT the raw ACK byte (ACK in bits [7:5]) is pushed and FireHostIrq fires. E0's RX FIFO is 4 deep,
+   * so the host must pop each read's 4 bytes (and any bad-ACK byte) before the next read finishes.
+   * The JTAG-to-SWD select sequence (0xE79E) is not built in: send it with spi_master_mode0 LSB-first, then swap.
    */
   def swdMaster1x48Rules(): Seq[Rule] = {
     val IDLE       = 0
@@ -1912,7 +1915,7 @@ object Protocols {
            Act(RD_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
            name = "swd_ack_ok_read"),
       Rule(Key(state = Some(ACK_HI), timerZero = Some(1), auxZero = Some(1), cntZero = Some(0), sameBit = Some(0)),
-           Act(TRN2_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0, fifo = FifoOp.PushRx),
+           Act(TRN2_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "swd_ack_ok_write"),
       Rule(Key(state = Some(ACK_HI), timerZero = Some(1), auxZero = Some(1), cntZero = Some(1), sameBit = Some(1)),
            Act(END_LO, outA = OutOp.HiZ, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
@@ -1932,7 +1935,7 @@ object Protocols {
            Act(END_LO, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
            name = "swd_wr_drain_done"),
 
-      // 32-bit Read + Hardware Even-Parity Verification (aux counts 4 bytes, immune to stale RX)
+      // 32-bit Read + Hardware Even-Parity Verification (aux counts the 4 data bytes)
       Rule(Key(state = Some(RD_LO), timerZero = Some(1)),
            Act(RD_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0, sr = SrOp.Shift, crc = CrcOp.StepInA),
            name = "swd_rd_rise"),
