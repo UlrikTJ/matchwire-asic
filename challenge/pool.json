@@ -1,0 +1,272 @@
+{
+  "source": "https://github.com/sigrokproject/libsigrokdecode @ 71f451443029322d57376214c330b518efd84f88",
+  "rules": "were fixed before the draw and are applied mechanically:\n  1. every libsigrokdecode decoder whose input is raw logic (inputs = ['logic']);\n  2. minus decoders tagged 'Util' (measurement tools such as counter or timing, not protocols);\n  3. minus the protocols MatchWire already ships as programs.\nNothing else is removed: protocols that need more pins or speed than the chip has stay in, and\nif one is drawn it is reported as out of reach, with the reason.",
+  "pool": [
+    {
+      "id": "ac97",
+      "name": "Audio Codec '97",
+      "tags": "['Audio', 'PC']"
+    },
+    {
+      "id": "am230x",
+      "name": "Aosong AM230x/DHTxx/RHTxx",
+      "tags": "['IC', 'Sensor']"
+    },
+    {
+      "id": "aud",
+      "name": "Advanced User Debugger",
+      "tags": "['Debug/trace']"
+    },
+    {
+      "id": "avr_pdi",
+      "name": "Atmel Program and Debug Interface",
+      "tags": "['Debug/trace']"
+    },
+    {
+      "id": "caliper",
+      "name": "Digital calipers",
+      "tags": "['Analog/digital', 'Sensor']"
+    },
+    {
+      "id": "cec",
+      "name": "HDMI-CEC",
+      "tags": "['Display', 'PC']"
+    },
+    {
+      "id": "cjtag",
+      "name": "Compact Joint Test Action Group (IEEE 1149.7)",
+      "tags": "['Debug/trace']"
+    },
+    {
+      "id": "dali",
+      "name": "Digital Addressable Lighting Interface",
+      "tags": "['Embedded/industrial', 'Lighting']"
+    },
+    {
+      "id": "dcf77",
+      "name": "DCF77 time protocol",
+      "tags": "['Clock/timing']"
+    },
+    {
+      "id": "dsi",
+      "name": "Digital Serial Interface",
+      "tags": "['Embedded/industrial', 'Lighting']"
+    },
+    {
+      "id": "em4100",
+      "name": "RFID EM4100",
+      "tags": "['IC', 'RFID']"
+    },
+    {
+      "id": "em4305",
+      "name": "RFID EM4205/EM4305",
+      "tags": "['IC', 'RFID']"
+    },
+    {
+      "id": "flexray",
+      "name": "FlexRay",
+      "tags": "['Automotive']"
+    },
+    {
+      "id": "graycode",
+      "name": "Gray code and rotary encoder",
+      "tags": "['Encoding']"
+    },
+    {
+      "id": "ieee488",
+      "name": "IEEE-488 GPIB/HPIB/IEC",
+      "tags": "['PC', 'Retro computing']"
+    },
+    {
+      "id": "ir_irmp",
+      "name": "IR IRMP",
+      "tags": "['IR']"
+    },
+    {
+      "id": "ir_rc5",
+      "name": "IR RC-5",
+      "tags": "['IR']"
+    },
+    {
+      "id": "ir_rc6",
+      "name": "IR RC-6",
+      "tags": "['IR']"
+    },
+    {
+      "id": "ir_sirc",
+      "name": "Sony IR (SIRC)",
+      "tags": "['IR']"
+    },
+    {
+      "id": "lfast",
+      "name": "NXP LFAST interface",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "lpc",
+      "name": "Low Pin Count",
+      "tags": "['PC']"
+    },
+    {
+      "id": "maple_bus",
+      "name": "SEGA Maple bus",
+      "tags": "['Retro computing']"
+    },
+    {
+      "id": "mcs48",
+      "name": "Intel MCS-48",
+      "tags": "['Retro computing']"
+    },
+    {
+      "id": "mdio",
+      "name": "Management Data Input/Output",
+      "tags": "['Networking']"
+    },
+    {
+      "id": "microwire",
+      "name": "Microwire",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "miller",
+      "name": "Miller encoding",
+      "tags": "['Encoding']"
+    },
+    {
+      "id": "morse",
+      "name": "Morse code",
+      "tags": "['Encoding']"
+    },
+    {
+      "id": "ook",
+      "name": "On-off keying",
+      "tags": "['Encoding']"
+    },
+    {
+      "id": "pjdl",
+      "name": "Padded Jittering Data Link",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "pwm",
+      "name": "Pulse-width modulation",
+      "tags": "['Encoding']"
+    },
+    {
+      "id": "qi",
+      "name": "Qi charger protocol",
+      "tags": "['Embedded/industrial', 'Wireless/RF']"
+    },
+    {
+      "id": "rc_encode",
+      "name": "Remote control encoder",
+      "tags": "['IC', 'IR']"
+    },
+    {
+      "id": "sae_j1850_vpw",
+      "name": "SAE J1850 VPW.",
+      "tags": "['Automotive']"
+    },
+    {
+      "id": "sda2506",
+      "name": "Siemens SDA 2506-5",
+      "tags": "['IC', 'Memory']"
+    },
+    {
+      "id": "sdcard_sd",
+      "name": "Secure Digital card (SD mode)",
+      "tags": "['Memory']"
+    },
+    {
+      "id": "sdq",
+      "name": "Texas Instruments SDQ",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "seven_segment",
+      "name": "7-segment display",
+      "tags": "['Display']"
+    },
+    {
+      "id": "sle44xx",
+      "name": "SLE44xx memory card",
+      "tags": "['Memory']"
+    },
+    {
+      "id": "spdif",
+      "name": "Sony/Philips Digital Interface Format",
+      "tags": "['Audio', 'PC']"
+    },
+    {
+      "id": "st7735",
+      "name": "Sitronix ST7735",
+      "tags": "['Display', 'IC']"
+    },
+    {
+      "id": "stepper_motor",
+      "name": "Stepper motor position / speed",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "swim",
+      "name": "STM8 SWIM bus",
+      "tags": "['Debug/trace']"
+    },
+    {
+      "id": "t55xx",
+      "name": "RFID T55xx",
+      "tags": "['IC', 'RFID']"
+    },
+    {
+      "id": "tdm_audio",
+      "name": "Time division multiplex audio",
+      "tags": "['Audio']"
+    },
+    {
+      "id": "tlc5620",
+      "name": "Texas Instruments TLC5620",
+      "tags": "['IC', 'Analog/digital']"
+    },
+    {
+      "id": "usb_power_delivery",
+      "name": "USB Power Delivery",
+      "tags": "['PC']"
+    },
+    {
+      "id": "wiegand",
+      "name": "Wiegand interface",
+      "tags": "['Embedded/industrial', 'RFID']"
+    },
+    {
+      "id": "xy2-100",
+      "name": "XY2-100(E) and XY-200(E) galvanometer protocol",
+      "tags": "['Embedded/industrial']"
+    },
+    {
+      "id": "z80",
+      "name": "Zilog Z80 CPU",
+      "tags": "['Retro computing']"
+    }
+  ],
+  "removed": {
+    "can": "already shipped: can_20a_tx_arb",
+    "counter": "tagged Util (measurement tool)",
+    "guess_bitrate": "tagged Util (measurement tool)",
+    "i2c": "already shipped: i2c_master_tx, i2c_master_bidir_1x48, i2c_target_slave",
+    "i2s": "already shipped: i2s_stereo_tx, i2s_stereo_rx",
+    "ir_nec": "already shipped: nec_ir_rx",
+    "jitter": "tagged Util (measurement tool)",
+    "jtag": "already shipped: jtag_tap_master",
+    "numbers_and_state": "tagged Util (measurement tool)",
+    "onewire_link": "already shipped: onewire_master_tx",
+    "parallel": "tagged Util (measurement tool)",
+    "ps2": "already shipped: ps2_rx",
+    "rgb_led_ws281x": "already shipped: ws2812b_tx",
+    "signature": "tagged Util (measurement tool)",
+    "spi": "already shipped: spi_master_mode0..3, spi_slave_mode0, spi_slave_cs_mode0",
+    "swd": "already shipped: swd_master_1x48",
+    "timing": "tagged Util (measurement tool)",
+    "uart": "already shipped: uart_tx, uart_rx",
+    "usb_signalling": "already shipped: usb_ls_dpll_rx, usb_ls_diff_tx, usb_nrzi_stuff_tx, usb_nrzi_unstuff_rx"
+  }
+}
