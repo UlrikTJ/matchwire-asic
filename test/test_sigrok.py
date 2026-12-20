@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Captures for the third-party decoder check.
+
+Each test runs a program from the bundle, records the chip's output pins cycle by cycle and
+writes them to sigrok_captures/<name>.vcd, together with the sigrok-cli decoder to run and the
+values that decoder must report (sigrok_captures/<name>.json). check_sigrok.py then runs
+sigrok-cli (libsigrokdecode's own decoders, which we didn't write) over every capture.
+CI installs sigrok-cli and runs the check after the cocotb suite.
+"""
+import json
+import os
+import random
+
+import cocotb
+from cocotb.triggers import ClockCycles, RisingEdge
+
+import test as mw
+from test_fuzz import _StretchingI2cMemory
+
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sigrok_captures")
+
+
+def write_capture(name, signals, decoder, annotations, expected):
+    """signals: {channel: [0/1 per 20 ns cycle]}. VCD timescale 10 ns (100 MHz sample rate)."""
+    os.makedirs(OUT, exist_ok=True)
+    names = list(signals)
+    ids = {n: chr(33 + i) for i, n in enumerate(names)}
+    n = len(signals[names[0]])
+    lines = ["$timescale 10ns $end", "$scope module chip $end"]
+    lines += [f"$var wire 1 {ids[k]} {k} $end" for k in names]
+    lines += ["$upscope $end", "$enddefinitions $end"]
+    prev = {}
+    for t in range(n):
+        changes = [f"{signals[k][t]}{ids[k]}" for k in names if prev.get(k) != signals[k][t]]
+        if changes:
+            lines.append(f"#{2 * t}")
+            lines += changes
+            prev.update({k: signals[k][t] for k in names})
+    lines.append(f"#{2 * n}")
+    with open(os.path.join(OUT, name + ".vcd"), "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    with open(os.path.join(OUT, name + ".json"), "w") as fh:
+        json.dump({"decoder": decoder, "annotations": annotations, "expected": expected}, fh, indent=1)
+
+
+async def record(dut, cycles, probes):
+    """Sample callables once per clock for `cycles` cycles."""
+    out = {k: [] for k in probes}
+    for _ in range(cycles):
+        await RisingEdge(dut.clk)
+        for k, f in probes.items():
+            out[k].append(f())
+    return out
+
+
+@cocotb.test()
+async def sigrok_uart_tx(dut):
+    rng = random.Random(0x51A1)
+    spi = await mw.setup_dut(dut)
+    bit = 48
+    data = [rng.randrange(256) for _ in range(16)]
+    await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, bit - 1, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
+    await mw.load_program(spi, mw.load_verified_rules("uart_tx"))
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
+    await ClockCycles(dut.clk, 10)
+    rec = cocotb.start_soon(record(dut, 400 + len(data) * 10 * bit + 2000, {"tx": lambda: int(dut.uart_tx_pin.value)}))
+    for i in range(0, len(data), 8):
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[i:i + 8])
+        await ClockCycles(dut.clk, 8 * 10 * bit)
+    sig = await rec
+    write_capture("uart_tx", sig, f"uart:rx=tx:baudrate={round(50e6 / bit)}", "uart=rx-data",
+                  [f"{b:02X}" for b in data])
+
+
+@cocotb.test()
+async def sigrok_spi_master(dut):
+    rng = random.Random(0x51A2)
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 7, 0)
+    for mode in range(4):
+        data = [rng.randrange(256) for _ in range(4)]
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x00)
+        await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0xFF)
+        await mw.load_program(spi, mw.load_verified_rules(f"spi_master_mode{mode}"))
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
+        await ClockCycles(dut.clk, 20)
+        uo = lambda k: (lambda: (int(dut.uo_out.value) >> k) & 1)
+        rec = cocotb.start_soon(record(dut, 3000, {"mosi": uo(2), "clk": uo(3), "cs": uo(4)}))
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data)
+        sig = await rec
+        write_capture(f"spi_master_mode{mode}", sig,
+                      f"spi:clk=clk:mosi=mosi:cs=cs:cpol={mode >> 1}:cpha={mode & 1}", "spi=mosi-data",
+                      [f"{b:02X}" for b in data])
+
+
+@cocotb.test()
+async def sigrok_i2c_master(dut):
+    rng = random.Random(0x51A3)
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+    await mw.write_cfg(spi, mw.CFG_OD_MASK, 0x03)
+    await mw.write_cfg(spi, mw.CFG_UIO_OUT_SEL0, 0x00, 0x01)
+    await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 29, 0)      # the 400 kHz setting
+    await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0xA1)
+    await mw.load_program(spi, mw.load_verified_rules("i2c_master_bidir_1x48"))
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    _StretchingI2cMemory(rng, sda=dut.i2c_sda_bus, sda_o=dut.i2c_sda_slave_o,
+                         scl=dut.i2c_scl_bus, scl_o=dut.i2c_scl_slave_o, addr=0x50, size=256)
+    ptr = rng.randrange(256 - 3)
+    payload = [rng.randrange(256) for _ in range(3)]
+    probes = {"scl": lambda: int(dut.i2c_scl_bus.value), "sda": lambda: int(dut.i2c_sda_bus.value)}
+    try:
+        await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
+        rec = cocotb.start_soon(record(dut, 9000, probes))
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
+        w = await rec
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+        await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, (len(payload) << 4) | 0x07)
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, ptr])
+        rec = cocotb.start_soon(record(dut, 9000, probes))
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
+        r = await rec
+        got = await mw.pop_rx_burst(spi, 0, len(payload))
+        assert got == payload, f"read back {got}, wrote {payload}"
+    finally:
+        dut.i2c_bus_en.value = 0
+    sig = {k: w[k] + r[k] for k in probes}
+    expected = (["Address write: 50", f"Data write: {ptr:02X}"] + [f"Data write: {b:02X}" for b in payload]
+                + ["Address write: 50", f"Data write: {ptr:02X}", "Address read: 50"]
+                + [f"Data read: {b:02X}" for b in payload])
+    write_capture("i2c_master_bidir", sig, "i2c:scl=scl:sda=sda",
+                  "i2c=address-read:address-write:data-read:data-write", expected)
+
+
+@cocotb.test()
+async def sigrok_ws2812b(dut):
+    rng = random.Random(0x51A4)
+    spi = await mw.setup_dut(dut)
+    leds = [[rng.randrange(256) for _ in range(3)] for _ in range(3)]      # (G, R, B) on the wire
+    await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 39, 0, 19, 0)               # 0.8 us / 0.4 us
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
+    await mw.load_program(spi, mw.load_verified_rules("ws2812b_tx"))
+    data = [b for led in leds for b in led]
+    await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[:8])
+    rec = cocotb.start_soon(record(dut, 3000 + len(data) * 8 * 60 + 3000,
+                                   {"din": lambda: (int(dut.uo_out.value) >> 2) & 1}))
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
+    await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[8:])
+    sig = await rec
+    write_capture("ws2812b", sig, "rgb_led_ws281x:din=din", "rgb_led_ws281x=rgb",
+                  [f"#{r:02x}{g:02x}{b:02x}" for g, r, b in leds])

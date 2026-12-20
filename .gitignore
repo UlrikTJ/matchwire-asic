@@ -72,3 +72,4 @@ personal_guide/
 
 # fuzz campaign working directories
 test/fuzz_campaign/
+test/sigrok_captures/

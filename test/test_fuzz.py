@@ -423,8 +423,9 @@ async def fuzz_i2c_master(dut):
     """i2c_master_bidir_1x48 against cocotbext-i2c's I2cMemory with random clock stretching.
     Random pointer, payload and divider; writes, repeated-start reads, and writes to an absent
     address (must NACK, raise the IRQ, drop the rest of the transfer and leave memory alone). A bus
-    monitor checks that the chip never moves SDA on the same cycle as an SCL edge, and that SDA
-    only changes while SCL is high for the expected START, repeated START and STOP conditions."""
+    monitor checks that the chip never moves SDA on the same cycle as an SCL edge, that SDA only
+    changes while SCL is high for the expected START, repeated START and STOP conditions, and
+    the SCL timing: low for 2(T0+1) cycles, high for (T0+1)+(T1+1), or T0+4 after a stretch."""
     rng = fuzz_rng(dut, "fuzz_i2c_master")
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
@@ -443,6 +444,7 @@ async def fuzz_i2c_master(dut):
     shadow = bytearray(256)
 
     events, bus_errors = [], []
+    scl_lows, scl_highs = [], []
     watching = True
 
     def master_sda():
@@ -452,6 +454,7 @@ async def fuzz_i2c_master(dut):
     async def bus_monitor():
         await RisingEdge(dut.clk)
         pscl, psda, pm = int(dut.i2c_scl_bus.value), int(dut.i2c_sda_bus.value), master_sda()
+        run = 1
         while watching:
             await RisingEdge(dut.clk)
             scl, sda, m = int(dut.i2c_scl_bus.value), int(dut.i2c_sda_bus.value), master_sda()
@@ -459,6 +462,10 @@ async def fuzz_i2c_master(dut):
                 bus_errors.append(f"master changed SDA on an SCL edge (scl {pscl}->{scl})")
             if sda != psda and scl == 1 and pscl == 1:
                 events.append("S" if sda == 0 else "P")
+            if scl != pscl:
+                (scl_lows if pscl == 0 else scl_highs).append(run)
+                run = 0
+            run += 1
             pscl, psda, pm = scl, sda, m
 
     mon = cocotb.start_soon(bus_monitor())
@@ -498,7 +505,15 @@ async def fuzz_i2c_master(dut):
             # write
             await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
+            scl_lows.clear()
+            scl_highs.clear()
             await run_until_idle(max(t0, t1))
+            # SCL timing (see host/matchwire_timing.py): tLOW = 2(T0+1). tHIGH = (T0+1)+(T1+1) for a
+            # bit the device didn't stretch; after a stretch the master still waits for SCL to read
+            # high through the synchronizer (3 cycles) and then holds it for T0+1.
+            assert min(scl_lows[1:]) == 2 * (t0 + 1), f"t0={t0} t1={t1}: shortest SCL low {min(scl_lows[1:])}"
+            assert min(scl_highs[1:]) >= t0 + 4, f"t0={t0} t1={t1}: shortest SCL high {min(scl_highs[1:])}"
+            assert t0 + t1 + 2 in scl_highs, f"t0={t0} t1={t1}: no unstretched SCL high of (T0+1)+(T1+1)"
             shadow[ptr:ptr + len(payload)] = bytes(payload)
             assert mem.read_mem(0, 256) == bytes(shadow), f"t0={t0} t1={t1} ptr={ptr}: memory mismatch"
             assert events == ["S", "P"], f"write bus events {events}"

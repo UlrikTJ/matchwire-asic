@@ -69,9 +69,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      - name: Install iverilog and sigrok-cli
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog sigrok-cli
 
       - name: Setup python
         uses: actions/setup-python@v7
@@ -109,6 +109,12 @@ jobs:
           make SIM=icarus
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
+
+      - name: Decode output captures with libsigrokdecode (third-party decoders)
+        run: |
+          cd test
+          sigrok-cli --version | head -n 3
+          python check_sigrok.py
 
       - name: Test Summary
         uses: test-summary/action@v2.6

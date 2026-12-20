@@ -903,3 +903,28 @@ def test_machine_spi_transport_and_bringup_error_paths():
         _run_bringup_with(_StubBoard(wdog=0x10))
     with pytest.raises(RuntimeError):
         _run_bringup_with(_StubBoard(stall_ts=True))
+
+
+def test_timing_helpers_match_measured_formulas():
+    from host import matchwire_timing as mt
+
+    u = mt.uart(50e6, 115200)
+    assert (u["T0"], u["T1"]) == (433, 216) and abs(u["error_ppm"]) < 100
+    assert mt.uart(50e6, 3_125_000)["T0"] == 15
+    with pytest.raises(ValueError):
+        mt.uart(50e6, 20e6)
+
+    s = mt.spi_master(50e6, 6e6)
+    assert s["T0"] == 4 and s["sclk_hz"] == 5e6 and s["miso_ok"]
+    assert mt.spi_master(50e6, 25e6, full_duplex=False)["T0"] == 0
+    assert mt.spi_master(50e6, 25e6)["T0"] == 3        # MISO needs a 4-cycle half period
+
+    f = mt.i2c_master(50e6, "fast")
+    assert (f["T0"], f["T1"]) == (32, 25) and abs(f["scl_hz"] - 400e3) < 1
+    assert f["tlow_s"] >= 1.3e-6 and f["thigh_stretched_s"] >= 0.6e-6
+    sm = mt.i2c_master(50e6, "standard")
+    assert sm["thigh_stretched_s"] >= 4.0e-6 and sm["scl_hz"] < 100e3
+    assert abs(mt.i2c_master(50e6, "standard", stretching=False)["scl_hz"] - 100e3) < 1
+
+    w = mt.ws2812b(50e6)
+    assert (w["T0"], w["T1"]) == (39, 19) and w["ok"]
