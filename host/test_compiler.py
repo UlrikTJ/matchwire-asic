@@ -206,7 +206,7 @@ def test_disassemble_and_verify_all_41_verified_bitstreams(capsys, tmp_path):
     rc = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_master_bidir_1x48", "--verify", "--mermaid"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "PASS (STRICT)" in out and "rules=34/48" in out and "phase=" in out and "flowchart TD" in out
+    assert "PASS (STRICT)" in out and "rules=36/48" in out and "phase=" in out and "flowchart TD" in out
 
     rc_tgt = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_target_slave", "--verify"])
     assert rc_tgt == 0

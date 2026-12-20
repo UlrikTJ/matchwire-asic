@@ -160,7 +160,7 @@ def test_ganged_load_program_4x12_bank_mapping():
 
 def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
     rules = i2c_master_bidir_1x48_rules()
-    assert len(rules) == 34
+    assert len(rules) == 36
 
     committed_indices = []
 
@@ -310,7 +310,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "usb_nrzi_stuff_tx": 16,
         "photonic_timestamp": 11,
         "framed_crc16_tx": 19,
-        "i2c_master_bidir_1x48": 34,
+        "i2c_master_bidir_1x48": 36,
         "i2s_stereo_tx": 10,
         "i2s_stereo_rx": 8,
         "spi_slave_mode0": 7,

@@ -318,7 +318,8 @@ def spi_mode0_rules():
 
 
 def i2c_master_bidir_1x48_rules():
-    """34-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules()."""
+    """36-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules().
+    On a NACK it raises the IRQ, drops the rest of the transfer from the TX FIFO and sends STOP."""
     IDLE, START_HOLD = 0, 1
     TX_SCL_LO, TX_BIT_LOW, TX_BIT_WAIT_SCL, TX_BIT_HIGH = 2, 3, 4, 5
     TX_ACK_SCL_LO, TX_ACK_LOW, TX_ACK_WAIT_SCL, TX_ACK_HIGH = 6, 7, 8, 9
@@ -326,6 +327,7 @@ def i2c_master_bidir_1x48_rules():
     RX_SCL_LO, RX_BIT_LOW, RX_BIT_WAIT_SCL, RX_BIT_HIGH = 14, 15, 16, 17
     MACK_SCL_LO, MACK_LOW, MACK_WAIT_SCL, MACK_HIGH = 18, 19, 20, 21
     STOP_0, STOP_1, STOP_WAIT_SCL = 22, 23, 24
+    NACK_DRAIN = 25
 
     return [
         # Bank 0 (0..11)
@@ -345,7 +347,7 @@ def i2c_master_bidir_1x48_rules():
         pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=0, tx_valid=0, aux_zero=0), next_state=RSTART_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=0, tx_valid=0, aux_zero=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=0, same_bit=1), next_state=RX_SCL_LO, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG),
-        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=1), next_state=STOP_0, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, ev_out=EvOutOp.FIRE_HOST_IRQ),
+        pack_rule(*pack_key(state=TX_ACK_HIGH, timer_zero=1, in_a=1), next_state=NACK_DRAIN, out_a=OutOp.HOLD, out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, ev_out=EvOutOp.FIRE_HOST_IRQ),
         pack_rule(*pack_key(state=RSTART_SCL_LO, timer_zero=1), next_state=RSTART_LOW, out_a=OutOp.HI_Z, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=RSTART_LOW, timer_zero=1), next_state=RSTART_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=RSTART_WAIT_SCL, timer_zero=1, in_b=1), next_state=RSTART_HOLD, out_a=OutOp.DRIVE_0, out_c=OutCOp.DRIVE_1, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_CONST, aux=AuxOp.DEC),
@@ -365,6 +367,9 @@ def i2c_master_bidir_1x48_rules():
         pack_rule(*pack_key(state=STOP_0, timer_zero=1), next_state=STOP_1, out_a=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0),
         pack_rule(*pack_key(state=STOP_1, timer_zero=1), next_state=STOP_WAIT_SCL, out_b=OutOp.HI_Z, timer=TimerOp.LOAD_T1),
         pack_rule(*pack_key(state=STOP_WAIT_SCL, timer_zero=1, in_b=1), next_state=IDLE, out_a=OutOp.HI_Z, out_b=OutOp.HI_Z, out_c=OutCOp.DRIVE_0),
+        # NACK: drop the rest of this transfer (SCL held low), then STOP
+        pack_rule(*pack_key(state=NACK_DRAIN, tx_valid=1), next_state=NACK_DRAIN, fifo=FifoOp.POP_TX),
+        pack_rule(*pack_key(state=NACK_DRAIN, tx_valid=0), next_state=STOP_0, timer=TimerOp.LOAD_T0),
     ]
 
 

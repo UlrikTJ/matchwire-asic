@@ -34,25 +34,25 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Clear msb_first for LSB-first devices."
+      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode1" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Clear msb_first for LSB-first devices."
+      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode2" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Clear msb_first for LSB-first devices."
+      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode3" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Clear msb_first for LSB-first devices."
+      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "i2c_master_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -107,7 +107,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL."
+      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops the rest of the transfer from the TX FIFO and sends STOP."
     ),
     "i2s_stereo_tx" -> EngineSetup(
       nCfg = Some(7),

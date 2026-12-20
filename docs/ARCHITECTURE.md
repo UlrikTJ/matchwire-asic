@@ -327,7 +327,7 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `spi_master_mode0` – `mode3` | 1×12 | 6/12 | 4 | Full duplex with a single shift action in all four modes |
 | `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 12 | 4 / 6 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and keeps a queued reply for the next frame |
 | `i2c_master_tx` | 2×24 | 14/24 | 12 | Open-drain, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | 1×48 | 34/48 | 25 | Write, read and repeated start using the phase flag; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
+| `i2c_master_bidir_1x48` | 1×48 | 36/48 | 26 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops the rest of the transfer and sends STOP; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
 | `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for 120 ns, 120 ns later |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |

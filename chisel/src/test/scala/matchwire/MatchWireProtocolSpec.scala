@@ -1237,7 +1237,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1 (Key[16]=outC)
 
       val rules = Protocols.i2cMasterBidir1x48Rules()
-      rules.length should be (34)
+      rules.length should be (36)
       spi.loadProgram(0, rules)
 
       // External I2C EEPROM slave model (addr 0x50) supporting WRITE, Repeated-START, READ, and clock stretch

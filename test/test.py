@@ -491,7 +491,7 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08) # phase_key_mode=1 (Key[16]=outC)
 
     rules = load_verified_rules("i2c_master_bidir_1x48")
-    assert len(rules) == 34
+    assert len(rules) == 36  # 34 + NACK drain (bi2c_nack_drain, bi2c_nack_stop)
     await load_program(spi, rules, rules_per_bank=12)
 
     await write_cfg(spi, CFG_RUN_MERGE, 0x71)       # mergeAll=1, merge23=1, merge01=1, run_en[0]=1

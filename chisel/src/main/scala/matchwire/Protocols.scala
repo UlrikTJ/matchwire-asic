@@ -665,9 +665,12 @@ object Protocols {
    * respects 2-FF sync (T1 >= 4), supports slave clock stretching across every data bit, slave ACK, RSTART, and STOP (Master ACK omits a stretch wait state to fit within the 32-state 5-bit FSM budget), and fires IRQ on NACK.
    */
   /**
-   * 34-Rule Bidirectional I2C Master: Write -> Repeated-START -> Read w/ Master ACK/NACK & Clock Stretching.
-   * Uses OffMatchMode[3]=1 (phaseKeyMode: Key[16]=outC) + state[0..24] so TX payload and RADDR
-   * share one unified byte-shift + ACK subroutine (cutting 42/32 down to 34/25 rules/states).
+   * 36-Rule Bidirectional I2C Master: Write -> Repeated-START -> Read w/ Master ACK/NACK & Clock Stretching.
+   * Uses OffMatchMode[3]=1 (phaseKeyMode: Key[16]=outC) + state[0..25] so TX payload and RADDR
+   * share one unified byte-shift + ACK subroutine (cutting 42/32 down to 36/26 rules/states).
+   * On a slave NACK it raises the host IRQ, discards whatever is left of the transfer in the TX FIFO
+   * (NACK_DRAIN), then sends STOP. Without the drain, the leftover bytes would start new transfers
+   * with a data byte in the address slot.
    * Requires odMask=0x03, outA=SDA, outB=SCL, msbFirst=1, constCfg=((addr<<1)|1), auxCfg=readLen.
    */
   def i2cMasterBidir1x48Rules(): Seq[Rule] = {
@@ -696,6 +699,7 @@ object Protocols {
     val STOP_0          = 22
     val STOP_1          = 23
     val STOP_WAIT_SCL   = 24
+    val NACK_DRAIN      = 25
 
     Seq(
       // Bank 0 (rules 0..11)
@@ -750,7 +754,7 @@ object Protocols {
            Act(RX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg),
            name = "bi2c_raddr_to_rx"),
       Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(1)),
-           Act(STOP_0, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0, evOut = EvOutOp.FireHostIrq),
+           Act(NACK_DRAIN, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0, evOut = EvOutOp.FireHostIrq),
            name = "bi2c_tx_nack_abort"),
       Rule(Key(state = Some(RSTART_SCL_LO), timerZero = Some(1)),
            Act(RSTART_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
@@ -779,7 +783,7 @@ object Protocols {
                cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "bi2c_rx_sample_bit"),
 
-      // Bank 2 (rules 24..32)
+      // Bank 2 (rules 24..35)
       Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
            Act(MACK_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
                sr = SrOp.Shift, fifo = FifoOp.PushRx),
@@ -811,7 +815,14 @@ object Protocols {
            name = "bi2c_stop_scl_rel"),
       Rule(Key(state = Some(STOP_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0),
-           name = "bi2c_stop_done")
+           name = "bi2c_stop_done"),
+      // NACK: drop the rest of this transfer (SCL held low), then STOP
+      Rule(Key(state = Some(NACK_DRAIN), txValid = Some(1)),
+           Act(NACK_DRAIN, fifo = FifoOp.PopTx),
+           name = "bi2c_nack_drain"),
+      Rule(Key(state = Some(NACK_DRAIN), txValid = Some(0)),
+           Act(STOP_0, timer = TimerOp.LoadT0),
+           name = "bi2c_nack_stop")
     )
   }
 
