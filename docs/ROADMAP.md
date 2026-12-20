@@ -65,12 +65,23 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - the host SPI decoder against a model of all six commands
 - every crossbar pin and engine input, all four engines
 - the CRC unit for every polynomial, plus the SWD parity theorem
-- control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules
+- control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation and the tear-free timestamp and event-counter latches
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
 
-41 planted bugs, each caught by its proof (`run_mutants.py`).
+44 planted bugs, each caught by its proof (`run_mutants.py`).
 
 Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
+
+### Fuzzing (done in CI; long campaigns pending)
+
+`test/test_fuzz.py` adds 14 randomized fuzzers, each driving a program from the bundle against a model of the far end of the wire, plus one that throws random host traffic at the control plane through the real SPI port. Every failure prints a seed that reproduces it. CI runs one seed of each; `test/run_fuzz_campaign.py` runs many seeds in parallel. `MW_FUZZ_SCALE` and `MW_FUZZ_SEED` now scale the Scala differential fuzzing the same way.
+
+What the fuzzers found so far:
+
+- **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the rest of the transfer before STOP.
+- **Active-low chip select on `uo_out`** (documented). Halted engines drive `uo_out` low, so a chip select there is asserted until the program starts. Start the engine before queuing bytes.
+
+Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of fuzz seeds, long Scala differential fuzzing, the deep SPI cover, and a gate-level rerun of the current tests against the frozen netlist.
 
 ### Demos and tooling
 

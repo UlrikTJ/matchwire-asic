@@ -7,6 +7,17 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import scala.util.Random
 
+/**
+ * Knobs for long differential-fuzzing runs outside CI. Both default to the CI behaviour.
+ *   MW_FUZZ_SCALE  multiplies the cycle counts (e.g. 10 runs 600,000 + 400,000 cycles)
+ *   MW_FUZZ_SEED   XORed into the fixed seeds, so every value gives a different random stream
+ */
+object FuzzKnobs {
+  val scale: Double = sys.env.get("MW_FUZZ_SCALE").map(_.toDouble).getOrElse(1.0)
+  val seed: Long    = sys.env.get("MW_FUZZ_SEED").map(s => java.lang.Long.decode(s).longValue).getOrElse(0L)
+  def cycles(base: Int): Int = math.max(1, math.round(base * scale).toInt)
+}
+
 class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
   import MatchWireDsl._
   import MatchWireSpec._
@@ -575,7 +586,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
 
     simulate(new BankPlusEngine) { dut =>
-      val rng = new Random(0x1337beefL)
+      val rng = new Random(0x1337beefL ^ FuzzKnobs.seed)
       val rulesArr = Array.fill(12)((0, 0, false, 0))
       val gs = new GoldenModel.EngineState
       gs.hasCrc32 = true
@@ -691,7 +702,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       var prevInA = false
       var prevInB = false
-      for (cycle <- 0 until 60000) {
+      for (cycle <- 0 until FuzzKnobs.cycles(60000)) {
         if (cycle > 0 && cycle % 500 == 0) {
           loadRandomProgram()
         }
@@ -898,7 +909,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
 
     simulate(new GangCluster) { dut =>
-      val rng    = new Random(0xdeadcafeL)
+      val rng    = new Random(0xdeadcafeL ^ FuzzKnobs.seed)
       val banks  = Array.fill(4, 12)((0, 0, false, 0))
       val states = Array.fill(4)(new GoldenModel.EngineState)
       val evBus  = Array.fill(8)(false)
@@ -951,7 +962,7 @@ class MatchWireUnitSpec extends AnyFlatSpec with ChiselSim with Matchers {
       var modeIdx = 0
       val prevInAs = Array.fill(4)(false)
       val prevInBs = Array.fill(4)(false)
-      for (cyc <- 0 until 40000) {
+      for (cyc <- 0 until FuzzKnobs.cycles(40000)) {
         if (cyc % 500 == 0) {
           dut.io.runEn.poke(0.U)
           dut.io.wrEn.poke(false.B)

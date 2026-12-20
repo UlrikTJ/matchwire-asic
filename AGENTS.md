@@ -98,6 +98,10 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 - Don't unroll 48-rule SPI loading in SMT. Use the two-step Yosys flow in `formal/equiv_proofs.ys` (`equiv_struct`, `equiv_simple`, `equiv_induct`). It proves `TcamBank` (862/862 cells, all 2^828 12-rule tables) and `BankGangingCluster` (3,530/3,530 cells, banks as cut points).
 - When writing about it, say clearly which results are unbounded `prove`, which are bounded `bmc` (and to what depth), and what the compositional assumptions are.
 
+**Fuzzing:**
+- `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`).
+- When a fuzzer fails, decide whether the model or the program is wrong before changing either. Fix programs in `Protocols.scala`, the bundle and, for `i2c_master_bidir_1x48`, the Python copy in `host/matchwire_sdk.py`.
+
 **Gate-level sim and the study guide:**
 - Keep `T0`/`T1` small in `test/test.py`, so the 44k-cell Icarus gate-level run finishes in reasonable time.
 - In `personal_guide/matchwire_guide.tex`, don't use Markdown `**bold**`. Run `pdflatex -interaction=nonstopmode` two or three times, until "Label(s) may have changed" and all `!` errors are gone.

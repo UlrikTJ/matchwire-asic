@@ -1,6 +1,6 @@
 # Tests
 
-This folder holds the cocotb testbench ([test.py](test.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
+This folder holds the cocotb testbench ([test.py](test.py), [test_fuzz.py](test_fuzz.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests and 14 fuzzers run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
 
@@ -18,7 +18,30 @@ make -B SIM=icarus      # four-state, event-driven
 make -B GATES=yes       # gate level; copy the routed netlist to test/gate_level_netlist.v first
 ```
 
-To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`.
+To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run several, quote the regex for the shell that cocotb's makefile starts: `make "COCOTB_TEST_FILTER='fuzz_(swd|i2c).*'"`.
+
+## Fuzzing
+
+[test_fuzz.py](test_fuzz.py) has one randomized test per area, each with its own model of the far end of the wire:
+
+| Fuzzer | Program(s) | Far end |
+| :--- | :--- | :--- |
+| `fuzz_uart_rx` | `uart_rx` | Bit-banged line: random rates, baud drift inside the sampling window, idle gaps, bad stop bits, short glitches |
+| `fuzz_uart_tx` | `uart_tx` | Cycle-exact 8N1 decoder: every bit cell must be exactly `T0+1` cycles |
+| `fuzz_spi_master` | `spi_master_mode0`–`3` | SPI slave model: random mode, divider and data; checks CS framing, SCLK idle level, half period `T0+1`, MOSI stable at sampling |
+| `fuzz_spi_slave_cs` | `spi_slave_cs_mode0` | cocotbext-spi master: random frame lengths, queued replies, 0x55 fallback, MISO Hi-Z while deselected |
+| `fuzz_i2c_master` | `i2c_master_bidir_1x48` | cocotbext-i2c EEPROM with random clock stretching; writes, repeated-start reads, NACKs; bus monitor for START/STOP and SDA timing |
+| `fuzz_i2c_target` | `i2c_target_slave` | cocotbext-i2c master: random own address, writes, reads, traffic to other addresses |
+| `fuzz_modbus_crc16_tx` | `modbus_crc16_tx` | 8N1 decoder plus an independent CRC-16/MODBUS |
+| `fuzz_framed_crc16_tx` | `framed_crc16_tx` | SPI sniffer plus an independent CRC-16/CCITT-FALSE |
+| `fuzz_eth_fcs32_tx` | `eth_10baset_fcs32_tx` | Cycle-exact Manchester check plus `zlib.crc32` |
+| `fuzz_swd_master` | `swd_master_1x48` | ADIv5 target answering OK, WAIT, FAULT or bad parity |
+| `fuzz_ps2_rx` | `ps2_rx` | PS/2 device with an irregular clock and bad stop bits |
+| `fuzz_ws2812b_tx` | `ws2812b_tx` | Pulse-width checker |
+| `fuzz_manchester_loopback` | `manchester_tx` → `manchester_rx` | Independent Manchester decode of the wire, plus the receiver's output |
+| `fuzz_control_plane` | (no program) | Random host traffic through the real SPI port against a model of the register docs |
+
+`FUZZ_SEED` (default 1) picks the random stream and `FUZZ_SCALE` (default 1) multiplies the number of cases; gate-level runs use a quarter. Every failure message names its parameters, so `FUZZ_SEED=<seed> make COCOTB_TEST_MODULES=test_fuzz COCOTB_TEST_FILTER=<test>` reproduces it. For many seeds at once, use `python3 run_fuzz_campaign.py --seeds 1-200 --scale 3` (see [docs/LONG_RUNS.md](../docs/LONG_RUNS.md)).
 
 Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 
@@ -27,6 +50,7 @@ Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 - **Fast TX protocols.** One host SPI byte takes 80 system clocks. For fast TX protocols (10BASE-T, JTAG), push the TX bytes before starting the engine, or the FIFO runs dry mid-frame.
 - **Receiver models and pin routing.** Attach receiver models such as `UartSink` only after the pin is routed and idling. Rerouting a pin can make a zero-width glitch in gate-level simulation, and the receiver will read it as a start bit.
 - **Gate-level speed.** Keep timer values small, so the gate-level run stays reasonably fast.
+- **Pins while halted.** `uo_out` pins drive 0 while their engine is halted, so an active-low chip select there is asserted until the program runs. Start the engine before queuing bytes when the far end cares about the idle level.
 
 ## Other test suites
 
