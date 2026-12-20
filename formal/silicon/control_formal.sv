@@ -22,6 +22,10 @@
 //   6. Interrupts: per-engine IRQ bits are sticky and cleared only by ClearIrq (write 1 to clear),
 //      a new IRQ wins over a clear in the same cycle, ClearSticky doesn't touch them, and the
 //      host IRQ pin is the registered OR of the enabled sources.
+//   7. Event counter: counts the selected event-bus channel (each engine's event outputs, one
+//      cycle later) while enabled, stops at 0xFFFF instead of wrapping, and a clear wins.
+//   8. Read latches: the timestamp counts every cycle, and reading TimestampLo (status 0x08) or
+//      EvCntLo (0x0D) latches the high byte of the same cycle's value for the Hi read.
 `default_nettype none
 
 module control_formal (
@@ -39,6 +43,11 @@ module control_formal (
   wire [3:0]  runEn, engIrqSticky;
   wire        merge01, merge23, gAllReg, writeLockedErr;
   wire [2:0]  irqEn;
+  wire        statusRdEn, evCntEn;
+  wire [7:0]  statusAddr, spiTsHiLatch, spiEvHiLatch;
+  wire [3:0]  ev0Out, ev1Out;
+  wire [15:0] evCnt, timestamp;
+  wire [2:0]  evCntSel;
 
   MatchWireTop dut (
       .clock(clock), .reset(reset), .io_ui_in(io_ui_in), .io_uo_out(io_uo_out),
@@ -52,7 +61,14 @@ module control_formal (
       ._engines_0_io_rxValid(rxValid[0]), ._engines_1_io_rxValid(rxValid[1]),
       ._engines_2_io_rxValid(rxValid[2]), ._engines_3_io_rxValid(rxValid[3]),
       .runEn(runEn), .merge01(merge01), .merge23(merge23), .gAllReg(gAllReg),
-      .writeLockedErr(writeLockedErr), .engIrqSticky(engIrqSticky), .irqEn(irqEn)
+      .writeLockedErr(writeLockedErr), .engIrqSticky(engIrqSticky), .irqEn(irqEn),
+      ._spi_io_statusRdEn(statusRdEn), ._spi_io_statusAddr(statusAddr),
+      ._engines_0_io_ev0Out(ev0Out[0]), ._engines_1_io_ev0Out(ev0Out[1]),
+      ._engines_2_io_ev0Out(ev0Out[2]), ._engines_3_io_ev0Out(ev0Out[3]),
+      ._engines_0_io_ev1Out(ev1Out[0]), ._engines_1_io_ev1Out(ev1Out[1]),
+      ._engines_2_io_ev1Out(ev1Out[2]), ._engines_3_io_ev1Out(ev1Out[3]),
+      .evCnt(evCnt), .evCntEn(evCntEn), .evCntSel(evCntSel), .timestamp(timestamp),
+      .spiTsHiLatch(spiTsHiLatch), .spiEvHiLatch(spiEvHiLatch)
   );
 
 `ifdef FORMAL
@@ -135,6 +151,37 @@ module control_formal (
     assert (runEn == 4'd0 && !merge01 && !merge23 && !gAllReg && !writeLockedErr);
     assert (engIrqSticky == 4'd0 && irqEn == 3'd7 && !io_uo_out[1]);
   end
+  // ---------------- Spec: event counter and read latches ----------------
+  // event bus channel 2e = engine e event 0, 2e+1 = engine e event 1, registered once
+  reg [7:0]  s_bus = 8'd0;
+  reg [2:0]  s_sel = 3'd0;
+  reg        s_en = 1'b0;
+  reg [15:0] s_cnt = 16'd0, s_ts = 16'd0;
+  reg [7:0]  s_tsl = 8'd0, s_evl = 8'd0;
+  wire       evc_wr = cfgWrEn && cfgWrAddr == 8'h09;
+  always @(posedge clock) begin
+    if (reset) begin
+      s_bus <= 0; s_sel <= 0; s_en <= 0; s_cnt <= 0; s_ts <= 0; s_tsl <= 0; s_evl <= 0;
+    end else begin
+      s_bus <= {ev1Out[3], ev0Out[3], ev1Out[2], ev0Out[2], ev1Out[1], ev0Out[1], ev1Out[0], ev0Out[0]};
+      if (evc_wr) begin s_sel <= cfgWrData[2:0]; s_en <= cfgWrData[3]; end
+      if (evc_wr && cfgWrData[7]) s_cnt <= 16'd0;
+      else if (s_en && s_bus[s_sel] && s_cnt != 16'hFFFF) s_cnt <= s_cnt + 16'd1;
+      s_ts <= s_ts + 16'd1;
+      if (statusRdEn && statusAddr == 8'h08) s_tsl <= s_ts[15:8];
+      if (statusRdEn && statusAddr == 8'h0D) s_evl <= s_cnt[15:8];
+    end
+  end
+  reg [15:0] p_cnt = 16'd0;
+  reg        p_clr = 1'b0;
+  always @(posedge clock) begin p_cnt <= evCnt; p_clr <= evc_wr && cfgWrData[7]; end
+  always @(*) if (chk) begin
+    assert (evCnt == s_cnt && timestamp == s_ts);
+    assert (spiTsHiLatch == s_tsl && spiEvHiLatch == s_evl);
+    assert (evCntSel == s_sel && evCntEn == s_en);          // proof aid
+    if (!p_reset && p_cnt == 16'hFFFF && !p_clr) assert (evCnt == 16'hFFFF);   // never wraps
+  end
+
   // proof aid: mergeAll is only ever set together with both pair merges
   always @(*) if (chk) assert (!gAllReg || (merge01 && merge23));
 
@@ -144,6 +191,7 @@ module control_formal (
     cover (p_run[0] && runEn[0] && gAllReg);      // E0 running in 1x48
     cover (w_bad && p_idx[3:0] <= 4'd11);         // rule write into a live bank
     cover (|(p_sticky & p_newIrq & p_data[3:0]) && p_cfg && p_addr == 8'h07);  // clear and new IRQ collide
+    cover (evCnt == 16'd2 && evCntSel == 3'd7);                   // counting the last channel
   end
 `endif
 endmodule

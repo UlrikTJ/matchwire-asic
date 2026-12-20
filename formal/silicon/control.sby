@@ -21,6 +21,8 @@ cutpoint MatchWireTop/spi MatchWireTop/crossbar MatchWireTop/engines_0 MatchWire
 expose MatchWireTop/_spi_io_cfgWrEn MatchWireTop/_spi_io_cfgWrAddr MatchWireTop/_spi_io_cfgWrData MatchWireTop/_spi_io_ruleWrEn MatchWireTop/_spi_io_ruleWrIdx
 expose MatchWireTop/_engines_*_io_irqOut MatchWireTop/_engines_*_io_wdogFault MatchWireTop/_engines_*_io_rxValid
 expose MatchWireTop/runEn MatchWireTop/merge01 MatchWireTop/merge23 MatchWireTop/gAllReg MatchWireTop/writeLockedErr MatchWireTop/engIrqSticky MatchWireTop/irqEn
+expose MatchWireTop/_spi_io_statusRdEn MatchWireTop/_spi_io_statusAddr MatchWireTop/_engines_*_io_ev0Out MatchWireTop/_engines_*_io_ev1Out
+expose MatchWireTop/evCnt MatchWireTop/evCntEn MatchWireTop/evCntSel MatchWireTop/timestamp MatchWireTop/spiTsHiLatch MatchWireTop/spiEvHiLatch
 read_verilog -formal -sv control_formal.sv
 prep -top control_formal
 
