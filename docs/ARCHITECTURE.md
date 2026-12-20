@@ -140,7 +140,7 @@ There's no rule readback. Rule images are checked against the Scala model and th
 | Opcode | Command | Frame | What it does |
 | :---: | :--- | :--- | :--- |
 | `0x01` | `WRITE_STAGING` | 1–9 data bytes | Shifts bytes into the staging register |
-| `0x02` | `COMMIT_RULE` | `rule_idx[5:0]` | Writes the staging register into rule `rule_idx` (bank = `rule_idx[5:4]`). Ignored, with `write_locked_err` set, if the bank is in use. |
+| `0x02` | `COMMIT_RULE` | `rule_idx[5:0]` | Writes the staging register into rule `rule_idx` (bank = `rule_idx[5:4]`). Ignored, with `write_locked_err` set, if the bank is in use or the slot (`rule_idx[3:0]`) is above 11. |
 | `0x03` | `WRITE_CFG` | address, then data bytes | Writes configuration registers. The address auto-increments. |
 | `0x04` | `READ_STATUS` | address, then one byte back | Reads a status register |
 | `0x05` | `PUSH_TX` | engine id, then data bytes | Pushes bytes into an engine's TX FIFO |
@@ -293,7 +293,7 @@ These are enforced in hardware at the pins and the config interface. No rule pro
 
 **Watchdog.** Each engine counts consecutive cycles spent outside state 0. If the count exceeds its `Wdog` limit, the engine is forced back to state 0 with its outputs released, its sticky `wdog_fault` bit is set, and `host_irq` is raised if `IrqEn[2]` is on. Time spent in state 0 doesn't count, even if the engine is driving pins there.
 
-**Rule write lock.** `COMMIT_RULE` is ignored, and `write_locked_err` set, if the target bank belongs to a running engine.
+**Rule write lock.** `COMMIT_RULE` is ignored, and `write_locked_err` set, if the target bank belongs to a running engine or the slot is above 11.
 
 **Merge write lock** (v1.4). A `RunMerge` write that changes any merge bit is rejected as a whole, and sets `write_locked_err`, if it would change the bank layout under a running engine. Specifically, it's rejected when:
 
@@ -351,4 +351,4 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 
 ## 10. Results and verification
 
-v1.4 signed off at 54.45 MHz in the slow corner (86.25 MHz typical), with 44,282 cells and 72.1% Metal3 usage. Gate-level simulation passed 20 of 20 tests and Tiny Tapeout precheck passed. Fast-corner hold slack is +4.1 ps, measured after LibreLane's 0.25 ns clock uncertainty and 5% derate. The full comparison with v1.3, the verification layers and the known limitations are in the [README](../README.md#silicon-status). The version history is in [ROADMAP.md](ROADMAP.md).
+v1.4 signed off at 54.45 MHz in the slow corner (86.25 MHz typical), with 44,282 cells and 72.1% Metal3 usage. Gate-level simulation passed 20 of 20 tests and Tiny Tapeout precheck passed. Fast-corner hold slack is +4.1 ps, measured after LibreLane's 0.25 ns clock uncertainty and 5% derate. The full comparison with v1.3, the verification layers and the known limitations are in the [README](../README.md#silicon-status). Unbounded proofs on the taped-out Verilog itself (FIFOs, host SPI decoder, crossbar, CRC unit, bank write locks, TCAM lookup) are in [formal/silicon/](../formal/silicon/README.md). The version history is in [ROADMAP.md](ROADMAP.md).

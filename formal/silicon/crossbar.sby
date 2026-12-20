@@ -1,0 +1,25 @@
+# Universal proof of the pin crossbar and safety guards as taped out (src/MatchWireTop.v).
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 1
+cover: mode cover
+cover: depth 6
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -sv MatchWireTop.v
+hierarchy -top PinCrossbarSafety
+proc
+expose PinCrossbarSafety/sync1 PinCrossbarSafety/prev
+read_verilog -formal -sv crossbar_formal.sv
+prep -top crossbar_formal
+
+[files]
+MatchWireTop.v ../../src/MatchWireTop.v
+crossbar_formal.sv

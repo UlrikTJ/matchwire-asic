@@ -54,6 +54,17 @@ jobs:
             exit 1
           fi
 
+      - name: Run proofs on the taped-out Verilog (src/MatchWireTop.v)
+        working-directory: formal/silicon
+        run: |
+          sby -f fifo.sby
+          sby -f host_spi.sby prove cover
+          sby -f crossbar.sby
+          sby -f crc.sby
+          sby -f control.sby
+          sby -f tcam.sby
+          yosys -q -s tcam_equiv.ys
+
       - name: Upload SBY counterexamples and logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -66,3 +77,5 @@ jobs:
             formal/safety_interlock_*
             formal/bank_ganging_*
             formal/engine_datapath_*
+            formal/silicon/*/logfile.txt
+            formal/silicon/*/engine_*/*.vcd

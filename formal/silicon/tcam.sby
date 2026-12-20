@@ -1,0 +1,25 @@
+# TCAM bank storage, write lock and lookup, as taped out (src/MatchWireTop.v).
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 1
+cover: mode cover
+cover: depth 4
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -sv MatchWireTop.v
+hierarchy -top TcamBank
+proc
+expose TcamBank/keyVal_* TcamBank/keyMask_* TcamBank/valid_* TcamBank/actReg_*
+read_verilog -formal -sv tcam_formal.sv
+prep -top tcam_formal
+
+[files]
+MatchWireTop.v ../../src/MatchWireTop.v
+tcam_formal.sv

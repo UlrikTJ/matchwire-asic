@@ -1,0 +1,29 @@
+# Control-plane theorems on MatchWireTop as taped out (src/MatchWireTop.v, frozen at 3071644).
+# The SPI decoder, crossbar and engines are cut out (outputs free); the TCAM banks stay real.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 5
+
+[engines]
+smtbmc z3
+
+[script]
+read_verilog -sv MatchWireTop.v
+hierarchy -top MatchWireTop
+proc
+cutpoint MatchWireTop/spi MatchWireTop/crossbar MatchWireTop/engines_0 MatchWireTop/engines_1 MatchWireTop/engines_2 MatchWireTop/engines_3
+expose MatchWireTop/_spi_io_cfgWrEn MatchWireTop/_spi_io_cfgWrAddr MatchWireTop/_spi_io_cfgWrData MatchWireTop/_spi_io_ruleWrEn MatchWireTop/_spi_io_ruleWrIdx
+expose MatchWireTop/_engines_*_io_irqOut MatchWireTop/_engines_*_io_wdogFault MatchWireTop/_engines_*_io_rxValid
+expose MatchWireTop/runEn MatchWireTop/merge01 MatchWireTop/merge23 MatchWireTop/gAllReg MatchWireTop/writeLockedErr MatchWireTop/engIrqSticky MatchWireTop/irqEn
+read_verilog -formal -sv control_formal.sv
+prep -top control_formal
+
+[files]
+MatchWireTop.v ../../src/MatchWireTop.v
+control_formal.sv

@@ -1,0 +1,151 @@
+// Control-plane theorems on MatchWireTop as taped out (src/MatchWireTop.v).
+//
+// The .sby script cuts the host SPI decoder, the pin crossbar and all four engine datapaths out
+// of the top level (Yosys `cutpoint`): their outputs become free signals that can do anything on
+// any cycle. What's left is the top-level control logic and the four real TCAM banks. The SPI
+// decoder's outputs are exposed so the harness can see which config/rule writes happen; the one
+// assumption is that a config write and a rule write never land on the same cycle, which the
+// host SPI proof (host_spi.sby) establishes.
+//
+// Theorems (all unbounded):
+//   1. Live topology: while an engine keeps running, the set of banks it owns never changes.
+//   2. RunMerge writes are atomic: the run/merge registers change only through a RunMerge write,
+//      which is either applied exactly as decoded or rejected with no change and the
+//      write-lock flag raised.
+//   3. The lock isn't over-strict: with no engine running every RunMerge write is accepted; a
+//      write that keeps the topology is accepted; halting everything while splitting banks
+//      (e.g. 0x11 -> 0x00) is accepted.
+//   4. Bank write lock: a rule write is rejected and flagged exactly when it targets a bank whose
+//      owning engine is running, or a slot above 11. (tcam_lock.sby shows a rejected write leaves
+//      the bank unchanged.)
+//   5. Write-lock flag: sticky; ClearSticky clears it unless a new error lands in the same cycle.
+//   6. Interrupts: per-engine IRQ bits are sticky and cleared only by ClearIrq (write 1 to clear),
+//      a new IRQ wins over a clear in the same cycle, ClearSticky doesn't touch them, and the
+//      host IRQ pin is the registered OR of the enabled sources.
+`default_nettype none
+
+module control_formal (
+    input wire       clock,
+    input wire       reset,
+    input wire [7:0] io_ui_in,
+    input wire [7:0] io_uio_in
+);
+  wire [7:0] io_uo_out, io_uio_out, io_uio_oe;
+  // cut-point signals (free) and control registers, exposed
+  wire        cfgWrEn, ruleWrEn;
+  wire [7:0]  cfgWrAddr, cfgWrData;
+  wire [5:0]  ruleWrIdx;
+  wire [3:0]  irqOut, wdogFault, rxValid;
+  wire [3:0]  runEn, engIrqSticky;
+  wire        merge01, merge23, gAllReg, writeLockedErr;
+  wire [2:0]  irqEn;
+
+  MatchWireTop dut (
+      .clock(clock), .reset(reset), .io_ui_in(io_ui_in), .io_uo_out(io_uo_out),
+      .io_uio_in(io_uio_in), .io_uio_out(io_uio_out), .io_uio_oe(io_uio_oe),
+      ._spi_io_cfgWrEn(cfgWrEn), ._spi_io_cfgWrAddr(cfgWrAddr), ._spi_io_cfgWrData(cfgWrData),
+      ._spi_io_ruleWrEn(ruleWrEn), ._spi_io_ruleWrIdx(ruleWrIdx),
+      ._engines_0_io_irqOut(irqOut[0]), ._engines_1_io_irqOut(irqOut[1]),
+      ._engines_2_io_irqOut(irqOut[2]), ._engines_3_io_irqOut(irqOut[3]),
+      ._engines_0_io_wdogFault(wdogFault[0]), ._engines_1_io_wdogFault(wdogFault[1]),
+      ._engines_2_io_wdogFault(wdogFault[2]), ._engines_3_io_wdogFault(wdogFault[3]),
+      ._engines_0_io_rxValid(rxValid[0]), ._engines_1_io_rxValid(rxValid[1]),
+      ._engines_2_io_rxValid(rxValid[2]), ._engines_3_io_rxValid(rxValid[3]),
+      .runEn(runEn), .merge01(merge01), .merge23(merge23), .gAllReg(gAllReg),
+      .writeLockedErr(writeLockedErr), .engIrqSticky(engIrqSticky), .irqEn(irqEn)
+  );
+
+`ifdef FORMAL
+  reg f_init = 1'b1;
+  always @(posedge clock) f_init <= 1'b0;
+  always @(*) if (f_init) assume (reset);
+  wire chk = !f_init && !reset;
+
+  // Proven in host_spi.sby: the SPI decoder never issues a config write and a rule write together.
+  always @(*) assume (!(cfgWrEn && ruleWrEn));
+
+  // ---------------- Spec: bank ownership ----------------
+  // bank 0 -> E0; bank 1 -> E0 if merge01 else E1; bank 2 -> E0 if mergeAll else E2;
+  // bank 3 -> E0 if mergeAll, else E2 if merge23, else E3
+  function automatic [1:0] owner(input [1:0] b, input m01, input m23, input g);
+    case (b)
+      2'd0: owner = 2'd0;
+      2'd1: owner = m01 ? 2'd0 : 2'd1;
+      2'd2: owner = g ? 2'd0 : 2'd2;
+      default: owner = g ? 2'd0 : (m23 ? 2'd2 : 2'd3);
+    endcase
+  endfunction
+  function automatic [3:0] banks_of(input [1:0] e, input m01, input m23, input g);
+    integer i;
+    for (i = 0; i < 4; i = i + 1) banks_of[i] = (owner(i[1:0], m01, m23, g) == e);
+  endfunction
+
+  // previous-cycle copies
+  reg [3:0] p_run = 4'd0;  reg p_m01 = 1'b0, p_m23 = 1'b0, p_g = 1'b0, p_wle = 1'b0;
+  reg [3:0] p_sticky = 4'd0;  reg [2:0] p_irqEn = 3'd7;
+  reg       p_cfg = 1'b0, p_rule = 1'b0;  reg [7:0] p_addr = 8'd0, p_data = 8'd0;  reg [5:0] p_idx = 6'd0;
+  reg [3:0] p_newIrq = 4'd0, p_rxValid = 4'd0, p_wdog = 4'd0;
+  reg       p_reset = 1'b1;
+  always @(posedge clock) begin
+    p_run <= runEn; p_m01 <= merge01; p_m23 <= merge23; p_g <= gAllReg; p_wle <= writeLockedErr;
+    p_sticky <= engIrqSticky; p_irqEn <= irqEn;
+    p_cfg <= cfgWrEn; p_rule <= ruleWrEn; p_addr <= cfgWrAddr; p_data <= cfgWrData; p_idx <= ruleWrIdx;
+    p_newIrq <= irqOut & ~wdogFault; p_rxValid <= rxValid; p_wdog <= wdogFault;
+    p_reset <= reset;
+  end
+  wire past_ok = chk && !p_reset;
+
+  // decoded RunMerge write from the previous cycle
+  wire       rm      = p_cfg && p_addr == 8'h00;
+  wire [3:0] d_run   = p_data[3:0];
+  wire       d_m01   = p_data[4], d_m23 = p_data[5];
+  wire       d_g     = p_data[6] && p_data[4] && p_data[5];
+  wire       applied = (runEn == d_run) && (merge01 == d_m01) && (merge23 == d_m23) && (gAllReg == d_g);
+  wire       kept    = (runEn == p_run) && (merge01 == p_m01) && (merge23 == p_m23) && (gAllReg == p_g);
+  wire       same_topo_req = (d_m01 == p_m01) && (d_m23 == p_m23) && (d_g == p_g);
+  wire       rm_reject = rm && !applied;
+
+  // rule write from the previous cycle
+  wire [1:0] w_bank  = p_idx[5:4];
+  wire       w_bad   = p_rule && (p_run[owner(w_bank, p_m01, p_m23, p_g)] || p_idx[3:0] > 4'd11);
+
+  integer e;
+  always @(*) if (past_ok) begin
+    // 1. live topology
+    for (e = 0; e < 4; e = e + 1)
+      if (p_run[e] && runEn[e])
+        assert (banks_of(e[1:0], p_m01, p_m23, p_g) == banks_of(e[1:0], merge01, merge23, gAllReg));
+    // 2. atomic RunMerge
+    if (!rm) assert (kept);
+    if (rm) assert (applied || (kept && writeLockedErr));
+    // 3. not over-strict
+    if (rm && p_run == 4'd0) assert (applied);
+    if (rm && same_topo_req) assert (applied);
+    if (rm && d_run == 4'd0 && (!d_m01 || p_m01) && (!d_m23 || p_m23) && (!d_g || p_g)) assert (applied);
+    // 4 + 5. write-lock flag
+    assert (writeLockedErr == (rm_reject || w_bad || (p_wle && !(p_cfg && p_addr == 8'h06))));
+    // 6. interrupts
+    assert (engIrqSticky == ((p_sticky & ~((p_cfg && p_addr == 8'h07) ? p_data[3:0] : 4'h0)) | p_newIrq));
+    assert (irqEn == ((p_cfg && p_addr == 8'h05) ? p_data[2:0] : p_irqEn));
+    assert (io_uo_out[1] == ((p_irqEn[0] && |p_rxValid) || (p_irqEn[1] && (|p_sticky || |p_newIrq)) ||
+                             (p_irqEn[2] && |p_wdog)));
+  end
+  // reset values
+  always @(*) if (chk && p_reset) begin
+    assert (runEn == 4'd0 && !merge01 && !merge23 && !gAllReg && !writeLockedErr);
+    assert (engIrqSticky == 4'd0 && irqEn == 3'd7 && !io_uo_out[1]);
+  end
+  // proof aid: mergeAll is only ever set together with both pair merges
+  always @(*) if (chk) assert (!gAllReg || (merge01 && merge23));
+
+  // ---------------- Covers ----------------
+  always @(*) if (past_ok) begin
+    cover (rm_reject && d_run == 4'd0);          // halt + merge rejected while an absorbed engine ran
+    cover (p_run[0] && runEn[0] && gAllReg);      // E0 running in 1x48
+    cover (w_bad && p_idx[3:0] <= 4'd11);         // rule write into a live bank
+    cover (|(p_sticky & p_newIrq & p_data[3:0]) && p_cfg && p_addr == 8'h07);  // clear and new IRQ collide
+  end
+`endif
+endmodule
+
+`default_nettype wire

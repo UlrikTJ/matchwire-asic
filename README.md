@@ -173,6 +173,16 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against an independent Scala model ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). This is part of 61 Scala test specs.
 3. **Simulation.** 21 cocotb tests run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. There are also 17 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
 4. **Formal.** 16 SymbiYosys tasks (6 unbounded proofs, 4 bounded checks, 6 cover). They cover the FIFOs, a rule bank, the pin safety logic, bank ganging, and the engine's zero flags and watchdog. Yosys equivalence proofs show the rule bank matches its spec for every possible 12-rule table (862 of 862 cells). The ganging cluster is shown equivalent with the banks treated as black boxes (3,530 of 3,530 cells). See [formal/equiv_proofs.ys](formal/equiv_proofs.ys).
+
+   A second set of proofs, in [formal/silicon/](formal/silicon/README.md), runs on `src/MatchWireTop.v` itself, the Verilog that was taped out, rather than on modules regenerated from Chisel. All of them are unbounded. They show:
+   - both FIFO sizes behave exactly like an ideal queue
+   - the SPI command decoder matches a model of all six commands
+   - every pin and engine input follows the crossbar tables, and open-drain pins never drive high
+   - the CRC unit matches a bit-serial CRC spec for every polynomial. With the SWD program's settings, the CRC register is exactly the parity of the bits fed in.
+   - a running engine's banks can never change under it, and rule writes into a live bank are always rejected
+   - each TCAM bank's lookup equals a linear priority scan
+
+   To check that the proofs can fail, 41 deliberate bugs were planted in copies of the Verilog, one at a time. Every proof that should catch its bug did.
 5. **Gate level.** All 20 cocotb tests that existed at the freeze pass on the final routed netlist, and Tiny Tapeout precheck passes with clean DRC, LVS and antenna checks. The rule changes and the new test since then have only run in RTL simulation.
 
 ## Known limitations
@@ -226,6 +236,15 @@ cd chisel && sbt --batch "runMain matchwire.EmitFormal"
 cd ../formal
 for f in sync_fifo sync_fifo8 tcam_bank safety_interlock bank_ganging engine_datapath; do sby -f $f.sby; done
 yosys -s equiv_proofs.ys
+```
+
+Proofs on the taped-out Verilog (no sbt needed; see [formal/silicon/README.md](formal/silicon/README.md)):
+
+```sh
+cd formal/silicon
+for f in fifo crossbar crc control tcam; do sby -f $f.sby; done
+sby -f host_spi.sby prove cover
+yosys -q -s tcam_equiv.ys
 ```
 
 GDS is built on GitHub Actions with `gh workflow run gds.yaml --ref main`. Pushing a `gds-*` or `tapeout-*` tag also starts a build.

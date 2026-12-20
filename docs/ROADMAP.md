@@ -57,6 +57,21 @@ All of these changed only rule programs, the bitstream bundle, the SDK and tests
 - **Catalog.** `photonic_dt_primary` (7 rules) and `photonic_dt_secondary` (2 rules) are now strict-verified, for 41 programs in total.
 - **Engine setup in the bundle.** Every program in `verified_bitstreams.json` now lists the engine settings it expects, and the SDK's `apply_verified_setup()` writes them.
 
+### Proofs on the taped-out Verilog (done)
+
+After the rule fixes, the next step was stronger formal proofs. sbt isn't available in every environment we work in, so instead of new Chisel probe modules the new proofs read `src/MatchWireTop.v` directly, using Yosys `expose` and `cutpoint`. That makes them proofs about the chip itself. They're in [formal/silicon/](../formal/silicon/README.md) and run in the `formal` workflow:
+
+- unbounded FIFO data and ordering for both FIFO sizes (replacing the bounded ordering check)
+- the host SPI decoder against a model of all six commands
+- every crossbar pin and engine input, all four engines
+- the CRC unit for every polynomial, plus the SWD parity theorem
+- control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules
+- TCAM bank storage, write lock, and lookup equivalence on the silicon module
+
+41 planted bugs, each caught by its proof (`run_mutants.py`).
+
+Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
+
 ### Demos and tooling
 
 - A waveform annotator in `host/` that decodes `uio`/`uo_out` traces next to engine state changes.

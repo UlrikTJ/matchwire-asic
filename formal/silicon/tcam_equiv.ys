@@ -1,0 +1,26 @@
+# Unbounded equivalence: taped-out TcamBank (src/MatchWireTop.v) vs a linear priority scan, for
+# all 2^828 rule tables, every key and every write sequence. Run from formal/silicon:
+#   yosys -s tcam_equiv.ys
+
+read_verilog -sv ../../src/MatchWireTop.v
+read_verilog -sv -DSILICON_GATE tcam_silicon_equiv.sv
+hierarchy -top SiliconTcamWrap
+prep -flatten -top SiliconTcamWrap
+design -stash gate
+
+design -reset
+read_verilog -sv -DTCAM_GOLD ../tcam_bank_equiv.sv
+read_verilog -sv -DSILICON_GOLD tcam_silicon_equiv.sv
+hierarchy -top SiliconTcamWrap
+prep -flatten -top SiliconTcamWrap
+check -assert
+design -stash gold
+
+design -copy-from gold -as gold SiliconTcamWrap
+design -copy-from gate -as gate SiliconTcamWrap
+equiv_make gold gate equiv
+prep -top equiv
+equiv_struct
+equiv_simple
+equiv_induct
+equiv_status -assert
