@@ -8,7 +8,7 @@ by cycle in simulation, by the test named next to it, so they aren't guesses:
     spi_master_mode0..3    SCLK half period = T0+1 cycles        test_fuzz.fuzz_spi_master
     i2c_master_bidir_1x48  SCL low  = 2(T0+1) cycles              test_fuzz.fuzz_i2c_master
                            SCL high = (T0+1)+(T1+1) cycles,
-                                      at least T0+4 after a device stretches the clock
+                                      at least T0+3 after a device stretches the clock
     ws2812b_tx             high = T0+1 (bit 1) or T1+1 (bit 0), period T0+T1+2   test_fuzz.fuzz_ws2812b_tx
 
 Usage:
@@ -67,14 +67,14 @@ def i2c_master(clock_hz, mode="fast", stretching=True):
     """T0/T1 for i2c_master_bidir_1x48: the fastest SCL that meets the UM10204 limits for `mode`
     (minimum tLOW and tHIGH, maximum f_SCL), with T1 >= 4 so SCL reads back through the
     synchronizer. With `stretching` (the default) tHIGH must also hold after a device stretches
-    the clock, when the master holds SCL high for only T0+4 cycles. In standard mode that costs
-    speed: 4.0 us after a stretch needs T0 >= 196 at 50 MHz, about 84 kHz. Pass
+    the clock, when the master holds SCL high for only T0+3 cycles. In standard mode that costs
+    speed: 4.0 us after a stretch needs T0 >= 197 at 50 MHz, about 83.5 kHz. Pass
     stretching=False only if no device on the bus ever stretches SCL."""
     f_max, tlow_min, thigh_min = I2C_MODES[mode]
     cyc = 1.0 / clock_hz
     best = None
     for t0 in range(0, 4096):
-        if 2 * (t0 + 1) * cyc < tlow_min or (stretching and (t0 + 4) * cyc < thigh_min):
+        if 2 * (t0 + 1) * cyc < tlow_min or (stretching and (t0 + 3) * cyc < thigh_min):
             continue
         for t1 in range(4, 4096):
             period = 3 * (t0 + 1) + (t1 + 1)
@@ -87,7 +87,7 @@ def i2c_master(clock_hz, mode="fast", stretching=True):
     t0, t1, period = best
     return {"T0": t0, "T1": t1, "scl_hz": clock_hz / period,
             "tlow_s": 2 * (t0 + 1) * cyc, "thigh_s": (t0 + t1 + 2) * cyc,
-            "thigh_stretched_s": (t0 + 4) * cyc, "limits": dict(zip(("f_max", "tlow_min", "thigh_min"), I2C_MODES[mode]))}
+            "thigh_stretched_s": (t0 + 3) * cyc, "limits": dict(zip(("f_max", "tlow_min", "thigh_min"), I2C_MODES[mode]))}
 
 
 def ws2812b(clock_hz):

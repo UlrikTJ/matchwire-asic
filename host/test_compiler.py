@@ -233,3 +233,32 @@ def test_disassemble_and_verify_all_41_verified_bitstreams(capsys, tmp_path):
     assert rc_bad == 1
     out_bad = capsys.readouterr().out
     assert "Open-drain hazard" in out_bad
+
+
+def test_minimize_rules_merges_adjacent_cubes_and_keeps_behaviour():
+    from host.matchwire_compiler import minimize_rules, rules_equivalent
+    from host.matchwire_sdk import pack_key, pack_rule
+
+    base = uart_tx_rules()
+    # split rule 1 into two rules that differ only in in_a: same behaviour, one more rule
+    kv, km = pack_key(state=0)
+    act_rule = base[1]
+    split = list(base)
+    packed = int.from_bytes(bytes(act_rule), "big")
+    act = (packed >> 41) & 0xFFFFFFF
+    nkv0, nkm0 = pack_key(state=packed & 0x1F, in_a=0)
+    nkv1, nkm1 = pack_key(state=packed & 0x1F, in_a=1)
+    orig_km = (packed >> 20) & 0xFFFFF
+    orig_kv = packed & 0xFFFFF
+    r0 = pack_rule(orig_kv | nkv0, orig_km | nkm0, next_state=act & 0x1F)
+    r1 = pack_rule(orig_kv | nkv1, orig_km | nkm1, next_state=act & 0x1F)
+    # rebuild with the original action bits
+    def with_act(r):
+        p = int.from_bytes(bytes(r), "big")
+        p = (p & ((1 << 41) - 1)) | (act << 41)
+        return list(p.to_bytes(9, "big"))
+    split[1:2] = [with_act(r0), with_act(r1)]
+    assert rules_equivalent(split, base)
+    out, saved = minimize_rules(split)
+    assert saved >= 1 and len(out) <= len(base)
+    assert rules_equivalent(out, base)

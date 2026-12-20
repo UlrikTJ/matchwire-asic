@@ -594,6 +594,78 @@ def to_mermaid(
     return "\n".join(out)
 
 
+def _raw(rule_bytes):
+    u = unpack_rule(rule_bytes)
+    return u["valid"], u["key_val"] & u["key_mask"], u["key_mask"], u["act_raw"]
+
+
+def _from_raw(valid, kv, km, act):
+    packed = (kv & 0xFFFFF) | ((km & 0xFFFFF) << 20) | ((1 if valid else 0) << 40) | (act << 41)
+    return [(packed >> (8 * b)) & 0xFF for b in range(8, -1, -1)]
+
+
+def first_match_table(rules_bytes):
+    """Action of the first matching valid rule for every one of the 2^20 keys (-1 = no match).
+    Needs numpy."""
+    import numpy as np
+    keys = np.arange(1 << 20, dtype=np.uint32)
+    out = np.full(1 << 20, -1, dtype=np.int64)
+    for rb in reversed(rules_bytes):
+        valid, kv, km, act = _raw(rb)
+        if valid:
+            out[((keys ^ np.uint32(kv)) & np.uint32(km)) == 0] = act
+    return out
+
+
+def rules_equivalent(a, b):
+    """True if two rule tables give the same action for every 20-bit key (exhaustive)."""
+    import numpy as np
+    return bool(np.array_equal(first_match_table(a), first_match_table(b)))
+
+
+def minimize_rules(rules_bytes):
+    """Merge rule pairs that do the same thing on adjacent key cubes, keeping first-match order.
+
+    Two valid rules i < j with the same action and the same mask whose keys differ in exactly
+    one cared-about bit become one rule (that bit becomes don't-care) at position i. That moves
+    rule j's keys up past the rules between i and j, so it's only done when none of those rules
+    overlaps rule j. Invalid (blank) rules and rules shadowed entirely by one earlier rule are
+    dropped. Repeats until nothing changes, then checks all 2^20 keys against the input and
+    raises if anything differs. Returns (rules, number_of_rules_removed)."""
+    rs = [list(_raw(r)) for r in rules_bytes]
+    rs = [r for r in rs if r[0]]
+    # drop rules fully covered by a single earlier rule
+    keep = []
+    for r in rs:
+        if not any((r[2] & k[2]) == k[2] and (r[1] & k[2]) == k[1] for k in keep):
+            keep.append(r)
+    rs = keep
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(rs)):
+            for j in range(i + 1, len(rs)):
+                vi, kvi, kmi, ai = rs[i]
+                vj, kvj, kmj, aj = rs[j]
+                if ai != aj or kmi != kmj:
+                    continue
+                diff = kvi ^ kvj
+                if diff == 0 or diff & (diff - 1):
+                    continue
+                if any(((kvj ^ rs[k][1]) & (kmj & rs[k][2])) == 0 for k in range(i + 1, j)):
+                    continue
+                rs[i] = [True, kvi & ~diff, kmi & ~diff, ai]
+                del rs[j]
+                changed = True
+                break
+            if changed:
+                break
+    out = [_from_raw(*r) for r in rs]
+    if not rules_equivalent(out, rules_bytes):
+        raise AssertionError("minimize_rules changed the behaviour of the table")
+    return out, len(rules_bytes) - len(out)
+
+
 @dataclass
 class _RuleDraft:
     state_group: tuple[str, ...]
@@ -797,7 +869,19 @@ def main(argv=None):
     p_dis.add_argument("--protocol", help="Single protocol ID to inspect")
     p_dis.add_argument("--mermaid", action="store_true", help="Also print Mermaid FSM graph")
     p_dis.add_argument("--verify", action="store_true", help="Run exact 20-bit cube static verifier")
+    p_min = sub.add_parser("minimize", help="Report rule pairs that can be merged without changing behaviour")
+    p_min.add_argument("--bundle", default="host/verified_bitstreams.json")
+    p_min.add_argument("--protocol", help="Single protocol ID to inspect")
     args = parser.parse_args(argv)
+
+    if args.cmd == "minimize":
+        bundle = load_bitstream_bundle(args.bundle)
+        pids = [args.protocol] if args.protocol else list(bundle["protocols"].keys())
+        for pid in pids:
+            rules, meta = extract_protocol_rules(bundle, pid)
+            out, saved = minimize_rules(rules)
+            print(f"{pid}: {len(rules)} -> {len(out)} rules (checked on all 2^20 keys)")
+        return 0
 
     bundle = load_bitstream_bundle(args.bundle)
     pids = [args.protocol] if args.protocol else list(bundle["protocols"].keys())

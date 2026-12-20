@@ -20,8 +20,10 @@ from test_fuzz import _StretchingI2cMemory
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sigrok_captures")
 
 
-def write_capture(name, signals, decoder, annotations, expected):
-    """signals: {channel: [0/1 per 20 ns cycle]}. VCD timescale 10 ns (100 MHz sample rate)."""
+def write_capture(name, signals, decoder, annotations, expected, ignore=()):
+    """signals: {channel: [0/1 per 20 ns cycle]}. VCD timescale 10 ns (100 MHz sample rate).
+    `ignore` lists annotation texts to drop before comparing (labels that only some decoder
+    versions print in the selected rows)."""
     os.makedirs(OUT, exist_ok=True)
     names = list(signals)
     ids = {n: chr(33 + i) for i, n in enumerate(names)}
@@ -40,7 +42,8 @@ def write_capture(name, signals, decoder, annotations, expected):
     with open(os.path.join(OUT, name + ".vcd"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     with open(os.path.join(OUT, name + ".json"), "w") as fh:
-        json.dump({"decoder": decoder, "annotations": annotations, "expected": expected}, fh, indent=1)
+        json.dump({"decoder": decoder, "annotations": annotations, "expected": expected,
+                   "ignore": list(ignore)}, fh, indent=1)
 
 
 async def record(dut, cycles, probes):
@@ -140,8 +143,9 @@ async def sigrok_i2c_master(dut):
     expected = (["Address write: 50", f"Data write: {ptr:02X}"] + [f"Data write: {b:02X}" for b in payload]
                 + ["Address write: 50", f"Data write: {ptr:02X}", "Address read: 50"]
                 + [f"Data read: {b:02X}" for b in payload])
+    # libsigrokdecode 0.5.x also labels the R/W bit "Read"/"Write" in the address rows
     write_capture("i2c_master_bidir", sig, "i2c:scl=scl:sda=sda",
-                  "i2c=address-read:address-write:data-read:data-write", expected)
+                  "i2c=address-read:address-write:data-read:data-write", expected, ignore=("Read", "Write"))
 
 
 @cocotb.test()

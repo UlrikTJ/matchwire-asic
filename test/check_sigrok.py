@@ -31,6 +31,7 @@ def main():
         out = subprocess.run(cmd, capture_output=True, text=True)
         # each annotation line looks like "<decoder>-1: <text>"
         texts = [re.sub(r"^[\w-]+-\d+:\s*", "", ln).strip() for ln in out.stdout.splitlines() if ln.strip()]
+        texts = [t for t in texts if t not in meta.get("ignore", [])]
         ok = texts == meta["expected"]
         failed += not ok
         name = os.path.basename(vcd)

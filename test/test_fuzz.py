@@ -425,7 +425,7 @@ async def fuzz_i2c_master(dut):
     address (must NACK, raise the IRQ, drop the rest of the transfer and leave memory alone). A bus
     monitor checks that the chip never moves SDA on the same cycle as an SCL edge, that SDA only
     changes while SCL is high for the expected START, repeated START and STOP conditions, and
-    the SCL timing: low for 2(T0+1) cycles, high for (T0+1)+(T1+1), or T0+4 after a stretch."""
+    the SCL timing: low for 2(T0+1) cycles, high for (T0+1)+(T1+1), or at least T0+3 after a stretch."""
     rng = fuzz_rng(dut, "fuzz_i2c_master")
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
@@ -509,10 +509,12 @@ async def fuzz_i2c_master(dut):
             scl_highs.clear()
             await run_until_idle(max(t0, t1))
             # SCL timing (see host/matchwire_timing.py): tLOW = 2(T0+1). tHIGH = (T0+1)+(T1+1) for a
-            # bit the device didn't stretch; after a stretch the master still waits for SCL to read
-            # high through the synchronizer (3 cycles) and then holds it for T0+1.
+            # bit the device didn't stretch; after a stretch the master waits for SCL to read high
+            # through the 2-flop input synchronizer and then holds it for T0+1. Icarus samples that
+            # as T0+4 cycles, Verilator as T0+3 (the device's release isn't clock-aligned), so T0+3
+            # is the bound we promise.
             assert min(scl_lows[1:]) == 2 * (t0 + 1), f"t0={t0} t1={t1}: shortest SCL low {min(scl_lows[1:])}"
-            assert min(scl_highs[1:]) >= t0 + 4, f"t0={t0} t1={t1}: shortest SCL high {min(scl_highs[1:])}"
+            assert min(scl_highs[1:]) >= t0 + 3, f"t0={t0} t1={t1}: shortest SCL high {min(scl_highs[1:])}"
             assert t0 + t1 + 2 in scl_highs, f"t0={t0} t1={t1}: no unstretched SCL high of (T0+1)+(T1+1)"
             shadow[ptr:ptr + len(payload)] = bytes(payload)
             assert mem.read_mem(0, 256) == bytes(shadow), f"t0={t0} t1={t1} ptr={ptr}: memory mismatch"
