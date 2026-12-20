@@ -139,6 +139,23 @@ The silicon was frozen at `3071644`. Everything below changed only rule programs
 - **Two-engine ΔT tagger.** Added to the verified catalog, which brings it to 41 programs.
 - **Engine setup in the bundle.** The `setup` block and `apply_verified_setup()` described above.
 - **Tests.** The CAN arbitration test now measures the idle time and checks the TX FIFO is empty, where before it couldn't fail. The SWD test checks the error flags without masking them, and a new test switches a target from JTAG to SWD.
+- **Host tools.** [host/matchwire_timing.py](host/matchwire_timing.py) picks T0/T1 for a bus speed and checks them against datasheet limits (UART, SPI, I²C, WS2812B). `matchwire_compiler.py minimize` merges rules that can be merged without changing behaviour, and checks the result against the original on all 2^20 keys.
+
+## Blind protocol challenge
+
+To test the "protocols it wasn't designed for" claim without choosing easy cases ourselves, a public random beacon picked six protocols from the 49 logic-level decoders in libsigrokdecode that MatchWire didn't already ship. The rules and the drand round were committed before the draw ([challenge/](challenge/README.md)). It drew RC-6 infrared, the T55xx RFID downlink, SEGA's Maple Bus, the AM2302/DHT22 sensor wire, Morse code and the Intel MCS-48 memory bus.
+
+Five of the six run as rule programs on the frozen silicon, each checked by the strict verifier, a model of the far end and sigrok's own decoder:
+
+| Protocol | Rules | Notes |
+| :--- | :--- | :--- |
+| IR RC-6 (transmit) | 14 | Leader, Manchester bits, double-width toggle bit; modes 0 and 6 |
+| T55xx downlink (reader) | 12 | 125 kHz carrier with write gaps; 0 and 1 bursts from one counter counting up or down |
+| Maple Bus (transmit) | 12 | Bits on alternating clock lines at about 2 Mbit/s |
+| AM2302/DHT22 | 22 / 11 | Both ends: the chip as the sensor, and as the host reading one |
+| Morse (transmit) | 12 + 3 | A second engine is the prescaler, so 20 WPM fits the 16-bit timer |
+
+MCS-48 doesn't fit: it moves eight data bits in parallel, and the four engines can present at most four independent bits at once. The challenge README lists what else we left out (the RC-6 carrier, Maple Bus receive, on-chip checksums).
 
 ## Silicon status
 
@@ -172,7 +189,9 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 
 1. **Static rule checks.** All 41 programs pass `[PASS (STRICT)]` in both the Scala verifier and the Python compiler. A mutation sweep also feeds the verifier deliberately broken variants of all 41 programs ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
 2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against an independent Scala model ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). This is part of 61 Scala test specs.
-3. **Simulation.** 21 cocotb tests and 16 randomized fuzzers run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. There are also 17 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
+3. **Simulation.** 32 cocotb tests and 16 randomized fuzzers run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. One demo streams UART on E0 without a gap while the other three engines are reprogrammed and re-ganged around it (SPI master, then a snoop-and-fault-inject pair, then a 24-rule CRC framer). There are also 20 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
+
+   **Third-party decoders.** CI also runs [sigrok](https://sigrok.org)'s decoders, which we didn't write, over pin captures from the simulation: UART, SPI in all four modes, I²C with clock stretching, WS2812B, and the six blind-challenge captures. Each must decode to exactly the bytes or fields that were sent ([test/check_sigrok.py](test/check_sigrok.py)).
 
    The fuzzers in [test/test_fuzz.py](test/test_fuzz.py) each pit a program from the bundle against a model of the other end of the wire: a UART line with baud drift and glitches, an SPI slave in all four modes, an I²C EEPROM that stretches the clock at random, an I²C bus master, an ADIv5 SWD target that answers WAIT, FAULT or bad parity, a low-speed USB host whose bit rate is off by up to 1.5%, a CAN node that wins arbitration at a random bit, a PS/2 keyboard with an uneven clock, and more. They check every byte and the timing of every bit cell. One fuzzer drives random host traffic (merges, rule writes, FIFO abuse) through the real SPI port against a model of the register docs. CI runs one seed of each. `test/run_fuzz_campaign.py` runs thousands of seeds in parallel on a bigger machine.
 4. **Formal.** 16 SymbiYosys tasks (6 unbounded proofs, 4 bounded checks, 6 cover). They cover the FIFOs, a rule bank, the pin safety logic, bank ganging, and the engine's zero flags and watchdog. Yosys equivalence proofs show the rule bank matches its spec for every possible 12-rule table (862 of 862 cells). The ganging cluster is shown equivalent with the banks treated as black boxes (3,530 of 3,530 cells). See [formal/equiv_proofs.ys](formal/equiv_proofs.ys).
@@ -198,6 +217,7 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 - **Outputs that idle high.** `uo_out` pins are push-pull and drive 0 whenever they're unrouted or their engine is halted (including after a watchdog trip). A UART TX on `uo_out` therefore looks like a break until its engine runs, and an active-low chip select on `uo_out` is asserted while its engine is halted. Start the engine before queuing data so the line idles at its proper level, or use a `uio` pin with a pull-up.
 - **Rerouting a pin can glitch.** The output crossbar mux is combinational, so change pin routing only while nothing is listening on that pin.
 - **Photonic ΔT on a single engine** can't tell 0, 1 or 2 cycles apart; all read as 2. The two-engine tagger removes that floor and measures signed gaps at 20 ns resolution.
+- **I²C timing after clock stretching.** When a device holds SCL low for longer than the master's T1 wait, the master holds SCL high for only T0+3 cycles after it sees the release. To keep standard mode's 4.0 µs high time even then, use T0 ≥ 197 at 50 MHz (about 83.5 kHz). The 100 kHz setting in the tests (T0 = T1 = 124) meets 4.0 µs only while stretches end within the T1 wait. Fast mode is unaffected: T0 = 32, T1 = 25 gives exactly 400 kHz. `host/matchwire_timing.py` does this arithmetic.
 - **Shared CRC settings.** The CRC polynomial and control bits are global, and CRC-32 exists only on E0.
 - **I²S** uses left-justified framing, not the one-bit-delayed Philips format.
 - **Clock.** Guaranteed timing is 54.45 MHz worst case (slow silicon at 1.08 V and 125 °C), and 86.25 MHz at typical conditions. The demo board's default 60 MHz is fine at room temperature but outside the worst-case guarantee. Protocol timing tracks the board's crystal, and the pads add about 10 ns on top of the internal latencies above.
@@ -205,13 +225,14 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 ## Repository layout
 
 ```text
+challenge/                         blind protocol challenge: pool, drand draw, programs for the drawn protocols
 chisel/src/main/scala/matchwire/   Chisel RTL, rule DSL, protocol programs, golden model, verifier
 chisel/src/test/scala/matchwire/   unit, fuzzing, protocol and verifier tests
 formal/                            SymbiYosys harnesses and Yosys equivalence proofs
 host/                              Python SDK, compiler, demo-board bring-up, verified_bitstreams.json
 report/                            LaTeX competition report
 src/                               generated Verilog, Tiny Tapeout wrapper, LibreLane config
-test/                              cocotb tests and gate-level simulation harness
+test/                              cocotb tests, fuzzers, sigrok captures and gate-level simulation harness
 docs/                              architecture spec, roadmap, Tiny Tapeout datasheet
 .github/workflows/                 CI: test, formal and docs on every push; GDS on demand
 ```
@@ -230,6 +251,15 @@ Lint, host tests and cocotb:
 verilator --lint-only -Wall -Wno-DECLFILENAME --top-module tt_um_matchwire src/project.v src/MatchWireTop.v
 pytest host/test_sdk.py host/test_compiler.py
 cd test && make SIM=verilator      # or SIM=icarus, or GATES=yes for gate level
+python3 check_sigrok.py            # after the cocotb run; needs sigrok-cli
+```
+
+Host tools:
+
+```sh
+python3 host/matchwire_timing.py i2c --mode fast       # T0/T1 for a bus speed, checked against the spec
+python3 host/matchwire_compiler.py minimize            # rules that can be merged, per program
+python3 challenge/programs.py                          # the blind-challenge programs at 50 MHz
 ```
 
 Formal:

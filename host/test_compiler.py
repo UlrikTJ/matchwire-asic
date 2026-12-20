@@ -262,3 +262,19 @@ def test_minimize_rules_merges_adjacent_cubes_and_keeps_behaviour():
     out, saved = minimize_rules(split)
     assert saved >= 1 and len(out) <= len(base)
     assert rules_equivalent(out, base)
+
+
+def test_challenge_programs_verify_and_fit_at_50mhz():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "challenge_programs", os.path.join(os.path.dirname(__file__), "..", "challenge", "programs.py"))
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)      # every program is strict-verified as it's built
+    for name, prog in cp.catalog().items():
+        assert prog["banks"], name
+        for bank, rules in prog["banks"].items():
+            assert 1 <= len(rules) <= 24 and all(len(r) == 9 for r in rules), name
+        for addr, vals in prog["setup"]:   # 16-bit timer values were range-checked when built
+            assert 0 <= addr <= 0x7F and all(0 <= v <= 0xFF for v in vals), name
+    assert cp.morse_bytes("SOS ") == [0x08, 0x0F, 0x08, 0x01]
+    assert cp.prescaler_split(3_000_000) == (12499, 14, 15)

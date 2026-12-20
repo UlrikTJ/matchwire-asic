@@ -1,6 +1,15 @@
 # Tests
 
-This folder holds the cocotb testbench ([test.py](test.py), [test_fuzz.py](test_fuzz.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests and 16 fuzzers run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
+This folder holds the cocotb testbench ([tb.v](tb.v) and five test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
+
+| Module | Tests | What's in it |
+| :--- | :--- | :--- |
+| [test.py](test.py) | 21 | The original suite: every protocol family, ganging, safety, hot swap |
+| [test_fuzz.py](test_fuzz.py) | 16 | Randomized fuzzers (below) |
+| [test_demo.py](test_demo.py) | 1 | `demo_live_hot_swap`: E0 streams UART with no gap while E2 and E3 are reprogrammed three times, including a live merge of banks 2+3 |
+| [test_sigrok.py](test_sigrok.py) | 4 | Pin captures of UART, SPI (all modes), I²C with stretching and WS2812B for sigrok's decoders |
+| [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
+ The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
 
@@ -47,11 +56,18 @@ To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run s
 
 Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 
+## Third-party decoding
+
+`test_sigrok.py` and `test_challenge.py` write `sigrok_captures/<name>.vcd` plus a `<name>.json` naming the sigrok decoder, its options and the exact annotations it must print. After the cocotb run, [check_sigrok.py](check_sigrok.py) runs `sigrok-cli` (libsigrokdecode's own decoders) over each capture and fails on any difference. CI installs `sigrok-cli` from Ubuntu; locally the script skips if it's missing.
+
+Programs timed for slow protocols are simulated with smaller timer values, and the capture is written at the matching speed (`cycle_ns`), or the decoder's speed option is set to match, so the decoder still sees real timing.
+
 ## Things that bite
 
 - **Fast TX protocols.** One host SPI byte takes 80 system clocks. For fast TX protocols (10BASE-T, JTAG), push the TX bytes before starting the engine, or the FIFO runs dry mid-frame.
 - **Receiver models and pin routing.** Attach receiver models such as `UartSink` only after the pin is routed and idling. Rerouting a pin can make a zero-width glitch in gate-level simulation, and the receiver will read it as a start bit.
 - **Gate-level speed.** Keep timer values small, so the gate-level run stays reasonably fast.
+- **Long frames.** A Maple Bus byte takes 192 cycles at 2 Mbit/s and a one-byte push about 240, so frames longer than the FIFO go in one burst. Slow protocols (Morse, T55xx) can be topped up by polling `FifoFlags`.
 - **Pins while halted.** `uo_out` pins drive 0 while their engine is halted, so an active-low chip select there is asserted until the program runs. Start the engine before queuing bytes when the far end cares about the idle level.
 
 ## Other test suites

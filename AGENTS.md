@@ -102,6 +102,10 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 - `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`).
 - When a fuzzer fails, decide whether the model or the program is wrong before changing either. Fix programs in `Protocols.scala`, the bundle and, for `i2c_master_bidir_1x48`, the Python copy in `host/matchwire_sdk.py`.
 
+**Third-party decoding and the blind challenge:**
+- `test/check_sigrok.py` runs after the cocotb suite in the Icarus job. A capture's `.json` lists the exact annotations sigrok must print; an `ignore` list drops labels that only some decoder versions print (I²C's R/W bit). CI uses Ubuntu's `sigrok-cli` (libsigrokdecode 0.5.3), whose decoders for the drawn protocols match the pinned pool commit except for cosmetic annotation names.
+- `challenge/` is closed: `pool.json`, `draw.py` and `draw.json` must not change after the draw. Programs for the drawn protocols live in `challenge/programs.py`; every builder strict-verifies as it compiles, and `host/test_compiler.py` builds them all at 50 MHz.
+
 **Gate-level sim and the study guide:**
 - Keep `T0`/`T1` small in `test/test.py`, so the 44k-cell Icarus gate-level run finishes in reasonable time.
 - In `personal_guide/matchwire_guide.tex`, don't use Markdown `**bold**`. Run `pdflatex -interaction=nonstopmode` two or three times, until "Label(s) may have changed" and all `!` errors are gone.

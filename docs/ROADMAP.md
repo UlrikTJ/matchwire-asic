@@ -83,11 +83,15 @@ What the fuzzers found so far:
 
 Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of fuzz seeds, long Scala differential fuzzing, the deep SPI cover, and a gate-level rerun of the current tests against the frozen netlist.
 
-### Demos and tooling
+### Demos, tooling and the blind challenge (done)
 
-- A waveform annotator in `host/` that decodes `uio`/`uo_out` traces next to engine state changes.
-- More multi-engine demos with no RTL changes: a full USB low-speed TOKEN, DATA0 and ACK loopback, and live man-in-the-middle fault injection on SPI or I²C.
-- A run of [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) against the simulator end to end.
+- **Blind protocol challenge** ([challenge/](../challenge/README.md)). The rules, a pool of 49 sigrok protocols we didn't ship, and a future drand round were committed first; round 34996612 then drew six. Five run as rule programs on the frozen silicon (RC-6 transmit, the T55xx reader downlink, Maple Bus transmit, the AM2302 from both ends, and Morse with a second engine as prescaler), each against a model of the far end and sigrok's own decoder. MCS-48 doesn't fit: it needs eight parallel data bits.
+- **Third-party decoding in CI.** sigrok's decoders read captures of UART, SPI (all four modes), I²C with stretching, WS2812B and the challenge protocols (`test/check_sigrok.py`).
+- **Live hot-swap demo** (`test/test_demo.py`). E0 streams 150 UART frames with no gap while E2/E3 go from an SPI master to a snoop-and-fault-inject pair to a 24-rule CRC framer, including a live merge of banks 2+3. Writes into E0's bank and a merge of E0's banks are refused while it runs.
+- **Timing helper** (`host/matchwire_timing.py`). Picks T0/T1 for UART, SPI, I²C and WS2812B and checks them against datasheet limits. It found that after a long clock stretch the I²C master holds SCL high for only T0+3 cycles; the fuzzer now asserts that bound.
+- **Rule minimizer** (`matchwire_compiler.py minimize`). Merges same-action rules on adjacent key cubes without changing first-match order, and checks all 2^20 keys against the original. The shipped bundle has three such pairs; they're left as they are, since the bundle must match the Scala emitter.
+
+Not done: a waveform annotator that prints engine states next to `uio`/`uo_out` traces, a USB low-speed TOKEN/DATA0/ACK loopback demo, and an end-to-end run of [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) against the simulator.
 
 ### Report and figures (`report/`)
 
