@@ -30,7 +30,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
   gh run list --limit 5 --json databaseId,workflowName,status,conclusion,headSha,url
   ```
 - Every push runs `test.yaml`, `formal.yaml` and `docs.yaml`, so batch related changes into one push.
-- `gds.yaml` takes about 3–3.5 hours: `gds` about 2.5 hours, then `precheck` (about 1 hour) and `gl_test` (about 30 minutes for the 20 tests) in parallel. It runs only on manual dispatch or a `gds-*`/`tapeout-*` tag. `cancel-in-progress` is `false`, so a new dispatch waits for the running one instead of killing it. If you start one, report the run ID and stop; don't wait for it.
+- `gds.yaml` takes about 3–3.5 hours: `gds` about 2.5 hours, then `precheck` (about 1 hour) and `gl_test` (about 30 minutes for 20 tests) in parallel. It runs only on manual dispatch or a `gds-*`/`tapeout-*` tag. `cancel-in-progress` is `false`, so a new dispatch waits for the running one instead of killing it. If you start one, report the run ID and stop; don't wait for it.
 - `test.yaml` regenerates `host/verified_bitstreams.json` and `src/MatchWireTop.v` from Scala and fails on any diff. Keep both checked-in files byte-for-byte in sync, with LF line endings and a trailing newline.
 - `fpga.yaml` synthesizes straight from the checked-in `src/MatchWireTop.v` without running sbt.
 
@@ -89,7 +89,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 **Before pushing** (to avoid wasting a CI cycle):
 1. Run `host/test_sdk.py` locally with a small `pytest.raises` stub.
-2. Check that `host/verified_bitstreams.json` matches `EmitBitstreams.renderJson()` formatting, with LF endings.
+2. Check that `host/verified_bitstreams.json` matches `EmitBitstreams.renderJson()` formatting, with LF endings. That includes each program's `setup` block, which comes from `ProtocolSetup.scala`; a new catalog program needs an entry there too.
 3. For new protocols, do a quick Python cube check and a cycle-accurate rule simulation that models both the two-flop sync delay and the 80-clocks-per-byte SPI transfers.
 
 **Formal:**

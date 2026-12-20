@@ -1,6 +1,6 @@
 # Tests
 
-This folder holds the cocotb testbench ([test.py](test.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 20 tests run on Verilator, on Icarus, and on the routed gate-level netlist.
+This folder holds the cocotb testbench ([test.py](test.py) and [tb.v](tb.v)). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. The same 21 tests run on Verilator and Icarus. The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
 
@@ -31,7 +31,7 @@ Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 ## Other test suites
 
 - Chisel unit, fuzzing, protocol and verifier tests: `cd ../chisel && sbt --batch test`
-- Verify all 39 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
+- Verify all 41 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
 - Host SDK and compiler: `pytest ../host/test_sdk.py ../host/test_compiler.py`
 - Formal proofs:
   ```sh

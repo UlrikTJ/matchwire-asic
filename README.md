@@ -92,7 +92,7 @@ All 41 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | SPI master, modes 0–3 | 1×12 | 6 | 4 | Full duplex in all four CPOL/CPHA modes |
 | SPI slave, mode 0 / with CS | 1×12 | 7 / 12 | 4 / 6 | CS version tri-states MISO when deselected and keeps queued replies across frames (v1.4) |
 | I²C master TX | 2×24 | 14 | 12 | Open-drain, clock stretching, ACK capture |
-| I²C master, write + read + repeated start | 1×48 | 34 | 25 | Tested against an I²C EEPROM model at 100 and 400 kHz (UM10204 `tLOW`/`tHIGH` checked) |
+| I²C master, write + read + repeated start | 1×48 | 34 | 25 | Tested against an I²C EEPROM model at 100 kHz and at the 400 kHz setting (about 388 kHz), with UM10204 `tLOW`/`tHIGH` checked |
 | I²C target (slave) | 2×24 | 24 | 13 | Hardware 7-bit address match |
 | SPI snooper + trigger | 1×12 | 10 | 5 | Watches a live bus and fires an event on a matching byte |
 | Fault injector | 1×12 | 4 | 3 | Pulls a line low for 120 ns, 120 ns after a snooper trigger |
@@ -107,7 +107,7 @@ All 41 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | USB low-speed DATA packet with CRC-16 | 2×24 | 24 | 11 | SYNC, PID, payload, CRC-16, end of packet |
 | USB low-speed receive (DPLL) / handshake TX | 2×24 | 24 / 16 | 8 / 9 | Clock recovery at 33.33 cycles per bit; ACK in 4–6 cycles |
 | CAN 2.0A TX with arbitration | 1×48 | 31 | 16 | Waits for bus idle, bit stuffing, backs off on lost arbitration |
-| ARM SWD master | 1×48 | 48 | 27 | ADIv5 rising-edge timing, ACK/WAIT/FAULT handling, RnW latch, aux read count, line reset, HW parity |
+| ARM SWD master | 1×48 | 48 | 27 | 32-bit reads and writes with ADIv5 timing, ACK checking (WAIT and FAULT raise an IRQ), parity from the CRC unit, line reset |
 | JTAG TAP master | 2×24 | 16 | 12 | Programmable TMS sequence; 4-bit IR, reads a 32-bit IDCODE |
 | Framed packet TX with CRC-16/CCITT | 2×24 | 19 | 12 | Start and end markers, uses two banks |
 | I²S stereo TX / RX | 1×12 | 10 / 8 | 5 / 4 | Left-justified framing; RX uses event pin select (v1.4) |
@@ -124,6 +124,20 @@ Multi-engine setups tested end to end:
 - CAN arbitration using all 48 rules
 - SPI snooper triggering the fault injector 120 ns later
 - swapping the program in one bank while the other engines keep running
+- switching a target from JTAG to SWD: `spi_master_mode0` sends the select sequence, then the SWD program is loaded and reads the target's ID
+
+Every program in [host/verified_bitstreams.json](host/verified_bitstreams.json) comes with a `setup` block listing the engine settings it expects (bit count, aux count, bit order, constant byte, CRC settings, timestamp capture). A `null` means the program doesn't use that setting or it's your choice, and `notes` says which. `MatchWireHost.apply_verified_setup()` in the SDK writes them for you.
+
+## Changes since the RTL freeze
+
+The silicon was frozen at `3071644`. Everything below changed only rule programs, the bitstream bundle, the SDK and tests. The Verilog in `src/` is the same.
+
+- **SWD master, rewritten.** It samples SWDIO just before the SWCLK rising edge, as ADIv5 specifies. It checks the three ACK bits. On WAIT or FAULT it stops, drops that write's data from the TX FIFO, pushes the ACK to the RX FIFO and raises an interrupt. An OK write puts nothing in the RX FIFO. The engine remembers whether a transfer is a read, so it never drives SWDIO while the target owns the line. Sending `0x00` does a line reset (112 ones, then 8 zeros).
+- **SPI slave with chip select.** A reply byte queued while CS is high now survives until the next frame.
+- **I²C master at 400 kHz.** The read path now samples at the right point. The 400 kHz test uses `T0 = 32` and `T1 = 29`, which gives a 1.32 µs low and 1.26 µs high time. That's about 388 kHz, inside the UM10204 limits (1.3 µs and 0.6 µs minimum).
+- **Two-engine ΔT tagger.** Added to the verified catalog, which brings it to 41 programs.
+- **Engine setup in the bundle.** The `setup` block and `apply_verified_setup()` described above.
+- **Tests.** The CAN arbitration test now measures the idle time and checks the TX FIFO is empty, where before it couldn't fail. The SWD test checks the error flags without masking them, and a new test switches a target from JTAG to SWD.
 
 ## Silicon status
 
@@ -145,6 +159,8 @@ Multi-engine setups tested end to end:
 | Power (typical) | 19.6 mW | 19.4 mW |
 | Gate-level simulation | 20 / 20 | 15 / 15 |
 
+The hold figure needs some context. LibreLane signs off with 0.25 ns of clock uncertainty and a 5% timing derate, so the +4.1 ps is what's left after that guard band, not the distance to a failure. It is still well short of the +0.03 ns we were aiming for, and it means there's no room for further RTL changes.
+
 Metal3 is the only fine-pitch horizontal routing layer in this process, and it's what limits how much logic fits. v1.4 uses 72.1% of it, just over the 72% guard band we had set. It routed with zero overflow and zero DRC violations, and no further RTL changes are planned, so it stands.
 
 Earlier signed-off versions are kept as tags: [`tapeout-v1.0-baseline`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.0-baseline) (50.47 MHz), [`tapeout-v1.2-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.2-frozen) (51.04 MHz) and [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen) (53.25 MHz). The full history, including the early experiments that hit 104% Metal3 congestion, is in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -154,16 +170,18 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 ## How it's verified
 
 1. **Static rule checks.** All 41 programs pass `[PASS (STRICT)]` in both the Scala verifier and the Python compiler. A mutation sweep also feeds the verifier deliberately broken variants of all 41 programs ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
-2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against an independent Scala model ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). This is part of 60 Scala test specs.
-3. **Simulation.** 20 cocotb tests run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. There are also 15 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
+2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against an independent Scala model ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). This is part of 61 Scala test specs.
+3. **Simulation.** 21 cocotb tests run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. There are also 17 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
 4. **Formal.** 16 SymbiYosys tasks (6 unbounded proofs, 4 bounded checks, 6 cover). They cover the FIFOs, a rule bank, the pin safety logic, bank ganging, and the engine's zero flags and watchdog. Yosys equivalence proofs show the rule bank matches its spec for every possible 12-rule table (862 of 862 cells). The ganging cluster is shown equivalent with the banks treated as black boxes (3,530 of 3,530 cells). See [formal/equiv_proofs.ys](formal/equiv_proofs.ys).
-5. **Gate level.** All 20 cocotb tests pass on the final routed netlist, and Tiny Tapeout precheck passes with clean DRC, LVS and antenna checks.
+5. **Gate level.** All 20 cocotb tests that existed at the freeze pass on the final routed netlist, and Tiny Tapeout precheck passes with clean DRC, LVS and antenna checks. The rule changes and the new test since then have only run in RTL simulation.
 
 ## Known limitations
 
 - **Program size.** 48 rules is the whole budget, and the biggest programs (I²C bidirectional, CAN, SWD) use 31–48 of them.
 - **CAN is partial.** It handles bus-idle detection, bit stuffing and arbitration, but not CRC-15, the ACK slot or end-of-frame.
-- **Post-freeze rule fixes (no RTL changes).** After freezing v1.4 silicon (`3071644`), we found and fixed three protocol-compliance bugs purely in rule bitstreams: `swd_master_1x48` (ADIv5 rising-edge sampling, ACK/WAIT/FAULT abort + write drain, `outC` RnW latch, `aux`-counted 4-byte reads, and 112+8-cycle line reset), `spi_slave_cs_mode0` (preserving preloaded TX replies across `CS_N` deassertions), and `i2c_master_bidir_1x48` (`RX_SCL_LO` routing + `T0 = 32, T1 = 29` for UM10204 `tLOW >= 1.32 µs` / `tHIGH >= 0.60 µs`). We also promoted the two-engine photonic ΔT tagger into the verified catalog and strengthened the CAN arbitration assertions.
+- **SWD needs the host to keep up.** E0's RX FIFO holds 4 bytes, which is one read. Pop each read before the next one finishes, or the FIFO overflows and sets `StickyErr`. Writes put nothing in the FIFO, so they can be queued back to back.
+- **No built-in JTAG-to-SWD switch.** The SWD program uses all 48 rules, so the select sequence (`0xE79E`) doesn't fit. Send it with `spi_master_mode0` set to LSB first, then load the SWD program. The test suite does exactly this.
+- **SPI slave with chip select.** A reply byte already loaded for the next frame survives `FlushFifo`; halt the engine to drop it. With the watchdog on, waiting between frames with a reply loaded counts as busy, so a long gap will trip it.
 - **Outputs that idle high.** `uo_out` pins are push-pull and drive 0 whenever they're unrouted or their engine is halted (including after a watchdog trip). A UART TX on `uo_out` therefore looks like a break until its engine runs. A `uio` pin with a pull-up avoids this.
 - **Rerouting a pin can glitch.** The output crossbar mux is combinational, so change pin routing only while nothing is listening on that pin.
 - **Photonic ΔT on a single engine** can't tell 0, 1 or 2 cycles apart; all read as 2. The two-engine tagger removes that floor and measures signed gaps at 20 ns resolution.

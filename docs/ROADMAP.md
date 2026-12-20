@@ -1,6 +1,6 @@
 # Roadmap and silicon history
 
-**Where things stand (December 17, 2026):** v1.4 is the final silicon. GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) on commit `3071644` passed all four Tiny Tapeout jobs. No further RTL or `src/config.json` changes are planned, so the rest of the time goes into demos, tooling, the report, and fixes that only touch rule programs and tests.
+**Where things stand (December 20, 2026):** v1.4 is the final silicon. GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) on commit `3071644` passed all four Tiny Tapeout jobs. No further RTL or `src/config.json` changes are planned, so the rest of the time goes into demos, tooling, the report, and fixes that only touch rule programs and tests.
 
 v1.4 isn't tagged. A `tapeout-*` tag would start another GDS run, and cancelling it would leave a red or grey run on the board. The last tagged version, [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen), stays as the fallback.
 
@@ -33,22 +33,29 @@ Before starting v1.4, we set gates it had to meet to replace v1.3:
 | All four jobs green | `gds`, `precheck`, `gl_test`, `viewer` | Met (run 49941230664) |
 | Clean physical checks | 0 DRC, LVS and antenna errors | Met |
 | Slow-corner setup slack | at least +0.35 ns | Met: +1.63 ns (54.45 MHz) |
-| Fast-corner hold slack | at least +0.03 ns | **+0.0041 ns** (`+4.1 ps`) in `final/metrics.json` — tighter than the `+0.03 ns` stretch target, with **0 hold violations** across all corners (`nom_typ` `+0.1900 ns`, `nom_slow` `+0.4877 ns`) |
+| Fast-corner hold slack | at least +0.03 ns | Missed: +0.0041 ns (4.1 ps), with no hold violations. Typical corner +0.19 ns, slow corner +0.49 ns. |
 | Metal3 usage | below 72% | Just over: 72.10%, with zero overflow and a clean detailed route |
 
-The Metal3 gate was a margin, not a hard limit. It protected against a route that wouldn't converge on a later rebuild. This route converged cleanly and the RTL is done, so v1.4 goes ahead. Any future RTL change would have very little routing headroom left.
+Two gates were missed, and both were margins rather than hard limits.
+
+The Metal3 gate protected against a route that wouldn't converge on a later rebuild. This route converged cleanly and the RTL is done, so v1.4 goes ahead. Any future RTL change would have very little routing headroom left.
+
+The hold gate is the one to be honest about. LibreLane signs off with 0.25 ns of clock uncertainty and a 5% timing derate, and the +4.1 ps is what's left after that. So the chip isn't 4 ps from a hold failure, but it has much less margin than the +0.03 ns we wanted. Another reason not to touch the RTL.
 
 ## Remaining work (until January 18)
 
-### Rule-program and test fixes (Completed post-freeze — zero RTL changes)
+### Rule-program and test fixes (done, no RTL changes)
 
-All six items were resolved purely in rule bitstreams, catalog metadata, and tests against frozen v1.4 silicon (`3071644`):
+All of these changed only rule programs, the bitstream bundle, the SDK and tests. `src/` still matches `3071644`.
 
-- **SWD master (`swd_master_1x48`, 48/48 rules, 27 states).** Rewritten to sample SWDIO just before SWCLK rise (ADIv5 spec timing), latch RnW into `outC`/`phaseKeyMode` (eliminating contention on back-to-back queued reads), decode 3-bit ACKs (aborting + draining write bytes + raising IRQ on `WAIT`/`FAULT`), count 4 read bytes via `aux` (immune to stale RX bytes), and trigger a 112-high + 8-low line reset on `0x00`. Both Scala and cocotb target models now drive on the ADIv5 rising edge.
-- **SPI slave with CS (`spi_slave_cs_mode0`, 12/12 rules, 6 states).** Added `IDLE_PRE`/`WAIT_B0_TX` so preloaded TX reply bytes survive `CS_N` going high between 1-byte frames, verified against `cocotbext-spi`.
-- **I²C at 400 kHz (`i2c_master_bidir_1x48`).** Routed `bi2c_rx_sample_bit` through `RX_SCL_LO` and moved 400 kHz test dividers to `T0 = 32, T1 = 29` (`tLOW >= 1.32 µs`, `tHIGH >= 0.60 µs`), enforced by an edge-level SCL timing monitor across both Write and Repeated-Start Read.
-- **CAN arbitration test.** Replaced both tautological checks with a 24-cycle forced-busy dominant prefix checking `>= 144` idle cycles before SOF, >=200 post-frame silent cycles, and an 8-byte push check proving 0 leftover bytes in E0's TX FIFO.
-- **Catalog.** Promoted `photonic_dt_primary` (7 rules) and `photonic_dt_secondary` (2 rules) into the strict-verified catalog (`41/41` protocols).
+- **SWD master** (`swd_master_1x48`, 48/48 rules, 27 states). Rewritten to sample SWDIO just before the SWCLK rise, as ADIv5 specifies. The read/write bit is kept in `outC` with the phase flag, so the engine never drives SWDIO while the target owns it, even with reads queued back to back. The ACK is checked bit by bit: WAIT or FAULT drops the write's data, pushes the ACK to RX and raises an IRQ. Reads count their 4 bytes with `aux`. `0x00` sends a line reset (112 ones, 8 zeros). The Scala and cocotb target models now drive on the rising edge, like a real target.
+- **SWD RX handling.** An OK write used to push its ACK into the RX FIFO. A host that didn't pop it overflowed the FIFO on the next read, and the tests hid that by masking the overflow bit. OK writes now push nothing. The tests check `StickyErr` unmasked, and the one case that still overflows (two reads queued without popping in between) is asserted and documented.
+- **JTAG-to-SWD switch.** There's no room for the select sequence in the SWD program, so a new cocotb test sends it with `spi_master_mode0` (LSB first) and then loads the SWD program, against a target model that starts in JTAG mode.
+- **SPI slave with CS** (`spi_slave_cs_mode0`, 12/12 rules, 6 states). A reply byte loaded while CS is high now survives to the next frame, checked against `cocotbext-spi`.
+- **I²C at 400 kHz** (`i2c_master_bidir_1x48`). Read sampling now goes through `RX_SCL_LO`. The 400 kHz test uses `T0 = 32` and `T1 = 29`, giving a 1.32 µs low and 1.26 µs high time (about 388 kHz), and an edge-level monitor checks both against UM10204 in the write and the repeated-start read.
+- **CAN arbitration test.** The two checks that couldn't fail were replaced. The test now holds the bus busy for 24 cycles, checks at least 144 idle cycles before the start of frame and 200 silent cycles after it, and checks the TX FIFO is empty after losing arbitration.
+- **Catalog.** `photonic_dt_primary` (7 rules) and `photonic_dt_secondary` (2 rules) are now strict-verified, for 41 programs in total.
+- **Engine setup in the bundle.** Every program in `verified_bitstreams.json` now lists the engine settings it expects, and the SDK's `apply_verified_setup()` writes them.
 
 ### Demos and tooling
 
@@ -71,6 +78,6 @@ All six items were resolved purely in rule bitstreams, catalog metadata, and tes
 | Risk | Why it matters | What we do about it |
 | :--- | :--- | :--- |
 | Metal3 congestion | It's the only fine-pitch horizontal layer, and it's at 72.1%. | No more RTL. If something forced a change, keep it local and avoid wide horizontal buses, FIFOs or readback muxes. |
-| Fast-corner hold versus slow-corner setup | Hold buffers added at the fast corner (about 0.6 ns each) eat setup margin at the slow corner. | Already balanced for v1.4: +1.63 ns setup, no hold violations. |
+| Fast-corner hold versus slow-corner setup | Hold buffers added at the fast corner (about 0.6 ns each) eat setup margin at the slow corner. | v1.4 has +1.63 ns of setup slack, but fast-corner hold is only +4.1 ps after the 0.25 ns uncertainty guard band. There's no room for an RTL change. |
 | Host SPI bandwidth | At `clk/10` the host needs 80 clocks per byte. 10BASE-T uses a byte every 40 clocks and JTAG every 65, so a FIFO started too early runs dry mid-frame. | Fill the TX FIFO (8 bytes on E0, 4 on the others) while the engine is halted, then start it. |
 | Overclaiming in the report | Judges will check. | State the limitations plainly: photonic single-engine ΔT floor, shared CRC settings, partial CAN framing, pad delays, crystal accuracy, `+4.1 ps` fast-corner hold margin, and the 60 MHz board clock against 54.45 MHz worst case. |

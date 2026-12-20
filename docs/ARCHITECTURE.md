@@ -316,16 +316,18 @@ Before a rule program is turned into a bitstream, [MatchWireVerifier.scala](../c
 
 ## 9. Protocol programs
 
-All 39 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match the keys in [host/verified_bitstreams.json](../host/verified_bitstreams.json).
+All 41 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match the keys in [host/verified_bitstreams.json](../host/verified_bitstreams.json).
+
+Each entry in that file also has a `setup` block with the engine settings the program expects: `n_cfg`, `aux_cfg`, `msb_first`, `const_cfg`, `crc_poly`, `crc_ctrl` and `ts_capture`. A `null` means the program doesn't use the setting or the value is up to you (an I²C address, a byte count), and `notes` explains which. The CRC settings are global, so they apply to every engine. `MatchWireHost.apply_verified_setup()` writes the block and the match mode. Pass `T0` and `T1` for the bit rate you want; if you leave them out it uses the values the verifier checked, or 0.
 
 | Program ID | Layout | Rules | States | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | `uart_tx` | 1×12 | 7/12 | 4 | 8N1, back-to-back bytes from the TX FIFO, tested to 115200 baud |
 | `uart_rx` | 1×12 | 8/12 | 5 | Half-bit centring with `T1`, then `T0` per bit; a bad stop bit waits for line release and raises an IRQ |
 | `spi_master_mode0` – `mode3` | 1×12 | 6/12 | 4 | Full duplex with a single shift action in all four modes |
-| `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 11 | 4 / 4 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and raises an IRQ per byte |
+| `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 12 | 4 / 6 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and keeps a queued reply for the next frame |
 | `i2c_master_tx` | 2×24 | 14/24 | 12 | Open-drain, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | 1×48 | 34/48 | 25 | Write, read and repeated start using the phase flag; tested at 100 and 400 kHz |
+| `i2c_master_bidir_1x48` | 1×48 | 34/48 | 25 | Write, read and repeated start using the phase flag; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
 | `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for 120 ns, 120 ns later |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |
@@ -339,13 +341,14 @@ All 39 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match 
 | `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 16 | 8 / 9 | Edge-resynchronized receive at 33.33 cycles per bit, end-of-packet detect, ACK out in 4–6 cycles |
 | `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 11 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx` |
 | `can_20a_tx_arb` | 1×48 | 31/48 | 16 | Waits for 12 recessive bits before each start of frame, bit stuffing, arbitration; on loss it drains the TX FIFO and raises an IRQ |
-| `swd_master_1x48` | 1×48 | 31/48 | 22 | 32-bit reads and writes with parity from the CRC unit (polynomial `0x0001`). Samples one clock late against real targets; see the README. |
+| `swd_master_1x48` | 1×48 | 48/48 | 27 | ADIv5 timing (samples SWDIO just before the SWCLK rise). Checks the ACK; WAIT or FAULT pushes the ACK to RX and raises an IRQ. The read/write bit is kept in `outC` with the phase flag, so SWDIO is never driven during turnaround. Reads count their 4 bytes with `aux`; parity comes from the CRC unit (polynomial `0x0001`). `0x00` sends a line reset. OK writes push nothing to RX. |
 | `jtag_tap_master` | 2×24 | 16/24 | 12 | Programmable TMS prefix, 4-bit IR, 32-bit IDCODE scan |
 | `framed_crc16_tx` | 2×24 | 19/24 | 12 | Start and end bytes from `ConstCfg`, CRC-16/CCITT (`0x1021`) |
 | `i2s_stereo_tx` / `i2s_stereo_rx` | 1×12 | 10 / 8 | 5 / 4 | Left-justified (MSB at the LRCLK edge); RX takes LRCLK on an event pin |
 | `dmx512_tx` / `nec_ir_rx` | 1×12 | 10 / 12 | 6 / 6 | 250 kbit/s lighting frames with break; NEC IR pulse-distance decode |
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence strobe, 20 ns ΔT timestamps, SPI DAC driven from the event bus |
+| `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 7 + 2 | 5 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps with no dead time |
 
 ## 10. Results and verification
 
-v1.4 signed off at 54.45 MHz in the slow corner (86.25 MHz typical), with 44,282 cells and 72.1% Metal3 usage. Gate-level simulation passed 20 of 20 tests and Tiny Tapeout precheck passed. The full comparison with v1.3, the verification layers and the known limitations are in the [README](../README.md#silicon-status). The version history is in [ROADMAP.md](ROADMAP.md).
+v1.4 signed off at 54.45 MHz in the slow corner (86.25 MHz typical), with 44,282 cells and 72.1% Metal3 usage. Gate-level simulation passed 20 of 20 tests and Tiny Tapeout precheck passed. Fast-corner hold slack is +4.1 ps, measured after LibreLane's 0.25 ns clock uncertainty and 5% derate. The full comparison with v1.3, the verification layers and the known limitations are in the [README](../README.md#silicon-status). The version history is in [ROADMAP.md](ROADMAP.md).
