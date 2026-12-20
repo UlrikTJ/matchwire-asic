@@ -26,6 +26,25 @@ object EmitBitstreams extends App {
     sb.toString()
   }
 
+  private def optJson[T](v: Option[T]): String = v.map(_.toString).getOrElse("null")
+
+  /** Engine register values the host must write before running the program (see ProtocolSetup). */
+  private def renderSetup(s: EngineSetup): String = {
+    def field(key: String, value: String): String = "        \"" + key + "\": " + value
+    Seq(
+      "      \"setup\": {",
+      field("n_cfg", optJson(s.nCfg)) + ",",
+      field("aux_cfg", optJson(s.auxCfg)) + ",",
+      field("msb_first", optJson(s.msbFirst)) + ",",
+      field("const_cfg", optJson(s.constCfg)) + ",",
+      field("crc_poly", optJson(s.crcPoly)) + ",",
+      field("crc_ctrl", optJson(s.crcCtrl)) + ",",
+      field("ts_capture", s.tsCapture.toString) + ",",
+      field("notes", "\"" + escapeJson(s.notes) + "\""),
+      "      },"
+    ).mkString("\n")
+  }
+
   def renderJson(rulesPerBank: Int = 12): String = {
     val entriesJson = ProtocolCatalog.all.map { entry =>
       val report = MatchWireVerifier.verify(entry.rules, entry.verifyCfg)
@@ -38,6 +57,7 @@ object EmitBitstreams extends App {
         .mkString(",\n        ")
       val t0Str = entry.verifyCfg.t0.map(_.toString).getOrElse("null")
       val t1Str = entry.verifyCfg.t1.map(_.toString).getOrElse("null")
+      val setupJson = renderSetup(ProtocolSetup(entry.id))
       s"""    "${escapeJson(entry.id)}": {
          |      "name": "${escapeJson(entry.name)}",
          |      "banks_required": ${entry.banksRequired},
@@ -58,6 +78,7 @@ object EmitBitstreams extends App {
          |      "sr_eq_7bit": ${entry.srEq7Bit},
          |      "nrzi_rx_mode": ${entry.nrziRxMode},
          |      "phase_key_mode": ${entry.phaseKeyMode},
+         |$setupJson
          |      "rules_hex": [
          |        $hexRules
          |      ]

@@ -288,4 +288,17 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     rShadowed.isClean should be (false)
     rShadowed.errors.exists(_.contains("dead_s5_abort")) should be (true)
   }
+
+  it should "have exactly one engine setup entry per catalog protocol, with values that fit the registers" in {
+    ProtocolSetup.byId.keySet should be (ProtocolCatalog.all.map(_.id).toSet)
+    for ((id, setup) <- ProtocolSetup.byId) {
+      withClue(s"$id: ") {
+        setup.nCfg.forall(v => v >= 0 && v <= 15) should be (true)
+        setup.auxCfg.forall(v => v >= 0 && v <= 15) should be (true)
+        setup.constCfg.forall(v => v >= 0 && v <= 0xff) should be (true)
+        setup.crcPoly.forall(v => v >= 0 && v <= 0xffff) should be (true)
+        setup.crcCtrl.forall(v => v >= 0 && v <= 0x0f) should be (true)
+      }
+    }
+  }
 }

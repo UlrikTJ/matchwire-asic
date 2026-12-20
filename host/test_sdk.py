@@ -357,13 +357,110 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
             "sr_eq_7bit",
             "nrzi_rx_mode",
             "phase_key_mode",
+            "setup",
         ):
             assert key in meta
+        assert set(meta["setup"].keys()) == {
+            "n_cfg", "aux_cfg", "msb_first", "const_cfg", "crc_poly", "crc_ctrl", "ts_capture", "notes",
+        }
 
     # Cross-language bit-exact check across 47 rules shared with Python SDK
     assert extract_protocol_rules(bundle, "uart_tx")[0] == uart_tx_rules()
     assert extract_protocol_rules(bundle, "spi_master_mode0")[0] == spi_mode0_rules()
     assert extract_protocol_rules(bundle, "i2c_master_bidir_1x48")[0] == i2c_master_bidir_1x48_rules()
+
+
+def _bundle_or_skip():
+    bundle_path = os.path.join(os.path.dirname(__file__), "verified_bitstreams.json")
+    if not os.path.exists(bundle_path):
+        pytest.skip("host/verified_bitstreams.json not present")
+    return load_bitstream_bundle(bundle_path)
+
+
+def test_bundle_setup_matches_tested_engine_config():
+    """The "setup" block must agree with the register values the cocotb and Scala tests use."""
+    protocols = _bundle_or_skip()["protocols"]
+
+    def cnt_aux(pid):
+        s = protocols[pid]["setup"]
+        return ((s["aux_cfg"] or 0) << 4) | (s["n_cfg"] or 0)
+
+    # (CntAux byte, msb_first) as written by the simulation tests
+    tested = {
+        "uart_tx": (0x07, False),
+        "spi_master_mode0": (0x07, True),
+        "i2s_stereo_rx": (0x06, True),
+        "onewire_master_tx": (0x17, False),
+        "usb_nrzi_unstuff_rx": (0x57, False),
+        "dmx512_tx": (0x37, False),
+        "can_20a_tx_arb": (0x37, True),
+        "swd_master_1x48": (0x37, False),
+        "eth_10baset_fcs32_tx": (0x37, False),
+        "modbus_crc16_tx": (0x17, False),
+        "usb_ls_data_crc16_tx": (0x57, False),
+        "framed_crc16_tx": (0x17, True),
+    }
+    for pid, (cnt_aux_byte, msb) in tested.items():
+        assert cnt_aux(pid) == cnt_aux_byte, pid
+        assert protocols[pid]["setup"]["msb_first"] is msb, pid
+
+    crc = {pid: (p["setup"]["crc_poly"], p["setup"]["crc_ctrl"]) for pid, p in protocols.items()
+           if p["setup"]["crc_poly"] is not None or p["setup"]["crc_ctrl"] is not None}
+    assert crc == {
+        "framed_crc16_tx": (0x1021, 0x01),
+        "swd_master_1x48": (0x0001, 0x04),
+        "eth_10baset_fcs32_tx": (None, 0x0B),
+        "modbus_crc16_tx": (0xA001, 0x05),
+        "usb_ls_data_crc16_tx": (0xA001, 0x07),
+    }
+    assert {pid for pid, p in protocols.items() if p["setup"]["ts_capture"]} == {
+        "photonic_timestamp", "photonic_dt_primary", "photonic_dt_secondary",
+    }
+    for pid, p in protocols.items():
+        s = p["setup"]
+        assert s["notes"] == s["notes"].strip(), pid
+        if s["n_cfg"] is not None:
+            assert 0 <= s["n_cfg"] <= 15, pid
+        if s["aux_cfg"] is not None:
+            assert 0 <= s["aux_cfg"] <= 15, pid
+
+
+def test_apply_verified_setup_writes_engine_match_mode_and_crc():
+    protocols = _bundle_or_skip()["protocols"]
+    frames = []
+    host = MatchWireHost(lambda frame: frames.append(list(frame)) or [0] * len(frame))
+
+    # SWD: lsb first, CntAux 0x37, phase-key MATCH_MODE 0x08, CRC poly 0x0001 / ctrl 0x04, T0 = 4 from the bundle
+    host.apply_verified_setup(0, protocols["swd_master_1x48"], in_a_sel=0)
+    assert frames[0] == [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
+                         4, 0, 0, 0, 0x37, 0x00, 0xD0, 0x00, 0, 0]
+    assert frames[1] == [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x08]
+    assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.CRC_POLY_LO, 0x01, 0x00, 0x04]
+    assert len(frames) == 3
+
+    # FCS-32: only CRC_CTRL is written, so the shared CRC-16 polynomial survives
+    frames.clear()
+    host.apply_verified_setup(0, protocols["eth_10baset_fcs32_tx"], t0=1, t1=2)
+    assert frames[0][6:8] == [0x37, 0xD5]
+    assert frames[2] == [SpiCmd.WRITE_CFG, CfgAddr.CRC_CTRL, 0x0B]
+
+    # I2C target: user-chosen address overrides const_cfg; sr_eq + 7-bit MATCH_MODE; no CRC write
+    frames.clear()
+    host.apply_verified_setup(1, protocols["i2c_target_slave"], const_cfg=0x42 << 1, write_crc=False)
+    assert frames[0][1] == CfgAddr.eng(1, CfgAddr.OFF_T0_LO)
+    assert frames[0][2:4] == [4, 0]
+    assert frames[0][6:8] == [0x07, 0x84]
+    assert frames[0][9] == 0x80
+    assert frames[1] == [SpiCmd.WRITE_CFG, CfgAddr.eng(1, CfgAddr.OFF_MATCH_MODE), 0x03]
+    assert len(frames) == 2
+
+    # Timestamp capture sets CtrlEv[6]
+    frames.clear()
+    host.apply_verified_setup(2, protocols["photonic_dt_primary"])
+    assert frames[0][9] == 0x40
+
+    with pytest.raises(ValueError):
+        host.apply_verified_setup(0, {"rules_hex": []})
 
 
 def test_rp2040_demoboard_spi_transport_and_bringup():

@@ -488,6 +488,74 @@ class MatchWireHost:
         ]
         self.write_cfg(CfgAddr.eng(engine_idx, CfgAddr.OFF_T0_LO), *payload)
 
+    def apply_verified_setup(
+        self,
+        engine_idx,
+        meta,
+        t0=None,
+        t1=None,
+        n_cfg=None,
+        aux_cfg=None,
+        const_cfg=None,
+        msb_first=None,
+        in_a_sel=13,
+        in_b_sel=13,
+        ev_in0=0,
+        ev_in1=0,
+        wdog_limit=0,
+        write_crc=True,
+    ):
+        """Write the engine registers a bundle program expects, from its "setup" block.
+
+        `meta` is the metadata dict returned by extract_protocol_rules / load_verified_protocol.
+        Arguments left as None fall back to the bundle: t0/t1 to the timer values the verifier checked
+        (0 if it left them open; pass your own for a real bit rate), the rest to the setup block
+        (0 / False if it leaves them open).
+        Values the bundle marks as the user's choice (see setup["notes"]) should be passed in.
+        Writes all ten engine config bytes, MATCH_MODE, and the global CRC registers when the
+        program uses the CRC unit (write_crc=False skips that, since the CRC is shared by all engines).
+        Does not touch pin routing, EV_PIN_SEL or the open-drain mask.
+        """
+        setup = meta.get("setup")
+        if setup is None:
+            raise ValueError("Bundle entry has no 'setup' block (emitted by an older EmitBitstreams)")
+
+        def pick(arg, key):
+            if arg is not None:
+                return arg
+            value = setup.get(key)
+            return 0 if value is None else value
+
+        self.configure_engine(
+            engine_idx,
+            t0=t0 if t0 is not None else (meta.get("t0") or 0),
+            t1=t1 if t1 is not None else (meta.get("t1") or 0),
+            n_cfg=pick(n_cfg, "n_cfg"),
+            aux_cfg=pick(aux_cfg, "aux_cfg"),
+            const_cfg=pick(const_cfg, "const_cfg"),
+            in_a_sel=in_a_sel,
+            in_b_sel=in_b_sel,
+            ev_in0=ev_in0,
+            ev_in1=ev_in1,
+            ts_capture=bool(setup.get("ts_capture", False)),
+            msb_first=bool(pick(msb_first, "msb_first")),
+            wdog_limit=wdog_limit,
+        )
+        self.set_match_mode(
+            engine_idx,
+            sr_eq_mode=bool(meta.get("sr_eq_mode", False)),
+            sr_eq_7bit=bool(meta.get("sr_eq_7bit", False)),
+            nrzi_rx_mode=bool(meta.get("nrzi_rx_mode", False)),
+            phase_key_mode=bool(meta.get("phase_key_mode", False)),
+        )
+        poly, ctrl = setup.get("crc_poly"), setup.get("crc_ctrl")
+        if write_crc and poly is not None:
+            ctrl = 0 if ctrl is None else ctrl
+            self.write_cfg(CfgAddr.CRC_POLY_LO, poly & 0xFF, (poly >> 8) & 0xFF, ctrl & 0x0F)
+        elif write_crc and ctrl is not None:
+            # CRC-32 mode uses a fixed polynomial, so leave the shared CRC-16 polynomial alone.
+            self.write_cfg(CfgAddr.CRC_CTRL, ctrl & 0x0F)
+
     def set_match_mode(
         self, engine_idx, sr_eq_mode=False, sr_eq_7bit=False, nrzi_rx_mode=False, phase_key_mode=False
     ):
