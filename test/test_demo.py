@@ -14,7 +14,8 @@ Along the way the host also tries two things the lock must refuse while E0 runs:
 into bank 0 and merging banks 0+1. Both must be rejected with the write-lock flag.
 
 Every UART bit cell is checked cycle by cycle, and the gap between frames is bounded, so any
-glitch or stall on E0 caused by the reprogramming fails the test.
+glitch or stall on E0 caused by the reprogramming fails the test. The message is long enough
+that E0 is still sending when phase 3 ends, and the test checks that after every phase.
 """
 import random
 
@@ -32,7 +33,7 @@ E2, E3 = 0x60, 0x70
 async def demo_live_hot_swap(dut):
     rng = random.Random(0xD3A0)
     spi = await mw.setup_dut(dut)
-    message = [rng.randrange(256) for _ in range(150 if not mw.IS_GLS else 40)]
+    message = [rng.randrange(256) for _ in range(330)]   # outlasts all three phases (about 275 bytes)
 
     # ---- E0: UART TX streaming on uo_out[2] ----
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x06, 0x07, 0x08)   # uo_out[2]=E0.A, [3..5]=E2.A/B/C
@@ -88,6 +89,9 @@ async def demo_live_hot_swap(dut):
             await mw.commit_rule(spi, ((bank + i // 12) << 4) | (i % 12), r)
             await topup()
 
+    def still_streaming(phase):
+        assert len(frames) < len(message), f"{phase}: E0 had already sent the whole message"
+
     async def wcfg(addr, *vals):
         await mw.write_cfg(spi, addr, *vals)
         await topup()
@@ -97,8 +101,11 @@ async def demo_live_hot_swap(dut):
     # ---- lock checks while E0 runs ----
     await mw.commit_rule(spi, 0x05, mw.pack_rule(valid=False))
     assert await mw.read_status(spi, mw.STAT_STICKY_ERR) & 0x80, "rule write into E0's live bank was not refused"
+    await wcfg(mw.CFG_CLEAR_STICKY, 0x00)
+    assert not await mw.read_status(spi, mw.STAT_STICKY_ERR) & 0x80
     await wcfg(mw.CFG_RUN_MERGE, 0x11)              # merge banks 0+1 under running E0
     assert (await mw.read_status(spi, mw.STAT_RUN_WDOG)) & 0x0F == 0x01, "RunMerge changed under E0"
+    assert await mw.read_status(spi, mw.STAT_STICKY_ERR) & 0x80, "refused RunMerge did not raise the lock flag"
     await wcfg(mw.CFG_CLEAR_STICKY, 0x00)
     await topup()
 
@@ -135,6 +142,7 @@ async def demo_live_hot_swap(dut):
             break
         await ClockCycles(dut.clk, 200)
     assert got_spi == spi_bytes, f"phase 1: SPI slave got {got_spi}, expected {spi_bytes}"
+    still_streaming("phase 1")
     slave.kill()
     await mw.pop_rx_burst(spi, 2, len(spi_bytes))                # MISO bytes, not checked here
 
@@ -185,6 +193,7 @@ async def demo_live_hot_swap(dut):
     await gw
     assert no_match == 0, "phase 2: fault injected on a non-matching byte"
     assert sum(glitches) > 0, "phase 2: no fault injected after the matching byte"
+    still_streaming("phase 2")
     dut.uio_in.value = 0
     await topup()
 
@@ -229,9 +238,11 @@ async def demo_live_hot_swap(dut):
         await ClockCycles(dut.clk, 200)
     sn.kill()
     assert got_frame == expected_frame, f"phase 3: frame {got_frame}, expected {expected_frame}"
+    still_streaming("phase 3")
+    dut._log.info(f"UART frames sent by the end of phase 3: {len(frames)} of {len(message)}")
 
     # ---- drain the UART message and check every frame ----
-    for _ in range(400):
+    for _ in range(800):
         await topup()
         if len(frames) >= len(message):
             break

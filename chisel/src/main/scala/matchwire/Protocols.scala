@@ -575,7 +575,7 @@ object Protocols {
       Rule(Key(state = Some(EOF_LO), timerZero = Some(1)),
            Act(EOF_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
            name = "pkt_eof_hi"),
-      // Bank 1 (indices 16..18) in 2x32 ganged mode:
+      // Bank 1 (indices 16..18) in 2x24 ganged mode:
       Rule(Key(state = Some(EOF_HI), timerZero = Some(1), cntZero = Some(0)),
            Act(EOF_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
            name = "pkt_eof_next"),
@@ -656,21 +656,21 @@ object Protocols {
   }
 
   /**
-   * 42-Rule Bidirectional I2C Master across all 4 TCAM banks (1x48 ganged, mergeAll=merge01=merge23=1).
+   * 36-Rule Bidirectional I2C Master across all 4 TCAM banks (1x48 ganged, mergeAll=merge01=merge23=1):
+   * Write -> Repeated-START -> Read with Master ACK/NACK and clock stretching.
    *   - auxCfg = 0: Multi-byte Write (START -> all TX FIFO bytes w/ ACK check -> STOP)
    *   - auxCfg > 0: Write-then-Repeated-START Read (START -> TX FIFO bytes -> RSTART -> constCfg[addr+R] ->
    *                 read auxCfg bytes into RX FIFO with Master ACK/NACK -> STOP)
-   * Separates every SCL-fall and SDA-change into distinct states (guaranteeing non-zero tHD;DAT and tSU;DAT),
-   * uses glitch-free OutOp.HiZ open-drain releases alongside odMask[1:0] on SDA=outA/inA and SCL=outB/inB,
-   * respects 2-FF sync (T1 >= 4), supports slave clock stretching across every data bit, slave ACK, RSTART, and STOP (Master ACK omits a stretch wait state to fit within the 32-state 5-bit FSM budget), and fires IRQ on NACK.
-   */
-  /**
-   * 36-Rule Bidirectional I2C Master: Write -> Repeated-START -> Read w/ Master ACK/NACK & Clock Stretching.
+   * Separates every SCL-fall and SDA-change into distinct states (non-zero tHD;DAT and tSU;DAT), releases
+   * lines with OutOp.HiZ alongside odMask[1:0] on SDA=outA/inA and SCL=outB/inB, respects the 2-FF sync
+   * (T1 >= 4), and after every SCL release waits for SCL to read high, so a slave can stretch any bit:
+   * data, ACK, Master ACK, repeated START and STOP.
    * Uses OffMatchMode[3]=1 (phaseKeyMode: Key[16]=outC) + state[0..25] so TX payload and RADDR
-   * share one unified byte-shift + ACK subroutine (cutting 42/32 down to 36/26 rules/states).
-   * On a slave NACK it raises the host IRQ, discards whatever is left of the transfer in the TX FIFO
-   * (NACK_DRAIN), then sends STOP. Without the drain, the leftover bytes would start new transfers
-   * with a data byte in the address slot.
+   * share one unified byte-shift + ACK subroutine (42 rules and 32 states down to 34 and 25; the NACK
+   * drain below adds 2 rules and 1 state).
+   * On a slave NACK it raises the host IRQ, discards everything left in the TX FIFO (NACK_DRAIN),
+   * including any transfer queued behind this one, then sends STOP. Without the drain, the leftover
+   * bytes would start new transfers with a data byte in the address slot.
    * Requires odMask=0x03, outA=SDA, outB=SCL, msbFirst=1, constCfg=((addr<<1)|1), auxCfg=readLen.
    */
   def i2cMasterBidir1x48Rules(): Seq[Rule] = {
@@ -2230,8 +2230,10 @@ object Protocols {
    * 24-Rule USB Low-Speed Differential DATA0/DATA1 Packet TX with Hardware Reflected CRC-16/USB
    * (fits cleanly in 2x24 bank mode, 11 states).
    * Emits SYNC (0x80) -> PID (constCfg, e.g. 0xC3 DATA0) -> TX FIFO payload (1..N bytes) ->
-   * 16-bit reflected CRC-16/USB (Lo then Hi) -> 2-bit SE0 EOP -> J idle + Host IRQ, with full
-   * cross-boundary 6-consecutive-1s NRZI zero-bit stuffing across PID, payload, and CRC bytes.
+   * 16-bit reflected CRC-16/USB (Lo then Hi) -> 2-bit SE0 EOP -> J idle + Host IRQ, with
+   * 6-consecutive-1s NRZI zero-bit stuffing in the payload and CRC bytes. The run of 1s is counted
+   * from the end of SYNC through the PID, but no stuff bit is inserted inside the PID: a valid PID
+   * (low nibble, then its complement) can't reach six 1s, so only a constCfg that isn't a PID could.
    * Requires CrcPoly=0xA001, CrcCtrl=0x07 (initOnes=1, xorout=1, reflect=1),
    * OffMatchMode=0x08 (phaseKeyMode=1: Key[16]=outC), constCfg=PID, nCfg=7, auxCfg=5, msbFirst=0,
    * T0=bit_cell-2 (31 @ 50 MHz), T1=2*bit_cell-1 (65 @ 50 MHz).

@@ -79,3 +79,22 @@ jobs:
             formal/engine_datapath_*
             formal/silicon/*/logfile.txt
             formal/silicon/*/engine_*/*.vcd
+
+  mutants:
+    name: Planted bugs in the taped-out Verilog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Setup OSS CAD Suite
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Every planted bug must give a counterexample from reset
+        working-directory: formal/silicon
+        run: |
+          which yices-smt2 sby yosys
+          python3 run_mutants.py -j 4

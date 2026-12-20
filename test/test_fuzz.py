@@ -422,7 +422,7 @@ class _StretchingI2cMemory(I2cMemory):
 async def fuzz_i2c_master(dut):
     """i2c_master_bidir_1x48 against cocotbext-i2c's I2cMemory with random clock stretching.
     Random pointer, payload and divider; writes, repeated-start reads, and writes to an absent
-    address (must NACK, raise the IRQ, drop the rest of the transfer and leave memory alone). A bus
+    address (must NACK, raise the IRQ, drop what's left in the TX FIFO and leave memory alone). A bus
     monitor checks that the chip never moves SDA on the same cycle as an SCL edge, that SDA only
     changes while SCL is high for the expected START, repeated START and STOP conditions, and
     the SCL timing: low for 2(T0+1) cycles, high for (T0+1)+(T1+1), or at least T0+3 after a stretch."""

@@ -107,7 +107,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops the rest of the transfer from the TX FIFO and sends STOP."
+      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after this one) and sends STOP."
     ),
     "i2s_stereo_tx" -> EngineSetup(
       nCfg = Some(7),

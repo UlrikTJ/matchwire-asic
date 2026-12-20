@@ -15,8 +15,10 @@
 //   3. The lock isn't over-strict: with no engine running every RunMerge write is accepted; a
 //      write that keeps the topology is accepted; halting everything while splitting banks
 //      (e.g. 0x11 -> 0x00) is accepted.
+//   3b. Absorbed engines: a write that sets merge_01 while E1 runs, merge_23 while E3 runs, or
+//      merge_all while E2 or E3 runs is rejected, even if the same write halts that engine.
 //   4. Bank write lock: a rule write is rejected and flagged exactly when it targets a bank whose
-//      owning engine is running, or a slot above 11. (tcam_lock.sby shows a rejected write leaves
+//      owning engine is running, or a slot above 11. (tcam.sby shows a rejected write leaves
 //      the bank unchanged.)
 //   5. Write-lock flag: sticky; ClearSticky clears it unless a new error lands in the same cycle.
 //   6. Interrupts: per-engine IRQ bits are sticky and cleared only by ClearIrq (write 1 to clear),
@@ -138,6 +140,10 @@ module control_formal (
     if (rm && p_run == 4'd0) assert (applied);
     if (rm && same_topo_req) assert (applied);
     if (rm && d_run == 4'd0 && (!d_m01 || p_m01) && (!d_m23 || p_m23) && (!d_g || p_g)) assert (applied);
+    // 3b. setting a merge bit while the engine it absorbs is running
+    if (rm && d_m01 && !p_m01 && p_run[1]) assert (kept && writeLockedErr);
+    if (rm && d_m23 && !p_m23 && p_run[3]) assert (kept && writeLockedErr);
+    if (rm && d_g && !p_g && (p_run[2] || p_run[3])) assert (kept && writeLockedErr);
     // 4 + 5. write-lock flag
     assert (writeLockedErr == (rm_reject || w_bad || (p_wle && !(p_cfg && p_addr == 8'h06))));
     // 6. interrupts

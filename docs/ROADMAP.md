@@ -68,7 +68,7 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation and the tear-free timestamp and event-counter latches
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
 
-44 planted bugs, each caught by its proof (`run_mutants.py`).
+47 planted bugs, each caught by its proof (`run_mutants.py`). Three of them were added after an outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does.
 
 Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
 
@@ -78,7 +78,7 @@ Still open from that phase: proving the full engine datapath (timer, bit counter
 
 What the fuzzers found so far:
 
-- **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the rest of the transfer before STOP.
+- **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the TX FIFO before STOP, which also drops any transfer queued behind the failed one.
 - **Active-low chip select on `uo_out`** (documented). Halted engines drive `uo_out` low, so a chip select there is asserted until the program starts. Start the engine before queuing bytes.
 
 Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of fuzz seeds, long Scala differential fuzzing, the deep SPI cover, and a gate-level rerun of the current tests against the frozen netlist.
@@ -87,7 +87,7 @@ Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of f
 
 - **Blind protocol challenge** ([challenge/](../challenge/README.md)). The rules, a pool of 49 sigrok protocols we didn't ship, and a future drand round were committed first; round 34996612 then drew six. Five run as rule programs on the frozen silicon (RC-6 transmit, the T55xx reader downlink, Maple Bus transmit, the AM2302 from both ends, and Morse with a second engine as prescaler), each against a model of the far end and sigrok's own decoder. MCS-48 doesn't fit: it needs eight parallel data bits.
 - **Third-party decoding in CI.** sigrok's decoders read captures of UART, SPI (all four modes), I²C with stretching, WS2812B and the challenge protocols (`test/check_sigrok.py`).
-- **Live hot-swap demo** (`test/test_demo.py`). E0 streams 150 UART frames with no gap while E2/E3 go from an SPI master to a snoop-and-fault-inject pair to a 24-rule CRC framer, including a live merge of banks 2+3. Writes into E0's bank and a merge of E0's banks are refused while it runs.
+- **Live hot-swap demo** (`test/test_demo.py`). E0 streams 330 UART frames with no gap while E2/E3 go from an SPI master to a snoop-and-fault-inject pair to a 24-rule CRC framer, including a live merge of banks 2+3. Writes into E0's bank and a merge of E0's banks are refused while it runs, each raising the lock flag. The first version's 150-byte message ran out before the third phase, so that phase wasn't really tested against a live stream; the test now checks E0 is still sending after every phase.
 - **Timing helper** (`host/matchwire_timing.py`). Picks T0/T1 for UART, SPI, I²C and WS2812B and checks them against datasheet limits. It found that after a long clock stretch the I²C master holds SCL high for only T0+3 cycles; the fuzzer now asserts that bound.
 - **Rule minimizer** (`matchwire_compiler.py minimize`). Merges same-action rules on adjacent key cubes without changing first-match order, and checks all 2^20 keys against the original. The shipped bundle has three such pairs; they're left as they are, since the bundle must match the Scala emitter.
 

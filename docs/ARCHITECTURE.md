@@ -122,7 +122,7 @@ How the pins behave:
 
 ### Loading rules
 
-Rules are loaded through a single 72-bit (9-byte) staging shift register, then committed to one rule slot with a one-hot write strobe. This avoids two expensive alternatives: a 64 × 69-bit parallel write and readback bus, and a 4,416-bit chip-wide scan chain. The scan chain would slow gate-level simulation, add hold buffers, and make live reconfiguration impossible. Loading a 5-rule protocol takes 45 SPI bytes, roughly 2,880 system clocks at `clk/8` or 3,600 at `clk/10`.
+Rules are loaded through a single 72-bit (9-byte) staging shift register, then committed to one rule slot with a one-hot write strobe. This avoids two expensive alternatives: a 48 × 69-bit parallel write and readback bus, and a 3,312-bit chip-wide scan chain. The scan chain would slow gate-level simulation, add hold buffers, and make live reconfiguration impossible. Each rule takes 12 SPI bytes (a 10-byte `WRITE_STAGING` and a 2-byte `COMMIT_RULE`), so loading a 5-rule protocol takes 60 bytes, roughly 3,840 system clocks at `clk/8` or 4,800 at `clk/10`.
 
 The staging register packs a rule like this (bits 71:69 are ignored):
 
@@ -212,7 +212,7 @@ Every engine has the same protocol-agnostic parts.
 
 - **Byte compare** (`MatchMode[0]`): key bit 14 becomes "shift register equals `ConstCfg`". With `MatchMode[1]` set, bit 0 is ignored, which gives a one-cycle I²C 7-bit address match. Without it, it's a full byte match, used for SPI command snooping.
 - **NRZI receive** (`MatchMode[2]`): a shift pushes in "`inA` equals the last sampled bit" instead of `inA`, which decodes USB NRZI in one cycle. The last-sampled bit updates on every shift, and also on an aux reload in this mode.
-- **Phase flag** (`MatchMode[3]`): key bit 16 shows output C's current value instead of `same_bit`. Output C then works as a one-bit subroutine or phase flag. This is what shrank the I²C bidirectional master from 42 rules to 34.
+- **Phase flag** (`MatchMode[3]`): key bit 16 shows output C's current value instead of `same_bit`. Output C then works as a one-bit subroutine or phase flag. This is what shrank the I²C bidirectional master from 42 rules to 34 (36 after the NACK fix).
 
 **CRC.** Each engine has a 16-bit LFSR with a programmable polynomial (`CrcPolyLo/Hi`). E0 also has a fixed 32-bit IEEE 802.3 CRC (`0xEDB88320`); keeping it on E0 only saves area on the other three. The `CrcCtrl` bits:
 
@@ -327,7 +327,7 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `spi_master_mode0` – `mode3` | 1×12 | 6/12 | 4 | Full duplex with a single shift action in all four modes |
 | `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 12 | 4 / 6 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and keeps a queued reply for the next frame |
 | `i2c_master_tx` | 2×24 | 14/24 | 12 | Open-drain, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | 1×48 | 36/48 | 26 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops the rest of the transfer and sends STOP; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
+| `i2c_master_bidir_1x48` | 1×48 | 36/48 | 26 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
 | `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for 120 ns, 120 ns later |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |

@@ -2,16 +2,36 @@
 """Mutation check for the silicon-level proofs.
 
 Each mutant is one small textual change to a module in a copy of src/MatchWireTop.v (a wrong
-constant, a dropped guard, an off-by-one select). For every mutant the matching proof is re-run
-and must FAIL; a mutant that still passes means the proof has a blind spot.
+constant, a dropped guard, an off-by-one select). For every mutant the matching harness must
+fail; a mutant that still passes means the proof has a blind spot.
 
-Run from formal/silicon with sby, yosys and z3 on PATH:  python3 run_mutants.py
-Takes a few minutes. Not part of CI.
+A k-induction proof can also fail without the bug being reachable: the mutant may only break a
+strengthening invariant. So a mutant counts as caught only when a bounded check from reset (the
+same harness in bmc mode, BMC_DEPTH cycles deep, or DEEP for the few bugs that need long SPI
+frames) finds a trace where an assertion fails. The results are:
+    caught   a counterexample from reset
+    weak     no counterexample within the depth, but the unbounded proof no longer closes
+    MISSED   the proof still passes
+    ERROR    anything else (solver error, timeout, missing tool, a mutant that doesn't parse)
+
+Run from formal/silicon with sby and yosys on PATH:  python3 run_mutants.py [-j N] [-k filter]
+It uses yices for the bounded checks when it's installed (the OSS CAD Suite has it) and z3
+otherwise; with z3 the crossbar checks are very slow. CI runs it in the formal workflow.
 """
-import os, re, shutil, subprocess, sys, tempfile
+import argparse, os, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "../../src/MatchWireTop.v")
+
+# Cycles from reset that the bounded check explores, per harness. host_spi needs whole SPI bytes
+# through the synchronizers (its covers reach every command within 44 cycles).
+BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8, "control.sby": 6, "tcam.sby": 4}
+# Bugs that need longer frames: 4 bytes for an auto-incremented WRITE_CFG, a POP_RX continuation
+# byte, and 17 bytes in one frame for the byte counter.
+DEEP = {"no WRITE_CFG auto-increment": 72, "POP_RX continuation inverted": 56, "byte counter wraps after 16 bytes": 300}
+SOLVER = "yices" if shutil.which("yices-smt2") else "z3"
+TIMEOUT = 1800
 
 # (proof, task, module, original text, mutated text, what the mutant breaks)
 MUTANTS = [
@@ -49,6 +69,9 @@ MUTANTS = [
     ("control.sby", "prove", "MatchWireTop", "    .io_locked     (merge01 ? runEn[0] : runEn[1]),", "    .io_locked     (runEn[1]),", "bank 1 unlocked under a running 2x24 E0"),
     ("control.sby", "prove", "MatchWireTop", "    .io_locked     (gAllReg ? runEn[0] : merge23 ? runEn[2] : runEn[3]),", "    .io_locked     (gAllReg ? runEn[0] : runEn[3]),", "bank 3 unlocked under a running 2x24 E2"),
     ("control.sby", "prove", "MatchWireTop", "& (_badGAll_T_1 | runEn[1] & _spi_io_cfgWrData[1] | _spi_io_cfgWrData[4] & runEn[1])", "& (runEn[1] & _spi_io_cfgWrData[1] | _spi_io_cfgWrData[4] & runEn[1])", "merge01 allowed under running E0"),
+    ("control.sby", "prove", "MatchWireTop", "| _spi_io_cfgWrData[4] & runEn[1])", ")", "merge01 set while halting a running E1"),
+    ("control.sby", "prove", "MatchWireTop", "| _spi_io_cfgWrData[5] & runEn[3] |", "|", "merge23 set while halting a running E3"),
+    ("control.sby", "prove", "MatchWireTop", "_badGAll_T_4 | newGAll & (runEn[2] | runEn[3]));", "_badGAll_T_4);", "merge_all set while halting a running E2"),
     ("control.sby", "prove", "MatchWireTop", "| _spi_io_cfgWrEn & _GEN & _GEN_0 | ~clearStickyPulse\n        & writeLockedErr;", "| ~clearStickyPulse\n        & writeLockedErr;", "rejected RunMerge not flagged"),
     ("control.sby", "prove", "MatchWireTop", "  wire        _newEngIrq_WIRE_2 = _engines_2_io_irqOut & ~_engines_2_io_wdogFault;", "  wire        _newEngIrq_WIRE_2 = _engines_2_io_irqOut;", "IRQ from a faulted engine"),
     ("control.sby", "prove", "MatchWireTop", "        & ~(_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h7 ? _spi_io_cfgWrData[3:0] : 4'h0)", "        & ~(_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h6 ? _spi_io_cfgWrData[3:0] : 4'h0)", "ClearSticky clears IRQs"),
@@ -70,7 +93,28 @@ def mutate(src, module, old, new):
     return src[:m.start()] + body.replace(old, new, 1) + src[m.end():]
 
 
-def run(proof, task, module, old, new):
+def as_bmc(sby_text, depth):
+    """The same harness, run as a bounded check from reset instead of k-induction."""
+    out = re.sub(r"^prove: mode prove$", "prove: mode bmc", sby_text, flags=re.M)
+    out = re.sub(r"^prove: depth \d+$", f"prove: depth {depth}", out, flags=re.M)
+    out = re.sub(r"^smtbmc z3$", f"smtbmc {SOLVER}", out, flags=re.M)
+    if out.count("mode bmc") != 1 or f"depth {depth}" not in out:
+        raise SystemExit("no 'prove: mode prove' / 'prove: depth' options to rewrite")
+    return out
+
+
+def sby(work, proof, task):
+    try:
+        r = subprocess.run(["sby", "-f", proof, task], cwd=work, capture_output=True, text=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    for status in ("PASS", "FAIL", "UNKNOWN"):
+        if f"DONE ({status}" in r.stdout:
+            return status
+    return "ERROR"
+
+
+def run(proof, task, module, old, new, what=""):
     src = open(SRC).read()
     d = tempfile.mkdtemp(prefix="mutant_")
     try:
@@ -83,19 +127,36 @@ def run(proof, task, module, old, new):
         shutil.copy(os.path.join(HERE, "../tcam_bank_equiv.sv"), os.path.join(d, "formal"))
         open(os.path.join(d, "src", "MatchWireTop.v"), "w").write(mutate(src, module, old, new))
         if proof.endswith(".ys"):
+            # equivalence checking: a failure is a concrete counterexample over all inputs
             r = subprocess.run(["yosys", "-q", "-s", proof], cwd=work, capture_output=True, text=True)
-            return r.returncode != 0
-        r = subprocess.run(["sby", "-f", proof, task], cwd=work, capture_output=True, text=True)
-        return "DONE (PASS" not in r.stdout
+            if r.returncode == 0:
+                return "MISSED"
+            return "caught" if "unproven $equiv cells" in r.stdout + r.stderr else "ERROR"
+        bmc = "bmc_" + proof
+        with open(os.path.join(work, bmc), "w") as fh:
+            fh.write(as_bmc(open(os.path.join(work, proof)).read(), DEEP.get(what, BMC_DEPTH[proof])))
+        b = sby(work, bmc, task)
+        if b == "FAIL":
+            return "caught"
+        if b != "PASS":
+            return "ERROR" if b != "TIMEOUT" else "ERROR (bmc timeout)"
+        p = sby(work, proof, task)
+        return {"PASS": "MISSED", "FAIL": "weak", "UNKNOWN": "weak"}.get(p, "ERROR")
     finally:
         shutil.rmtree(d)
 
 
 if __name__ == "__main__":
-    missed = 0
-    for proof, task, module, old, new, what in MUTANTS:
-        caught = run(proof, task, module, old, new)
-        missed += not caught
-        print(f"{'caught' if caught else 'MISSED':7s} {proof:14s} {module:18s} {what}", flush=True)
-    print(f"\n{len(MUTANTS) - missed}/{len(MUTANTS)} mutants caught")
-    sys.exit(1 if missed else 0)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("-k", "--filter", default="", help="only mutants whose proof or description contains this")
+    args = ap.parse_args()
+    todo = [m for m in MUTANTS if args.filter in m[0] or args.filter in m[5]]
+    print(f"{len(todo)} mutants, bounded checks with {SOLVER}, {args.jobs} at a time", flush=True)
+    with ThreadPoolExecutor(args.jobs) as pool:
+        results = list(pool.map(lambda m: run(*m[:5], what=m[5]), todo))
+    for (proof, task, module, old, new, what), result in zip(todo, results):
+        print(f"{result:7s} {proof:14s} {module:18s} {what}")
+    counts = {r: results.count(r) for r in sorted(set(results))}
+    print(f"\n{counts.get('caught', 0)}/{len(todo)} mutants caught with a counterexample from reset; {counts}")
+    sys.exit(0 if counts.get("caught", 0) == len(todo) else 1)

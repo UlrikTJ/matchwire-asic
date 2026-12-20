@@ -319,7 +319,8 @@ def spi_mode0_rules():
 
 def i2c_master_bidir_1x48_rules():
     """36-rule bidirectional 1x48 I2C Master table matching Protocols.i2cMasterBidir1x48Rules().
-    On a NACK it raises the IRQ, drops the rest of the transfer from the TX FIFO and sends STOP."""
+    On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after
+    this one) and sends STOP."""
     IDLE, START_HOLD = 0, 1
     TX_SCL_LO, TX_BIT_LOW, TX_BIT_WAIT_SCL, TX_BIT_HIGH = 2, 3, 4, 5
     TX_ACK_SCL_LO, TX_ACK_LOW, TX_ACK_WAIT_SCL, TX_ACK_HIGH = 6, 7, 8, 9
