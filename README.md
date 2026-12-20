@@ -204,7 +204,7 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
    - a running engine's banks can never change under it, a merge that would absorb a running engine is refused, and rule writes into a live bank are always rejected
    - each TCAM bank's lookup equals a linear priority scan
 
-   To check that the proofs can fail, 47 deliberate bugs were planted in copies of the Verilog, one at a time. Every proof that should catch its bug did, with a real proof failure rather than a tool error.
+   To check that the proofs can fail, 47 deliberate bugs are planted in copies of the Verilog, one at a time, on every push. For 45 of them a bounded check from reset finds a trace where the harness's assertions fail. The other two only show after 256 cycles or 65,535 events, too deep for a bounded check, and for those the unbounded proof fails.
 5. **Gate level.** All 20 cocotb tests that existed at the freeze pass on the final routed netlist, and Tiny Tapeout precheck passes with clean DRC, LVS and antenna checks. The rule changes, the new test and the fuzzers since then have only run in RTL simulation; [docs/LONG_RUNS.md](docs/LONG_RUNS.md) explains how to rerun gate level against the frozen netlist.
 
 ## Known limitations

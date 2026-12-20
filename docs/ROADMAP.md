@@ -68,7 +68,7 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation and the tear-free timestamp and event-counter latches
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
 
-47 planted bugs, each caught by its proof (`run_mutants.py`). Three of them were added after an outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does.
+47 planted bugs (`run_mutants.py`, run in CI). An outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does, with three mutants for it. The same review pointed out that the script counted any proof that didn't pass as a catch. Now a catch needs a failing trace from reset, which 45 of the 47 have; the other two need 256 cycles or 65,535 events to show, and for those the unbounded proof fails.
 
 Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
 

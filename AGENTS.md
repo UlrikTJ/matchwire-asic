@@ -94,7 +94,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 **Formal:**
 - Expose formal-only internal wires through wrapper subclasses emitted by `EmitFormal` (for example `EngineDatapathProbe`), so the production RTL stays untouched.
-- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules. They need no sbt. After changing one, run `python3 run_mutants.py` there to check that the proofs still catch the planted bugs.
+- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules. They need no sbt. After changing one, run `python3 run_mutants.py` there (CI's `mutants` job also does) to check that the proofs still catch the planted bugs. A catch is a failing trace from reset in a bounded check, not just an induction step that stops closing; the two deep exceptions are listed in `DEEP_ONLY` with the reason.
 - Don't unroll 48-rule SPI loading in SMT. Use the two-step Yosys flow in `formal/equiv_proofs.ys` (`equiv_struct`, `equiv_simple`, `equiv_induct`). It proves `TcamBank` (862/862 cells, all 2^828 12-rule tables) and `BankGangingCluster` (3,530/3,530 cells, banks as cut points).
 - When writing about it, say clearly which results are unbounded `prove`, which are bounded `bmc` (and to what depth), and what the compositional assumptions are.
 

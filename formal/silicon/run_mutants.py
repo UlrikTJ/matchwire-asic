@@ -10,6 +10,7 @@ strengthening invariant. So a mutant counts as caught only when a bounded check 
 same harness in bmc mode, BMC_DEPTH cycles deep, or DEEP for the few bugs that need long SPI
 frames) finds a trace where an assertion fails. The results are:
     caught   a counterexample from reset
+    deep     listed in DEEP_ONLY: too deep for a bounded check, and the unbounded proof fails
     weak     no counterexample within the depth, but the unbounded proof no longer closes
     MISSED   the proof still passes
     ERROR    anything else (solver error, timeout, missing tool, a mutant that doesn't parse)
@@ -30,6 +31,27 @@ BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8
 # Bugs that need longer frames: 4 bytes for an auto-incremented WRITE_CFG, a POP_RX continuation
 # byte, and 17 bytes in one frame for the byte counter.
 DEEP = {"no WRITE_CFG auto-increment": 72, "POP_RX continuation inverted": 56, "byte counter wraps after 16 bytes": 300}
+# Search hints: extra assumptions added to the harness for the bounded check only. They narrow
+# where it looks (fixed crossbar selects; one long SPI frame clocked as fast as the synchronizers
+# allow), so any counterexample found is still a real one, and the solver gets there in seconds.
+def _assume(*conds):
+    return "".join(f"  always @(*) assume ({c});\n" for c in conds)
+_FIXED_SELECTS = _assume(*([f"io_uioOutSel_{p} == 4'd14" for p in range(8)] + [f"io_uoOutSel_{k} == 4'd12" for k in range(6)]
+                           + ["io_odMask == 8'd0"] + [f"io_in{ab}Sel_{e} == 4'd{e}" for e in range(4) for ab in "AB" if (e, ab) != (3, "B")]))
+_FAST_FRAME = ("  reg h_sclk = 1'b0;\n  always @(posedge clock) h_sclk <= !h_sclk;\n"
+               + _assume("io_sclk == h_sclk", "f_init || !io_csN", "!io_mosi"))
+HINTS = {
+    "edge detector one flop short": _FIXED_SELECTS + _assume("io_inBSel_3 == 4'd0"),
+    "E3 B-fall reads wrong pin": _FIXED_SELECTS + _assume("io_inBSel_3 == 4'd12"),
+    "byte counter wraps after 16 bytes": _FAST_FRAME,
+}
+DEEP.update({"edge detector one flop short": 5, "E3 B-fall reads wrong pin": 5, "byte counter wraps after 16 bytes": 280})
+# Bugs a bounded check can't reach in practice, with why they are reachable at all. For these the
+# evidence is that the unbounded proof fails ("weak"), which run_mutants accepts as "deep".
+DEEP_ONLY = {
+    "event counter wraps at 0xFFFF": "needs 65,535 counted events; the counter only ever adds one per event",
+    "timestamp latch on the wrong read": "the timestamp's high byte is 0 for the first 256 cycles after reset",
+}
 SOLVER = "yices" if shutil.which("yices-smt2") else "z3"
 TIMEOUT = 1800
 
@@ -132,16 +154,24 @@ def run(proof, task, module, old, new, what=""):
             if r.returncode == 0:
                 return "MISSED"
             return "caught" if "unproven $equiv cells" in r.stdout + r.stderr else "ERROR"
+        harness = re.search(r"^(\S+_formal\.sv)$", open(os.path.join(work, proof)).read(), re.M).group(1)
+        path = os.path.join(work, harness)
+        original = open(path).read()
+        if what in HINTS:
+            k = original.rindex("`endif")
+            open(path, "w").write(original[:k] + HINTS[what] + original[k:])
         bmc = "bmc_" + proof
         with open(os.path.join(work, bmc), "w") as fh:
             fh.write(as_bmc(open(os.path.join(work, proof)).read(), DEEP.get(what, BMC_DEPTH[proof])))
-        b = sby(work, bmc, task)
+        b = sby(work, bmc, task) if what not in DEEP_ONLY else "PASS"
         if b == "FAIL":
             return "caught"
         if b != "PASS":
             return "ERROR" if b != "TIMEOUT" else "ERROR (bmc timeout)"
+        open(path, "w").write(original)            # the unbounded proof runs without hints
         p = sby(work, proof, task)
-        return {"PASS": "MISSED", "FAIL": "weak", "UNKNOWN": "weak"}.get(p, "ERROR")
+        weak = "deep" if what in DEEP_ONLY else "weak"
+        return {"PASS": "MISSED", "FAIL": weak, "UNKNOWN": weak}.get(p, "ERROR")
     finally:
         shutil.rmtree(d)
 
@@ -159,4 +189,8 @@ if __name__ == "__main__":
         print(f"{result:7s} {proof:14s} {module:18s} {what}")
     counts = {r: results.count(r) for r in sorted(set(results))}
     print(f"\n{counts.get('caught', 0)}/{len(todo)} mutants caught with a counterexample from reset; {counts}")
-    sys.exit(0 if counts.get("caught", 0) == len(todo) else 1)
+    for what, why in DEEP_ONLY.items():
+        if any(m[5] == what for m in todo):
+            print(f"deep: {what}: {why}")
+    ok = counts.get("caught", 0) + counts.get("deep", 0) == len(todo)
+    sys.exit(0 if ok else 1)
