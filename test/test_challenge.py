@@ -510,9 +510,10 @@ async def challenge_am230x_sensor(dut):
                   am230x_expected(readings), cycle_ns=200)
 
 
-async def am2302_model(dut, us, data):
+async def am2302_model(dut, us, data, go_us=30):
     """A DHT22/AM2302 on the wire: waits for a host start of 800 us or more, then answers with the
-    datasheet's typical timing (30 us, 80/80 us response, 50 us lows, 26/70 us highs, 50 us end)."""
+    datasheet's typical timing (go_us before answering, 30 us by default and up to 200 us allowed;
+    80/80 us response, 50 us lows, 26/70 us highs, 50 us end)."""
     bus = dut.i2c_sda_bus
     while True:
         await Edge(bus)
@@ -524,7 +525,7 @@ async def am2302_model(dut, us, data):
     async def drive(level, t_us):
         dut.i2c_sda_slave_o.value = level
         await ClockCycles(dut.clk, int(t_us * us))
-    await drive(1, 30)
+    await drive(1, go_us)
     await drive(0, 80)
     await drive(1, 80)
     for byte in data:
@@ -547,7 +548,7 @@ async def challenge_am230x_host(dut):
     # no sensor on the wire: the host gives up after the presence check and raises the IRQ
     await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0x00])
-    await ClockCycles(dut.clk, 1200 * us)
+    await ClockCycles(dut.clk, 2200 * us)                     # 1 ms start, then T0 + T1 waiting for an answer
     assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, "no IRQ without a sensor"
     assert not (await mw.read_status(spi, mw.STAT_FIFO_FLAGS)) & 0x10, "bytes without a sensor"
     # (recorded from here: sigrok's decoder loses the next start after a reading with no answer)
@@ -570,6 +571,21 @@ async def challenge_am230x_host(dut):
         assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, "no IRQ at the end of the reading"
         got.append(rx)
     end = rec.stop()
+    # a slow sensor that answers 190 us after the release (the datasheet allows up to 200 us)
+    slow = cp.am230x_frame(455, 222)
+    await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
+    await ClockCycles(dut.clk, 1000 * us)
+    model = cocotb.start_soon(am2302_model(dut, us, slow, go_us=190))
+    await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0x00])
+    rx = []
+    for _ in range(100):
+        await ClockCycles(dut.clk, 400 * us)
+        while (await mw.read_status(spi, mw.STAT_FIFO_FLAGS)) & 0x10:
+            rx += await mw.pop_rx_burst(spi, 0, 1)
+        if await mw.read_status(spi, mw.STAT_ENG0_STATE) == 0:
+            break
+    await model
+    assert rx == slow, f"slow sensor: read {rx}"
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x00)
     dut.i2c_bus_en.value = 0
     assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, "FIFO error"

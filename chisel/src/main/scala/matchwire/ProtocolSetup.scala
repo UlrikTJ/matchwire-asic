@@ -58,7 +58,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Needs the open-drain mask on SDA and SCL."
+      notes = "Writes every byte in the TX FIFO as one transaction: START, the bytes (the first is (address << 1) + 0), STOP when the FIFO is empty. On a NACK it raises the IRQ, drops what is left in the TX FIFO and sends STOP. Needs the open-drain mask on SDA and SCL and match mode 0x08 (phase key). SCL low is 2 x (T0 + 1) cycles; pick T0 and T1 with matchwire_timing.i2c_master()."
     ),
     "photonic_coincidence" -> EngineSetup(
       notes = "No counter, shift-register or CRC setup needed."
@@ -77,14 +77,15 @@ object ProtocolSetup {
     ),
     "onewire_master_tx" -> EngineSetup(
       nCfg = Some(7),
-      auxCfg = Some(1),
+      auxCfg = Some(6),
       msbFirst = Some(false),
-      notes = "aux_cfg lengthens the reset pulse. Needs the open-drain mask on the bus pin."
+      notes = "Each batch pushed to the TX FIFO is one transaction: reset and presence check, then the bytes. The RX FIFO gets a presence byte (0x00 = a device answered, 0x80 = nobody), then the bus as sampled for every byte: the byte itself for a write, the answer for a read (send 0xFF). Pop as they come: the RX FIFO holds 4. Queue the next batch only once the engine is back in state 0. T0 + 1 is the short time (6 us: T0 = 299 at 50 MHz), T1 + 1 the long time (70 us: T1 = 3499); reset and recovery are (aux_cfg + 1) x (T1 + 1) = 490 us with aux_cfg = 6. Needs the open-drain mask on the bus pin."
     ),
     "ps2_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
-      msbFirst = Some(false)
+      msbFirst = Some(false),
+      notes = "Checks odd parity and the stop bit: a bad frame is dropped and raises the IRQ. T0 + 1 cycles without a clock edge in the middle of a frame also raises the IRQ and resyncs: make it longer than a clock period (T0 = 9999, 200 us at 50 MHz). Needs match mode 0x08 (phase key; the parity is kept in outC, which isn't a PS/2 line)."
     ),
     "usb_nrzi_stuff_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -108,7 +109,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after this one) and sends STOP."
+      notes = "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after this one) and sends STOP. START hold, repeated-START setup, STOP setup and bus free time are 2 x (T0 + 1) cycles; pick T0 and T1 with matchwire_timing.i2c_master()."
     ),
     "i2s_stereo_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -145,7 +146,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(3),
       msbFirst = Some(false),
-      notes = "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC). T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't check the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us): about 1.1 ms, T1 = 56249 at 50 MHz. Repeat codes (9 ms low, 2.25 ms high) aren't recognized and knock the receiver out of step."
+      notes = "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC); it also sets the repeat-code threshold, aux_cfg x (T1 + 1) after the leader. T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't time the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us) and is the unit for the timeouts: about 1.125 ms, T1 = 56249 at 50 MHz. A repeat code raises the IRQ without pushing anything; a frame pushes its bytes and raises the IRQ after the last."
     ),
     "event_spi_dac_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -179,7 +180,7 @@ object ProtocolSetup {
       auxCfg = Some(5),
       msbFirst = Some(false),
       constCfg = Some(0x80),
-      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. The end of packet is seen as a seventh 1, which pushes one extra byte (0xFC or 0xFD) after every packet: drop the last byte."
+      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. It watches one line, so the end of packet shows up as a seventh 1; the bits it decodes from the EOP are dropped, not pushed."
     ),
     "usb_ls_dpll_rx" -> EngineSetup(
       nCfg = Some(7),
@@ -192,7 +193,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(5),
       msbFirst = Some(false),
-      notes = "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored."
+      notes = "T0 = bit cell - 2, T1 = 2 x bit cell - 1: the SE0 of the EOP and the wait before answering (USB's minimum inter-packet delay of 2 bit times). Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored. Both lines are released while idle, so put them on uio pins shared with the receiver; on uo_out pins released reads as 0 (SE0)."
     ),
     "eth_10baset_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -242,7 +243,7 @@ object ProtocolSetup {
       msbFirst = Some(false),
       crcPoly = Some(0xa001),
       crcCtrl = Some(0x05),
-      notes = "aux_cfg = 1 sends the two CRC bytes, low byte first."
+      notes = "T0 + 1 cycles per bit (T0 = cycles per bit - 1). The stop bits last T1 + 1 cycles together: T1 = 2 x bit - 1 for 8N2, which Modbus RTU uses without parity; T1 = T0 for 8N1. The host leaves the 3.5-character gap between frames."
     ),
     "usb_ls_data_crc16_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -251,7 +252,7 @@ object ProtocolSetup {
       constCfg = Some(0xc3),
       crcPoly = Some(0xa001),
       crcCtrl = Some(0x07),
-      notes = "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 65 at 50 MHz. SYNC and PID bits last T0 + 1 cycles and the rest T0 + 2, so SYNC and PID run about 4% fast at 50 MHz."
+      notes = "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 32 at 50 MHz: every bit lasts T0 + 2 = T1 + 1 cycles (33, 1% fast), and the SE0 of the EOP is 2 x (T1 + 1)."
     ),
     "photonic_dt_primary" -> EngineSetup(
       tsCapture = true,

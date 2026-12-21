@@ -179,7 +179,7 @@ def demo_i2c_bidir_read(
     bundle=None,
     max_polls=5000,
 ):
-    """Load the 36-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
+    """Load the 44-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
     if not (1 <= read_len <= 15):
         raise ValueError("read_len must be 1..15 (4-bit aux_cfg)")
     host.set_run_merge(run_mask=0)

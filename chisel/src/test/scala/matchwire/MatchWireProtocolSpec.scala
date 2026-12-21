@@ -116,6 +116,70 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     dut.clock.step(2)
   }
 
+  /** 1-Wire device on a wired-AND bus, one call per clock cycle with the master's drive; returns whether the
+    * device pulls the bus low. `us` is cycles per microsecond. It answers a reset (low >= 480 us) with a presence
+    * pulse 30-150 us after release, samples write slots 30 us in, answers read slots after [0xCC, 0xBE] with
+    * `scratch`, and records any master timing outside the 1-Wire standard-speed limits in `errors`. */
+  private class OneWireDevice(us: Int, scratch: Seq[Int], var present: Boolean = true) {
+    val written = ArrayBuffer[Int]()
+    val errors  = ArrayBuffer[String]()
+    var resets  = 0
+    private var cyc = 0
+    private var lowStart = -1
+    private var released = -1
+    private var afterReset = -1
+    private var pullFrom = 0
+    private var pullTo = 0
+    private var sampleAt = -1
+    private var bits = 0
+    private var nbits = 0
+    private val reading = scala.collection.mutable.Queue[Int]()
+
+    def deviceLow: Boolean = pullFrom <= cyc && cyc < pullTo
+
+    /** Advance one cycle; `masterLow` is the master's drive, `bus` the wired-AND result of the last cycle. */
+    def step(masterLow: Boolean, bus: Int): Unit = {
+      cyc += 1
+      if (masterLow && lowStart < 0) {
+        lowStart = cyc
+        if (afterReset >= 0) {
+          if (cyc - afterReset < 480 * us) errors += s"first slot ${(cyc - afterReset) / us} us after the reset"
+          afterReset = -1
+        }
+        if (released >= 0 && cyc - released < us) errors += "slot recovery under 1 us"
+        if (present && reading.nonEmpty) {
+          val bit = (reading.head >> nbits) & 1
+          nbits += 1
+          if (nbits == 8) { reading.dequeue(); nbits = 0 }
+          if (bit == 0) { pullFrom = cyc; pullTo = cyc + 30 * us }
+        } else if (present) {
+          sampleAt = cyc + 30 * us
+        }
+      } else if (!masterLow && lowStart >= 0) {
+        val low = cyc - lowStart
+        lowStart = -1
+        released = cyc
+        if (low >= 480 * us) {
+          resets += 1
+          bits = 0; nbits = 0; reading.clear(); sampleAt = -1; afterReset = cyc
+          if (present) { pullFrom = cyc + 30 * us; pullTo = cyc + 150 * us }
+        } else if (!((low >= us && low <= 15 * us) || (low >= 60 * us && low <= 120 * us))) {
+          errors += s"slot low for $low cycles: neither a 1/read nor a 0"
+        }
+      }
+      if (sampleAt >= 0 && cyc == sampleAt) {
+        sampleAt = -1
+        bits |= bus << nbits
+        nbits += 1
+        if (nbits == 8) {
+          written += bits
+          bits = 0; nbits = 0
+          if (written.takeRight(2) == Seq(0xcc, 0xbe)) reading ++= scratch
+        }
+      }
+    }
+  }
+
   behavior of "MatchWireTop end-to-end via Host SPI"
 
   it should "respond to WHOAMI, enforce open-drain safety, write lock, ClearSticky, IrqEn, partial mergeAll, and watchdog IRQ" in {
@@ -377,7 +441,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "emulate I2C Master with true open-drain, real slave clock-stretching, and ACK" in {
+  it should "emulate the I2C write master with true open-drain, slave clock-stretching, ACK checks and NACK abort" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -388,97 +452,86 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 4, 0)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 4, 0) // >= 4 cycles for 2-FF sync!
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x10) // inA=uio[0], inB=uio[1]
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80) // msb_first=1
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x10)     // inA=uio[0], inB=uio[1]
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x80)    // msb_first=1
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1 (Key[16]=outC)
       spi.loadProgram(0, Protocols.i2cMasterTxRules())
-      spi.pushTx(0, Seq(0xa4))
 
-      // External open-drain bus model + slave clock stretching + ACK (active during RunMerge trailing clocks)
+      // Open-drain bus model with a slave that ACKs (or not) every byte and stretches SCL once
       var prevSda = 1
       var prevScl = 1
       var bitCount = 0
-      var rxByte = 0
-      var stretchArmed = false
-      var ackArmed = false
+      var curByte = 0
+      val gotBytes = ArrayBuffer[Int]()
+      var ackLow = false
       var driveAck = true
-      var stretchCycles = 0
+      var stretchLeft = 0
+      var stretched = false
       var sawStretch = false
-      var sawStop = false
-      var cyc = 0
+      var starts = 0
+      var stops = 0
 
       spi.setUioIn(0x03)
-      def attachI2cMonitor(): Unit = {
-        spi.onCycle = () => {
-          val uioOut = dut.io.uio_out.peek().litValue.toInt
-          val uioOe  = dut.io.uio_oe.peek().litValue.toInt
+      spi.onCycle = () => {
+        val uioOut = dut.io.uio_out.peek().litValue.toInt
+        val uioOe  = dut.io.uio_oe.peek().litValue.toInt
+        ((uioOe & uioOut) & 0x03) should be (0) // never drive high
+        val masterSdaLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
+        val masterSclLow = (uioOe & 2) != 0 && (uioOut & 2) == 0
+        val slaveSclLow = stretchLeft > 0
+        if (stretchLeft > 0) { stretchLeft -= 1; sawStretch = true }
+        val sda = if (masterSdaLow || ackLow) 0 else 1
+        val scl = if (masterSclLow || slaveSclLow) 0 else 1
+        spi.setUioIn((scl << 1) | sda)
 
-          // Assert pad-edge open-drain invariant on every cycle: never drive high!
-          ((uioOe & uioOut) & 0x03) should be (0)
-
-          val masterSdaLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
-          val masterSclLow = (uioOe & 2) != 0 && (uioOut & 2) == 0
-
-          if (bitCount == 4 && masterSclLow) {
-            stretchArmed = true
-          }
-          if (bitCount == 8 && masterSclLow) {
-            ackArmed = true
-          }
-          if (bitCount == 9 && masterSclLow) {
-            ackArmed = false
-          }
-
-          // Slave stretches SCL low for 18 cycles on bit 4 release, and optionally pulls SDA low on ACK bit
-          val slaveAckLow = driveAck && ackArmed && !masterSdaLow
-          val slaveSclLow = if (stretchArmed && !masterSclLow && stretchCycles < 18) {
-            stretchCycles += 1; sawStretch = true; true
-          } else false
-
-          val sdaWire = if (masterSdaLow || slaveAckLow) 0 else 1
-          val sclWire = if (masterSclLow || slaveSclLow) 0 else 1
-          spi.setUioIn((sclWire << 1) | sdaWire)
-
-          if (prevScl == 0 && sclWire == 1) {
-            if (bitCount < 8) {
-              rxByte = ((rxByte << 1) | sdaWire) & 0xff
-            }
-            bitCount += 1
-          }
-          if (sclWire == 1 && prevSda == 0 && sdaWire == 1 && bitCount >= 9) {
-            sawStop = true
-          }
-
-          prevSda = sdaWire
-          prevScl = sclWire
+        if (scl == 1 && prevScl == 1 && sda != prevSda) {
+          if (sda == 0) { starts += 1; bitCount = 0; curByte = 0 } else stops += 1
         }
+        if (prevScl == 0 && scl == 1) {
+          if (bitCount < 8) curByte = ((curByte << 1) | sda) & 0xff
+          bitCount += 1
+        }
+        if (prevScl == 1 && scl == 0) {
+          if (bitCount == 4 && !stretched) { stretchLeft = 18; stretched = true }
+          if (bitCount == 8) {
+            gotBytes += curByte
+            ackLow = driveAck
+          } else if (bitCount == 9) {
+            ackLow = false
+            bitCount = 0
+            curByte = 0
+          }
+        }
+        prevSda = sda
+        prevScl = scl
       }
 
-      attachI2cMonitor()
-      spi.writeCfg(CfgAddr.RunMerge, 0x11) // 2x24 ganged (14 rules span Bank 0 + Bank 1)
-      while (!sawStop && cyc < 700) {
-        spi.step(1); cyc += 1
-      }
-      spi.onCycle = () => ()
-
+      // Phase 1: a register write [addr 0x50 W, reg 0x10, data 0x5a] is one transaction
+      spi.pushTx(0, Seq(0xa0, 0x10, 0x5a))
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // 2x24 ganged (24 rules span Bank 0 + Bank 1)
+      var cyc = 0
+      while (stops == 0 && cyc < 2000) { spi.step(1); cyc += 1 }
+      spi.step(40)
+      stops should be (1)
+      starts should be (1)
       sawStretch should be (true)
-      sawStop should be (true)
-      rxByte should be (0xa4)
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
-      (spi.popRx(0) & 1) should be (0) // ACK sampled!
+      gotBytes.toSeq should be (Seq(0xa0, 0x10, 0x5a))
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0) // nothing pushed to RX
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0)
 
-      // Second transaction: slave NACKs (SDA stays high on ACK bit) -> LSB must be 1
-      bitCount = 0; rxByte = 0; stretchArmed = false; ackArmed = false; driveAck = false
-      stretchCycles = 0; sawStop = false; cyc = 0
-      attachI2cMonitor()
-      spi.pushTx(0, Seq(0x5b))
-      while (!sawStop && cyc < 700) {
-        spi.step(1); cyc += 1
-      }
+      // Phase 2: the slave NACKs the address -> IRQ, the rest of the TX FIFO dropped, STOP
+      driveAck = false; stretched = false; starts = 0; stops = 0; gotBytes.clear()
+      spi.pushTx(0, Seq(0xa2, 0x33, 0x44))
+      cyc = 0
+      while (stops == 0 && cyc < 2000) { spi.step(1); cyc += 1 }
+      spi.step(40)
       spi.onCycle = () => ()
-      sawStop should be (true)
-      rxByte should be (0x5b)
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
-      (spi.popRx(0) & 1) should be (1) // NACK sampled!
+      stops should be (1)
+      starts should be (1)
+      gotBytes.toSeq should be (Seq(0xa2))
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x01) should be (0x01)
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -666,96 +719,58 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "emulate 1-Wire open-drain Master with presence detect and LSB-first slots" in {
+  it should "emulate the 1-Wire open-drain master: reset, presence, write and read slots, no-device presence byte" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
 
-      // uio[0] open-drain: T0=19 (20 cycles), T1=5 (6 cycles), auxCfg=1 (40 cycles reset low)
+      // uio[0] open-drain; time scaled to 1 cycle per microsecond: T0 + 1 = 6, T1 + 1 = 70, aux_cfg = 6
       spi.writeCfg(CfgAddr.OdMask, 0x01)
       spi.writeCfg(CfgAddr.UioOutSel0, 0x00) // uio[0] = E0.outA
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 19, 0)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 5, 0)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x17) // auxCfg=1, N_cfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 5, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 69, 0)
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x67) // auxCfg=6, N_cfg=7
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x00)     // inA = uio[0]
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00)    // LSB-first
       spi.loadProgram(0, Protocols.oneWireMasterTxRules())
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
 
-      // External 1-Wire slave model
-      var phase      = 0 // 0=idle/wait_rst, 1=in_rst_lo, 2=presence_pulse, 3=data_slots
-      var lowCyc     = 0
-      var presRemain = 0
-      var slotAge    = -1
-      var rxBits     = 0
-      var bitIdx     = 0
-      var prevLine   = 1
-      var cyc        = 0
-
+      val dev = new OneWireDevice(1, Seq(0x50, 0x05))
+      var bus = 1
       spi.setUioIn(0x01)
       spi.onCycle = () => {
         val uioOut = dut.io.uio_out.peek().litValue.toInt
         val uioOe  = dut.io.uio_oe.peek().litValue.toInt
         ((uioOe & uioOut) & 1) should be (0) // True open-drain invariant
-
         val masterLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
-        val slaveLow  = presRemain > 0
-        if (presRemain > 0) presRemain -= 1
-
-        val wireVal = if (masterLow || slaveLow) 0 else 1
-        spi.setUioIn(wireVal)
-
-        if (phase < 2) {
-          if (masterLow) {
-            lowCyc += 1
-            if (lowCyc >= 25) phase = 1
-          } else if (phase == 1) {
-            // Reset pulse just released -> drive 15-cycle presence pulse
-            phase = 2
-            presRemain = 15
-          }
-        } else if (phase == 2 && !slaveLow && wireVal == 1) {
-          phase = 3
-        } else if (phase == 3 && bitIdx < 8) {
-          if (prevLine == 1 && wireVal == 0) {
-            slotAge = 0
-          } else if (slotAge >= 0) {
-            slotAge += 1
-            if (slotAge == 12) {
-              rxBits |= (wireVal << bitIdx)
-              bitIdx += 1
-              slotAge = -1
-            }
-          }
-        }
-        prevLine = wireVal
+        dev.step(masterLow, bus)
+        bus = if (masterLow || dev.deviceLow) 0 else 1
+        spi.setUioIn(bus)
       }
 
-      spi.pushTx(0, Seq(0xcc))
-      while (bitIdx < 8 && cyc < 500) {
-        spi.step(1); cyc += 1
-      }
-      spi.onCycle = () => ()
+      // Skip ROM, Read Scratchpad, one read byte: presence byte, the two writes echoed, the byte read
+      // (four bytes, as many as E0's RX FIFO holds without popping)
+      spi.pushTx(0, Seq(0xcc, 0xbe, 0xff))
+      var cyc = 0
+      while (spi.readStatus(StatusIdx.Eng0State) == 0 && cyc < 100) { spi.step(1); cyc += 1 }
+      cyc = 0
+      while (spi.readStatus(StatusIdx.Eng0State) != 0 && cyc < 5000) { spi.step(20); cyc += 20 }
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
+      dev.errors shouldBe empty
+      dev.resets should be (1)
+      dev.written.toSeq should be (Seq(0xcc, 0xbe))
+      spi.popRxBurst(0, 4) should be (Seq(0x00, 0xcc, 0xbe, 0x50))
 
-      bitIdx should be (8)
-      rxBits should be (0xcc)
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
-      (spi.popRx(0) & 0x80) should be (0) // Presence pulse detected cleanly (bit 7 == 0)
-
-      // Negative case: no slave pulls bus low during presence window -> bit 7 == 1
-      spi.setUioIn(0x01)
-      spi.onCycle = () => {
-        val uioOut = dut.io.uio_out.peek().litValue.toInt
-        val uioOe  = dut.io.uio_oe.peek().litValue.toInt
-        ((uioOe & uioOut) & 1) should be (0)
-        val masterLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
-        spi.setUioIn(if (masterLow) 0 else 1)
-      }
+      // No device: the presence byte is 0x80 and a write is echoed as sent
+      dev.present = false
       spi.pushTx(0, Seq(0xaa))
-      spi.step(350)
+      cyc = 0
+      while (spi.readStatus(StatusIdx.Eng0State) == 0 && cyc < 100) { spi.step(1); cyc += 1 }
+      cyc = 0
+      while (spi.readStatus(StatusIdx.Eng0State) != 0 && cyc < 5000) { spi.step(20); cyc += 20 }
       spi.onCycle = () => ()
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
-      (spi.popRx(0) & 0x80) should be (0x80)
+      dev.errors shouldBe empty
+      spi.popRxBurst(0, 2) should be (Seq(0x80, 0xaa))
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -770,6 +785,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x07)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x98) // inA=8, inB=9
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00) // LSB-first
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 200, 0)  // timeout: 201 cycles without a CLK fall
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode: parity in outC
       spi.loadProgram(0, Protocols.ps2RxRules())
       spi.writeCfg(CfgAddr.RunMerge, 0x01)
       dut.clock.step(5)
@@ -805,6 +822,31 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
       (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
       spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // Bad parity (0x5c has four 1s, so odd parity is 1; send 0) is rejected the same way
+      sendPs2Bit(0, 8, 8)
+      for (i <- 0 until 8) { sendPs2Bit((0x5c >> i) & 1, 7, 7) }
+      sendPs2Bit(0, 8, 8) // wrong parity
+      sendPs2Bit(1, 8, 8)
+      dut.clock.step(10)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // A frame cut off after 4 bits times out (IRQ), and the next frame is received cleanly
+      sendPs2Bit(0, 8, 8)
+      for (i <- 0 until 4) { sendPs2Bit(1, 7, 7) }
+      dut.clock.step(250)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+      sendPs2Bit(0, 7, 9)
+      for (i <- 0 until 8) { sendPs2Bit((0x3c >> i) & 1, 7, 7) }
+      sendPs2Bit(1, 8, 8) // 0x3c has four 1s: parity 1
+      sendPs2Bit(1, 8, 8)
+      dut.clock.step(10)
+      spi.popRx(0) should be (0x3c)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0)
     }
   }
 
@@ -1022,12 +1064,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + 1 * CfgAddr.EngStride + CfgAddr.OffCtrlEv, 0x80)
       spi.loadProgram(1, Protocols.spiMasterRules(mode3 = false))
 
-      // E2 (1-Wire Open-Drain Master on uio[0]): T0=19, T1=5, auxCfg=1, LSB-first
+      // E2 (1-Wire Open-Drain Master on uio[0]): 1 cycle per microsecond, T0=5, T1=69, auxCfg=6, LSB-first
       spi.writeCfg(CfgAddr.OdMask, 0x01)
       spi.writeCfg(CfgAddr.UioOutSel0, 0x06) // uio[0] = E2.outA
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT0Lo, 19, 0)
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT1Lo, 5, 0)
-      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCntAuxCfg, 0x17)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT0Lo, 5, 0)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffT1Lo, 69, 0)
+      spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCntAuxCfg, 0x67)
       spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffInMux, 0x00) // inA=uio[0]
       spi.writeCfg(CfgAddr.EngBase + 2 * CfgAddr.EngStride + CfgAddr.OffCtrlEv, 0x00) // LSB-first
       spi.loadProgram(2, Protocols.oneWireMasterTxRules())
@@ -1051,8 +1093,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val spiSlaveTx = 0x5c; var spiSlaveRx = 0; var spiBitIdx = 7
       var prevSpiSclk = 0; var prevSpiCsn = 1
 
-      var owPhase = 0; var owLowCyc = 0; var owPres = 0; var owAge = -1
-      var owRx = 0; var owBits = 0; var owPrevLine = 1
+      val owDev = new OneWireDevice(1, Seq.empty)
+      var owLine = 1
 
       var photonicDetMask = 0
       def driveProtoUiIn(): Unit = {
@@ -1091,25 +1133,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         }
         prevSpiSclk = sclk; prevSpiCsn = csn
 
-        // 1-Wire slave responder (E2 on uio[0])
+        // 1-Wire device (E2 on uio[0])
         val mOwLow = (uioOe & 1) != 0 && (uioOut & 1) == 0
-        val sOwLow = owPres > 0
-        if (owPres > 0) owPres -= 1
-        val owLine = if (mOwLow || sOwLow) 0 else 1
+        owDev.step(mOwLow, owLine)
+        owLine = if (mOwLow || owDev.deviceLow) 0 else 1
         spi.setUioIn(owLine)
-        if (owPhase < 2) {
-          if (mOwLow) { owLowCyc += 1; if (owLowCyc >= 25) owPhase = 1 }
-          else if (owPhase == 1) { owPhase = 2; owPres = 15 }
-        } else if (owPhase == 2 && !sOwLow && owLine == 1) {
-          owPhase = 3
-        } else if (owPhase == 3 && owBits < 8) {
-          if (owPrevLine == 1 && owLine == 0) owAge = 0
-          else if (owAge >= 0) {
-            owAge += 1
-            if (owAge == 12) { owRx |= (owLine << owBits); owBits += 1; owAge = -1 }
-          }
-        }
-        owPrevLine = owLine
       }
 
       // Push transactions to all 3 serial engines simultaneously
@@ -1123,15 +1151,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.step(14)
       photonicDetMask = 0x02; driveProtoUiIn(); spi.step(2); photonicDetMask = 0x00; driveProtoUiIn()
       spi.step(350)
-      spi.onCycle = () => ()
-
       uartRxBytes.toSeq should be (Seq(0xd5))
       spiSlaveRx should be (0x9d)
       spi.popRx(1) should be (spiSlaveTx)
-      owBits should be (8)
-      owRx should be (0xcc)
-      (spi.readStatus(StatusIdx.FifoFlags) & 0x40) should be (0x40)
-      (spi.popRx(2) & 0x80) should be (0)
+      // 1-Wire: reset (490) + presence (70) + recovery (490) + 8 slots (88 each), then the engine idles
+      spi.step(1500)
+      spi.onCycle = () => ()
+      owDev.errors shouldBe empty
+      owDev.written.toSeq should be (Seq(0xcc))
+      spi.popRxBurst(2, 2) should be (Seq(0x00, 0xcc))
 
       val tALo = spi.popRx(3); val tAHi = spi.popRx(3)
       val tBLo = spi.popRx(3); val tBHi = spi.popRx(3)
@@ -1225,7 +1253,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
 
-      // Open-drain SDA=uio[0], SCL=uio[1]; 1x48 ganged mode spanning all 4 banks (34 rules)
+      // Open-drain SDA=uio[0], SCL=uio[1]; 1x48 ganged mode spanning all 4 banks (44 rules)
       spi.writeCfg(CfgAddr.OdMask, 0x03)
       spi.writeCfg(CfgAddr.UioOutSel0, 0x00, 0x01)
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 4, 0)
@@ -1237,7 +1265,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffMatchMode, 0x08) // phaseKeyMode=1 (Key[16]=outC)
 
       val rules = Protocols.i2cMasterBidir1x48Rules()
-      rules.length should be (36)
+      rules.length should be (44)
       spi.loadProgram(0, rules)
 
       // External I2C EEPROM slave model (addr 0x50) supporting WRITE, Repeated-START, READ, and clock stretch
@@ -1551,7 +1579,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
-  it should "decode 32-bit NEC IR frames while rejecting leader noise glitches" in {
+  it should "decode 32-bit NEC IR frames and repeat codes while rejecting leader noise glitches" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)
       val spi = new HostSpiDriver(dut)
@@ -1559,11 +1587,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.setProtoUiIn(1) // IR receiver idles HIGH
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffInMux, 0x08) // inA = ui_in[3]
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, 24, 0) // 25-cycle leader mark threshold
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 11, 0) // 12-cycle space threshold (0=6c, 1=20c)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4 bytes), nCfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, 11, 0) // 12-cycle unit (1.125 ms scaled): 0=6c, 1=18c
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4 bytes, repeat threshold 36c), nCfg=7
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00)    // LSB-first
       spi.loadProgram(0, Protocols.necIrRxRules())
-      spi.writeCfg(CfgAddr.RunMerge, 0x01)
+      spi.writeCfg(CfgAddr.RunMerge, 0x11) // 2x24 ganged
       spi.step(6)
 
       // Inject 8-cycle noise glitch -> must reject cleanly
@@ -1573,11 +1601,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       // Inject full valid 32-bit NEC frame: [0x00, 0xFF, 0x45, 0xBA] (LSB-first per byte)
       spi.setProtoUiIn(0); spi.step(35) // 9 ms leader mark (> 25)
-      spi.setProtoUiIn(1); spi.step(18) // 4.5 ms leader space
+      spi.setProtoUiIn(1); spi.step(48) // 4.5 ms leader space (4 units)
       val necBytes = Seq(0x00, 0xff, 0x45, 0xba)
       for (b <- necBytes; bit <- 0 until 8) {
         spi.setProtoUiIn(0); spi.step(6)
-        spi.setProtoUiIn(1); spi.step(if (((b >> bit) & 1) == 1) 20 else 6)
+        spi.setProtoUiIn(1); spi.step(if (((b >> bit) & 1) == 1) 18 else 6)
       }
       // Trailing stop mark + return idle
       spi.setProtoUiIn(0); spi.step(6)
@@ -1585,6 +1613,36 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x10)
       (0 until 4).map(_ => spi.popRx(0)) should be (necBytes)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // Repeat code: 9 ms leader, 2.25 ms space (2 units), a mark -> IRQ, nothing pushed
+      spi.setProtoUiIn(0); spi.step(35)
+      spi.setProtoUiIn(1); spi.step(24)
+      spi.setProtoUiIn(0); spi.step(6)
+      spi.setProtoUiIn(1); spi.step(20)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (0x01)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x00)
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
+      spi.writeCfg(CfgAddr.ClearIrq, 0x01)
+
+      // A frame cut off after 5 bits times out, and the next frame is received in step
+      spi.setProtoUiIn(0); spi.step(35)
+      spi.setProtoUiIn(1); spi.step(48)
+      for (bit <- 0 until 5) { spi.setProtoUiIn(0); spi.step(6); spi.setProtoUiIn(1); spi.step(6) }
+      spi.step(60)
+      spi.readStatus(StatusIdx.Eng0State) should be (0)
+      spi.setProtoUiIn(0); spi.step(35)
+      spi.setProtoUiIn(1); spi.step(48)
+      val necBytes2 = Seq(0x10, 0xef, 0x07, 0xf8)
+      for (b <- necBytes2; bit <- 0 until 8) {
+        spi.setProtoUiIn(0); spi.step(6)
+        spi.setProtoUiIn(1); spi.step(if (((b >> bit) & 1) == 1) 18 else 6)
+      }
+      spi.setProtoUiIn(0); spi.step(6)
+      spi.setProtoUiIn(1); spi.step(12)
+      (0 until 4).map(_ => spi.popRx(0)) should be (necBytes2)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x10) should be (0x00)
     }
   }
 
@@ -1935,6 +1993,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
 
       spi.popRx(2) should be (0xff)
       spi.popRx(2) should be (0x55)
+      (spi.readStatus(StatusIdx.FifoFlags) & 0x40) should be (0) // nothing pushed for the end of packet
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -2041,7 +2100,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.UoOutSel0, 0x06, 0x07) // uo_out[2]=E2.outA, uo_out[3]=E2.outB
       val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
       spi.writeCfg(b2 + CfgAddr.OffT0Lo, 31, 0)     // 33 cycles/bit
-      spi.writeCfg(b2 + CfgAddr.OffT1Lo, 65, 0)     // 2-bit SE0
+      spi.writeCfg(b2 + CfgAddr.OffT1Lo, 65, 0)     // 2-bit SE0 and the turnaround before the handshake
       spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x57) // auxCfg=5, nCfg=7
       spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x08)    // evIn0=0 (E0.Ev0), evIn1=1 (0) -> evIn=1
       spi.loadProgram(2, Protocols.usbLsDiffTx2x24Rules())
@@ -2091,14 +2150,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.step(800)
       spi.onCycle = () => ()
 
-      // Verify E0 RX decoded bytes and sub-6-cycle (<=120 ns) differential ACK turnaround
+      // Verify E0 RX decoded bytes and the differential ACK turnaround
       spi.popRx(0) should be (0xe1)
       spi.popRx(0) should be (0xff)
       spi.popRx(0) should be (0x55)
       txPairs.contains((1, 1)) should be (false)
       val firstK = txPairs.indexWhere(_ == (0, 1))
-      firstK should be >= se0ToJIdx.get
-      (firstK - se0ToJIdx.get) should be <= 6
+      // USB inter-packet delay: at least 2 bit times (66.7 cycles) after the host's EOP, at most 6.5
+      (firstK - se0ToJIdx.get) should be >= 67
+      (firstK - se0ToJIdx.get) should be <= 216
 
       // Decode differential NRZI ACK [0x80, 0xD2] and verify 66-cycle SE0 EOP -> J idle
       val decBits = ArrayBuffer[Int]()
@@ -2120,6 +2180,11 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       se0End should be > se0Start
       (se0End - se0Start) should be (66)
       txPairs(se0End) should be ((1, 0))
+      // one bit of driven J, then both lines released (HiZ reads as 0 on the push-pull uo_out pins)
+      val jEnd = txPairs.indexWhere(_ != (1, 0), se0End)
+      (jEnd - se0End) should be >= 32
+      (jEnd - se0End) should be <= 34
+      txPairs.drop(jEnd).forall(_ == (0, 0)) should be (true)
       (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
     }
   }
@@ -2547,7 +2612,8 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.CrcPolyLo, 0x01, 0xa0) // 0xA001 reflected Modbus poly
       spi.writeCfg(CfgAddr.CrcCtrl, 0x05)         // crcInitOnes=1, crcReflect=1
       val b0 = CfgAddr.EngBase
-      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 15, 0)    // 16 cycles/bit (160 cycles/byte > 80-cycle SPI byte)
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 15, 0)    // 16 cycles/bit (176 cycles/byte > 80-cycle SPI byte)
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 31, 0)    // two stop bits (8N2)
       spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x17) // auxCfg=1 (2 CRC bytes), nCfg=7
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)   // lsbFirst
       spi.loadProgram(0, Protocols.modbusCrc16TxRules())
@@ -2558,7 +2624,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       val txLog = ArrayBuffer[Int]()
       spi.onCycle = () => { txLog += ((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) }
       spi.pushTx(0, Seq(0x01, 0x03, 0x00, 0x00))
-      spi.step(1050)
+      spi.step(1150)
       spi.onCycle = () => ()
 
       // Locate Byte 0 start bit (0) starting from confirmed idle-high
@@ -2571,10 +2637,12 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         for (bit <- 0 until 8) {
           b |= (txLog(idx + 16 * (bit + 1) + 8) << bit)
         }
-        txLog(idx + 16 * 9 + 8) should be (1) // stop bit
+        txLog(idx + 16 * 9 + 8) should be (1)  // first stop bit
+        txLog(idx + 16 * 10 + 8) should be (1) // second stop bit
         decoded += b
         if (decoded.length < 6) {
-          idx = txLog.indexWhere(_ == 0, idx + 16 * 10 - 2)
+          txLog.indexWhere(_ == 0, idx + 16 * 9) should be (idx + 16 * 11) // next start right after 2 stop bits
+          idx = txLog.indexWhere(_ == 0, idx + 16 * 11 - 2)
         }
       }
       // Modbus CRC-16([0x01, 0x03, 0x00, 0x00]) = 0xD8F1 -> Lo=0xF1, Hi=0xD8
@@ -2675,7 +2743,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.CrcCtrl, 0x07) // initOnes=1, xorout=1, reflect=1
       val b0 = CfgAddr.EngBase
       spi.writeCfg(b0 + CfgAddr.OffT0Lo, 31, 0)
-      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 65, 0)
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 32, 0) // every bit is T0 + 2 = T1 + 1 = 33 cycles
       spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x57)
       spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0xc3) // USB DATA0 PID
       spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x00)   // lsbFirst

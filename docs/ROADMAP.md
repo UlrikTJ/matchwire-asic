@@ -130,10 +130,33 @@ existing SWD and I²C tests, which now check what they missed):
 - **Challenge.** Morse could run two letters together, and the setups now set the input mux
   explicitly. The challenge README lists the limits that remain.
 
-Not fixed yet, because each needs more rules or a rewrite: 1-Wire timing, NEC repeat codes, the
-I²C master's START/STOP setup times, the USB handshake turnaround, CAN's final stuff bit, PS/2
-parity and timeout, SPI master CS framing, late data in SWD writes, Modbus 8E1, and the AM2302
-host's response window. The full list is in ARCHITECTURE.md under "Known program limits".
+A second round took the fixes that needed more rules or a rewrite:
+
+- **CAN**: a stuff bit after the last bit when it ends a run of five (37 rules). Fuzz seed 256 failed on this.
+- **I²C master (1×48)**: START hold, repeated-START setup, STOP setup and the bus-free time after STOP are
+  now each 2(T0+1) cycles, counted with the phase bit, so they meet UM10204 whenever `tLOW` does
+  (before, tSU;STA was 520 ns at the 400 kHz setting and tBUF a single cycle). `matchwire_timing`
+  returns and checks them. 44 rules.
+- **I²C write master (2×24)**: rewritten. It sent every byte as its own START…STOP transaction and could
+  move SDA and SCL in the same cycle; it now writes the whole FIFO as one transaction with the same
+  timing as the 1×48 master, and a NACK raises the IRQ and drops the rest. 24 rules.
+- **USB handshake TX**: waits two bit times after the trigger (it answered after 4–6 cycles), drives J
+  for a bit after the EOP and then lets go of the lines, so it can share them with a receiver.
+- **USB DATA packet TX**: SYNC and PID bits were a cycle short (4% fast); every bit is now 33 cycles.
+- **USB NRZI receive**: no longer pushes a byte for the end of packet.
+- **1-Wire**: rewritten in the same 12 rules. A batch of bytes is one transaction (it used to reset
+  before every byte), the reset, presence and slot times meet the standard-speed limits, and every
+  slot samples the bus, so reads work (send 0xFF). The RX FIFO gets a presence byte first.
+- **PS/2**: odd parity is checked (kept in `outC`), and a frame that stops part way times out (12 rules).
+- **NEC IR**: repeat codes raise the IRQ without data, and a cut-off frame times out instead of
+  knocking the receiver out of step (now 2×24, 21 rules).
+- **SPI master**: CS stays low while bytes are queued, so multi-byte commands are one frame (7 rules).
+- **Modbus**: the stop bits are timed by T1, so 8N2, the RTU framing without parity, works.
+- **AM2302 host** (challenge): waits up to 1 ms for the sensor's answer instead of checking once at 45 µs.
+
+Still open: late data in SWD writes (all 48 rules are in use), Modbus with a parity bit, and the
+static verifier's read-back check, which looks one state ahead and doesn't count `same_bit` as a
+read of the pin. The full list is in ARCHITECTURE.md under "Known program limits".
 
 ### Report and figures (`report/`)
 

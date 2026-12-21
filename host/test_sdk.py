@@ -62,7 +62,7 @@ def test_builtin_python_rule_tables():
     uart = uart_tx_rules()
     assert len(uart) == 7
     spi0 = spi_mode0_rules()
-    assert len(spi0) == 6
+    assert len(spi0) == 7
     # Verify UART TX rule 0 encodes LoadTx + PopTx + LoadNCfg + Drive0 + LoadT0
     r0 = 0
     for b in uart[0]:
@@ -160,7 +160,7 @@ def test_ganged_load_program_4x12_bank_mapping():
 
 def test_i2c_bidir_1x48_sdk_rules_and_4bank_loading():
     rules = i2c_master_bidir_1x48_rules()
-    assert len(rules) == 36
+    assert len(rules) == 44
 
     committed_indices = []
 
@@ -297,38 +297,38 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
     expected_counts = {
         "uart_tx": 7,
         "uart_rx": 8,
-        "spi_master_mode0": 6,
-        "spi_master_mode1": 6,
-        "spi_master_mode2": 6,
-        "spi_master_mode3": 6,
-        "i2c_master_tx": 14,
+        "spi_master_mode0": 7,
+        "spi_master_mode1": 7,
+        "spi_master_mode2": 7,
+        "spi_master_mode3": 7,
+        "i2c_master_tx": 24,
         "photonic_coincidence": 8,
         "ws2812b_tx": 12,
         "manchester_tx": 6,
         "onewire_master_tx": 12,
-        "ps2_rx": 6,
+        "ps2_rx": 12,
         "usb_nrzi_stuff_tx": 16,
         "photonic_timestamp": 11,
         "framed_crc16_tx": 19,
-        "i2c_master_bidir_1x48": 36,
+        "i2c_master_bidir_1x48": 44,
         "i2s_stereo_tx": 10,
         "i2s_stereo_rx": 8,
         "spi_slave_mode0": 7,
         "spi_slave_cs_mode0": 12,
         "dmx512_tx": 11,
-        "nec_ir_rx": 12,
+        "nec_ir_rx": 21,
         "event_spi_dac_tx": 7,
         "i2c_target_slave": 24,
         "spi_snoop_trigger": 10,
         "fault_injector": 4,
         "manchester_rx": 8,
-        "usb_nrzi_unstuff_rx": 14,
+        "usb_nrzi_unstuff_rx": 16,
         "usb_ls_dpll_rx": 24,
-        "usb_ls_diff_tx": 16,
+        "usb_ls_diff_tx": 18,
         "eth_10baset_tx": 8,
         "eth_10baset_nlp": 4,
         "eth_10baset_sfd_rx": 12,
-        "can_20a_tx_arb": 31,
+        "can_20a_tx_arb": 37,
         "jtag_tap_master": 16,
         "eth_10baset_fcs32_tx": 15,
         "modbus_crc16_tx": 12,
@@ -390,7 +390,7 @@ def test_bundle_setup_matches_tested_engine_config():
         "uart_tx": (0x07, False),
         "spi_master_mode0": (0x07, True),
         "i2s_stereo_rx": (0x06, True),
-        "onewire_master_tx": (0x17, False),
+        "onewire_master_tx": (0x67, False),
         "usb_nrzi_unstuff_rx": (0x57, False),
         "dmx512_tx": (0xB7, False),   # test_review.review_dmx512_real_timing
         "can_20a_tx_arb": (0x37, True),

@@ -89,10 +89,10 @@ All 41 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | :--- | :---: | :---: | :---: | :--- |
 | UART TX (8N1) | 1×12 | 7 | 4 | Streams from the TX FIFO; tested up to 115200 baud |
 | UART RX (8N1) | 1×12 | 8 | 5 | Samples mid-bit, checks the stop bit, raises an IRQ on a break |
-| SPI master, modes 0–3 | 1×12 | 6 | 4 | Full duplex in all four CPOL/CPHA modes |
+| SPI master, modes 0–3 | 1×12 | 7 | 4 | Full duplex in all four CPOL/CPHA modes; CS stays low while bytes are queued |
 | SPI slave, mode 0 / with CS | 1×12 | 7 / 12 | 4 / 6 | CS version tri-states MISO when deselected and keeps queued replies across frames (v1.4) |
-| I²C master TX | 2×24 | 14 | 12 | Open-drain, clock stretching, ACK capture |
-| I²C master, write + read + repeated start | 1×48 | 36 | 26 | Tested against an I²C EEPROM model at 100 kHz and at the 400 kHz setting (about 388 kHz), with UM10204 `tLOW`/`tHIGH` checked |
+| I²C master write | 2×24 | 24 | 16 | The whole TX FIFO as one transaction, ACK checked per byte, NACK raises an IRQ; clock stretching |
+| I²C master, write + read + repeated start | 1×48 | 44 | 29 | Tested against an I²C EEPROM model at 100 kHz and at the 400 kHz setting (about 388 kHz), with UM10204 `tLOW`, `tHIGH`, START, repeated START, STOP and bus-free times checked |
 | I²C target (slave) | 2×24 | 24 | 13 | Hardware 7-bit address match |
 | SPI snooper + trigger | 1×12 | 10 | 5 | Watches a live bus and fires an event on a matching byte |
 | Fault injector | 1×12 | 4 | 3 | Pulls a line low for T1+1 cycles, T0+1 cycles after a snooper trigger (in the test, 120 ns long and starting 160 ns after the matching byte) |
@@ -100,18 +100,19 @@ All 41 programs are in [Protocols.scala](chisel/src/main/scala/matchwire/Protoco
 | Manchester TX / RX | 1×12 | 6 / 8 | 3 / 4 | IEEE 802.3 encoding; RX recovers the clock from edges |
 | 10BASE-T TX / SFD RX / link pulses | 1×12 | 8 / 12 / 4 | 4 / 5 / 3 | Exactly 10 Mbit/s at 50 MHz; normal link pulses every 15.7 ms |
 | 10BASE-T TX with FCS-32 | 2×24 | 15 | 8 | Appends the Ethernet CRC-32 using E0's hardware CRC |
-| Modbus RTU TX with CRC-16 | 1×12 | 12 | 7 | Reflected CRC-16 appended after the frame |
-| 1-Wire master | 1×12 | 12 | 7 | Reset, presence detect, true open-drain release |
-| PS/2 receive | 1×12 | 6 | 4 | Device-supplied clock, stop-bit check |
-| USB low-speed NRZI + bit stuffing TX / RX | 2×24 | 16 / 14 | 9 / 6 | Stuffing and unstuffing across byte boundaries |
-| USB low-speed DATA packet with CRC-16 | 2×24 | 24 | 11 | SYNC, PID, payload, CRC-16, end of packet |
-| USB low-speed receive (DPLL) / handshake TX | 2×24 | 24 / 16 | 8 / 9 | Clock recovery at 33.33 cycles per bit, tolerant of D+/D- skew; the ACK starts 4–6 cycles after EOP, sooner than USB's 2-bit-time turnaround |
-| CAN 2.0A TX with arbitration | 1×48 | 31 | 16 | Waits for bus idle, bit stuffing, backs off on lost arbitration |
+| Modbus RTU TX with CRC-16 | 1×12 | 12 | 7 | Reflected CRC-16 appended after the frame; 8N2 or 8N1 |
+| 1-Wire master | 1×12 | 12 | 8 | Standard-speed reset, presence, write and read slots; one transaction per batch of bytes |
+| PS/2 receive | 1×12 | 12 | 4 | Device-supplied clock, odd parity and stop bit checked, timeout on a cut-off frame |
+| USB low-speed NRZI + bit stuffing TX / RX | 2×24 | 16 / 16 | 9 / 7 | Stuffing and unstuffing across byte boundaries |
+| USB low-speed DATA packet with CRC-16 | 2×24 | 24 | 10 | SYNC, PID, payload, CRC-16, end of packet, every bit 33 cycles at 50 MHz |
+| USB low-speed receive (DPLL) / handshake TX | 2×24 | 24 / 18 | 8 / 11 | Clock recovery at 33.33 cycles per bit, tolerant of D+/D- skew; the ACK follows USB's 2-bit-time turnaround and the TX lets go of the lines when idle |
+| CAN 2.0A TX with arbitration | 1×48 | 37 | 19 | Waits for bus idle, bit stuffing (including after the last bit), backs off on lost arbitration |
 | ARM SWD master | 1×48 | 48 | 27 | 32-bit reads and writes with ADIv5 timing, ACK checking (WAIT and FAULT raise an IRQ), parity from the CRC unit, line reset |
 | JTAG TAP master | 2×24 | 16 | 12 | Programmable TMS sequence; 4-bit IR, reads a 32-bit IDCODE |
 | Framed packet TX with CRC-16/CCITT | 2×24 | 19 | 12 | Start and end markers, uses two banks |
 | I²S stereo TX / RX | 1×12 | 10 / 8 | 5 / 4 | Left-justified framing; RX uses event pin select (v1.4) |
-| DMX512 TX / NEC IR receive | 1×12 | 11 / 12 | 7 / 6 | Lighting frames with a 96 µs break and 12 µs mark-after-break; IR pulse decode (no repeat codes) |
+| DMX512 TX | 1×12 | 11 | 7 | Lighting frames with a 96 µs break and 12 µs mark-after-break |
+| NEC IR receive | 2×24 | 21 | 9 | Pulse-distance decode, repeat codes (IRQ with no data), timeouts on cut-off frames |
 | Photonic coincidence / ΔT / DAC / 2-engine ΔT | 1×12 | 8 / 11 / 7 / 7+2 | 4 / 8 / 4 / 5+2 | Coincidence strobe, 20 ns timestamps, SPI DAC update, signed ΔT pair with no dead time on the B side |
 
 Multi-engine setups tested end to end:
@@ -189,7 +190,7 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 
 1. **Static rule checks.** All 41 programs pass `[PASS (STRICT)]` in both the Scala verifier and the Python compiler. A mutation sweep also feeds the verifier deliberately broken variants of all 41 programs ([MatchWireVerifierSpec.scala](chisel/src/test/scala/matchwire/MatchWireVerifierSpec.scala)).
 2. **Differential fuzzing against a reference model.** 100,000 random cycles (60,000 on a single bank, 40,000 across ganged layouts) are compared cycle by cycle against a second, hand-written Scala model of the engine ([GoldenModel.scala](chisel/src/main/scala/matchwire/GoldenModel.scala)). It was written alongside the RTL and follows its structure closely, so it catches mistakes in the Chisel and the generated hardware, not misreadings of the spec; the protocol tests and models of the far end cover those. This is part of 61 Scala test specs.
-3. **Simulation.** 36 cocotb tests and 16 randomized fuzzers run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. One demo streams UART on E0 without a gap while banks 2 and 3 are reprogrammed three times around it (SPI master, then a snoop-and-fault-inject pair, then a 24-rule CRC framer after merging the two banks live); the test checks E0 is still sending when the last phase ends. There are also 21 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
+3. **Simulation.** 42 cocotb tests and 16 randomized fuzzers run on both Verilator and Icarus. They use the cocotbext UART, SPI and I²C models as the other side of the wire, covering things like 115200-baud UART with clock drift, an I²C EEPROM with clock stretching, and an SPI master talking to the chip's SPI slave. One demo streams UART on E0 without a gap while banks 2 and 3 are reprogrammed three times around it (SPI master, then a snoop-and-fault-inject pair, then a 24-rule CRC framer after merging the two banks live); the test checks E0 is still sending when the last phase ends. There are also 21 pytest tests for the host SDK and compiler, and Verilator lint is clean with `-Wall`.
 
    **Third-party decoders.** CI also runs [sigrok](https://sigrok.org)'s decoders, which we didn't write, over pin captures from the simulation: UART, SPI in all four modes, I²C with clock stretching, WS2812B, and the six blind-challenge captures. Each must decode to exactly the bytes or fields that were sent ([test/check_sigrok.py](test/check_sigrok.py)).
 
@@ -216,7 +217,7 @@ The same RTL also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19% of flip-fl
 - **SPI slave with chip select.** A reply byte already loaded for the next frame survives `FlushFifo`; halt the engine to drop it. With the watchdog on, waiting between frames with a reply loaded counts as busy, so a long gap will trip it.
 - **Outputs that idle high.** `uo_out` pins are push-pull and drive 0 whenever they're unrouted or their engine is halted (including after a watchdog trip). A UART TX on `uo_out` therefore looks like a break until its engine runs, and an active-low chip select on `uo_out` is asserted while its engine is halted. Start the engine before queuing data so the line idles at its proper level, or use a `uio` pin with a pull-up.
 - **Rerouting a pin can glitch.** The output crossbar mux is combinational, so change pin routing only while nothing is listening on that pin.
-- **Program limits.** A deep review in December 2026 checked every program against its protocol's spec. The bugs it found that could be fixed within the same rules are fixed and have regression tests; the rest are listed per program in [ARCHITECTURE.md](docs/ARCHITECTURE.md#known-program-limits). The biggest: `onewire_master_tx` doesn't meet 1-Wire timing; `nec_ir_rx` doesn't handle repeat codes; the I²C master's START/STOP setup times are T1+1 cycles; SPI master modes deassert CS between bytes; the USB handshake TX answers sooner than USB's turnaround allows.
+- **Program limits.** A deep review in December 2026 checked every program against its protocol's spec. Two rounds of fixes followed, each fix with a regression test; what remains is listed per program in [ARCHITECTURE.md](docs/ARCHITECTURE.md#known-program-limits). The biggest: the SWD master needs a write's data queued before the data phase (all 48 rules are in use), and the USB, 10BASE-T and long SPI or 1-Wire transfers need the host to keep the FIFOs fed.
 - **Chip behaviours that surprise people** (silicon, documented in ARCHITECTURE.md): a watchdog trip stops the engine until the host writes `ClearSticky`, which is global; `POP_RX` returns each byte during the *next* SPI byte, so a frame must end with a byte whose bit 0 is clear or one byte is lost; `IrqEn` resets to `0x07`, so the IRQ pin is live from reset; MISO drives 0 while CS is high, so the chip can't share an SPI bus.
 - **Photonic ΔT on a single engine** can't tell 0, 1 or 2 cycles apart; all read as 2. The two-engine tagger removes that floor and measures signed gaps at 20 ns resolution.
 - **I²C timing after clock stretching.** When a device holds SCL low for longer than the master's T1 wait, the master holds SCL high for only T0+3 cycles after it sees the release. To keep standard mode's 4.0 µs high time even then, use T0 ≥ 197 at 50 MHz (about 83.5 kHz). The 100 kHz setting in the tests (T0 = T1 = 124) meets 4.0 µs only while stretches end within the T1 wait. Fast mode is unaffected: T0 = 32, T1 = 25 gives exactly 400 kHz (the tests use T1 = 29, about 388 kHz). `host/matchwire_timing.py` does this arithmetic.

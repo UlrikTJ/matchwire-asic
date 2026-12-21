@@ -30,6 +30,12 @@ I2C_MODES = {
     "fast": (400e3, 1.3e-6, 0.6e-6),
     "fast-plus": (1e6, 0.5e-6, 0.26e-6),
 }
+# UM10204 rev. 7, table 10: START hold, repeated-START setup, STOP setup, bus free between STOP and START
+I2C_LIMITS = {
+    "standard": {"hd_sta": 4.0e-6, "su_sta": 4.7e-6, "su_sto": 4.0e-6, "buf": 4.7e-6},
+    "fast": {"hd_sta": 0.6e-6, "su_sta": 0.6e-6, "su_sto": 0.6e-6, "buf": 1.3e-6},
+    "fast-plus": {"hd_sta": 0.26e-6, "su_sta": 0.26e-6, "su_sto": 0.26e-6, "buf": 0.5e-6},
+}
 
 # WS2812B datasheet: T0H 0.40 us, T1H 0.80 us, each +/-150 ns; period 1.25 us +/-600 ns
 WS2812B = {"t0h": 0.40e-6, "t1h": 0.80e-6, "tol": 150e-9, "period": 1.25e-6, "period_tol": 600e-9}
@@ -71,10 +77,10 @@ def i2c_master(clock_hz, mode="fast", stretching=True):
     speed: 4.0 us after a stretch needs T0 >= 197 at 50 MHz, about 83.5 kHz. Pass
     stretching=False only if no device on the bus ever stretches SCL.
 
-    It checks the SCL clock only. The START and STOP timings are not checked: tHD;STA is T0+1
-    cycles, tSU;STA and tSU;STO are T1+1 (about 3 cycles after a stretch longer than T1), and
-    tBUF can be a single cycle when the next transfer is already queued. ARCHITECTURE.md lists
-    these under "Known program limits"."""
+    START hold, repeated-START setup, STOP setup and the bus free time after STOP are each
+    2(T0+1) cycles, the same as tLOW, and the setup times count from when SCL reads high. In every
+    mode UM10204's minimum tLOW is at least as long as those four minimums, so they follow from the
+    tLOW check; they're returned (and checked) anyway."""
     f_max, tlow_min, thigh_min = I2C_MODES[mode]
     cyc = 1.0 / clock_hz
     best = None
@@ -90,7 +96,11 @@ def i2c_master(clock_hz, mode="fast", stretching=True):
         if best is not None and 3 * (t0 + 1) + 5 > best[2]:
             break
     t0, t1, period = best
+    two_periods = 2 * (t0 + 1) * cyc
+    for name, minimum in I2C_LIMITS[mode].items():
+        assert two_periods >= minimum, f"{name}: {two_periods * 1e9:.0f} ns < {minimum * 1e9:.0f} ns"
     return {"T0": t0, "T1": t1, "scl_hz": clock_hz / period,
+            "hd_sta_s": two_periods, "su_sta_s": two_periods, "su_sto_s": two_periods, "buf_s": two_periods,
             "tlow_s": 2 * (t0 + 1) * cyc, "thigh_s": (t0 + t1 + 2) * cyc,
             "thigh_stretched_s": (t0 + 3) * cyc, "limits": dict(zip(("f_max", "tlow_min", "thigh_min"), I2C_MODES[mode]))}
 

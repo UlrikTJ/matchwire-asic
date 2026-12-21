@@ -9,7 +9,7 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and six test modules). It t
 | [test_demo.py](test_demo.py) | 1 | `demo_live_hot_swap`: E0 streams UART with no gap while E2 and E3 are reprogrammed three times, including a live merge of banks 2+3 |
 | [test_sigrok.py](test_sigrok.py) | 4 | Pin captures of UART, SPI (all modes), I²C with stretching and WS2812B for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
-| [test_review.py](test_review.py) | 4 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, and USB ACK event routing. Each one fails on the bundle from before the fix |
+| [test_review.py](test_review.py) | 10 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. Each one fails on the bundle from before its fix |
  The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running

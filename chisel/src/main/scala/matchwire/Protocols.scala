@@ -70,7 +70,12 @@ object Protocols {
     )
   }
 
-  /** Full-duplex SPI Master across all 4 modes (CPOL/CPHA, MSB-first). outA=MOSI, outB=SCLK, outC=CS_N, inA=MISO. */
+  /**
+   * 7-Rule Full-duplex SPI Master across all 4 modes (CPOL/CPHA, MSB-first). outA=MOSI, outB=SCLK, outC=CS_N, inA=MISO.
+   * SCLK half period is T0 + 1 cycles. CS_N stays low while the TX FIFO has bytes: after each byte the engine
+   * waits one half period with SCLK idle, then either starts the next byte in the same frame or raises CS_N.
+   * So a multi-byte command is one frame as long as the host keeps the FIFO from running empty.
+   */
   def spiMasterRules(cpol: Boolean, cpha: Boolean): Seq[Rule] = {
     val IDLE       = 0
     val SCLK_LEAD  = 1
@@ -100,7 +105,11 @@ object Protocols {
         Rule(Key(state = Some(SCLK_TRAIL), timerZero = Some(1), cntZero = Some(1)),
              Act(CS_HOLD, outB = idleClk, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
              name = s"spi${modeId}_last_push"),
-        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1), txValid = Some(1)),
+             Act(SCLK_LEAD, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg,
+                 sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+             name = s"spi${modeId}_next_byte"),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1), txValid = Some(0)),
              Act(IDLE, outC = OutCOp.Drive1),
              name = s"spi${modeId}_cs_release")
       )
@@ -125,7 +134,10 @@ object Protocols {
              Act(CS_HOLD, outA = OutOp.Hold, outB = idleClk,
                  timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
              name = s"spi${modeId}_last_push"),
-        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1)),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1), txValid = Some(1)),
+             Act(SCLK_LEAD, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+             name = s"spi${modeId}_next_byte"),
+        Rule(Key(state = Some(CS_HOLD), timerZero = Some(1), txValid = Some(0)),
              Act(IDLE, outC = OutCOp.Drive1),
              name = s"spi${modeId}_cs_release")
       )
@@ -137,78 +149,115 @@ object Protocols {
   }
 
   /**
-   * I2C Master 1-byte TX transaction (START -> 8 data bits -> ACK sample -> STOP).
-   * Uses true open-drain (odMask on SDA=outA/inA, SCL=outB/inB) and supports slave clock stretching!
-   * T0 = quarter/half low period, T1 >= 4 cycles (respects 2-FF sync self-readback window).
-   * Pushes 1 byte to RX FIFO holding {7'b0, ack_bit} (0=ACK, 1=NACK).
+   * 24-Rule I2C Master write (2x24 ganged, open drain on SDA = outA/inA and SCL = outB/inB, MSB first).
+   * START, then every byte in the TX FIFO with the slave's ACK checked after each, then STOP once the FIFO
+   * is empty, so a register write (address, register, data...) is one transaction. On a NACK it raises the
+   * host IRQ, drops everything left in the TX FIFO and sends STOP. Nothing goes to the RX FIFO.
+   * SCL low is 2 * (T0 + 1) cycles with SDA changing halfway; SCL high is at least T1 + 1 + T0 + 1 cycles and
+   * waits for SCL to read high, so slaves can stretch any bit. START hold, STOP setup and the bus-free time
+   * after STOP are each 2 * (T0 + 1) cycles, counted with outC as a phase bit (phaseKeyMode: Key[16] = outC),
+   * so a T0 that meets UM10204's tLOW meets them too. Lines are released with HiZ; data bits use DriveSrBit,
+   * so the open-drain mask is still needed. Requires odMask = 0x03, msbFirst = 1, nCfg = 7,
+   * OffMatchMode = 0x08, T1 >= 4.
    */
   def i2cMasterTxRules(): Seq[Rule] = {
-    val IDLE         = 0
-    val START_HOLD   = 1
-    val BIT_LOW      = 2
-    val BIT_SETUP    = 3
-    val BIT_WAIT_SCL = 4
-    val BIT_HIGH     = 5
-    val ACK_LOW      = 6
-    val ACK_SETUP    = 7
-    val ACK_WAIT_SCL = 8
-    val ACK_HIGH     = 9
-    val STOP_1       = 10
-    val STOP_2       = 11
+    val IDLE          = 0
+    val START_HOLD    = 1
+    val SCL_LO        = 2
+    val BIT_LOW       = 3
+    val BIT_WAIT_SCL  = 4
+    val BIT_HIGH      = 5
+    val ACK_SCL_LO    = 6
+    val ACK_LOW       = 7
+    val ACK_WAIT_SCL  = 8
+    val ACK_HIGH      = 9
+    val STOP_0        = 10
+    val STOP_1        = 11
+    val STOP_WAIT_SCL = 12
+    val STOP_SETUP    = 13
+    val BUS_FREE      = 14
+    val NACK_DRAIN    = 15
 
     Seq(
-      // Idle: release SDA=1, SCL=1; start when tx_valid=1
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
-           Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT0,
+           Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.HiZ, outC = OutCOp.Drive0, timer = TimerOp.LoadT0,
                cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
            name = "i2c_start"),
       Rule(Key(state = Some(IDLE)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0),
            name = "i2c_idle"),
-      // START hold -> pull SCL low, drive first bit on SDA
-      Rule(Key(state = Some(START_HOLD), timerZero = Some(1)),
-           Act(BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
-           name = "i2c_scl_fall_start"),
-      // Hold SCL low for T0, then release SCL (wait T1 >= 4 cycles before sampling SCL for stretch)
+      // START hold: two T0 periods with SDA low and SCL high
+      Rule(Key(state = Some(START_HOLD), timerZero = Some(1), sameBit = Some(0)),
+           Act(START_HOLD, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "i2c_start_hold_2"),
+      Rule(Key(state = Some(START_HOLD), timerZero = Some(1), sameBit = Some(1)),
+           Act(SCL_LO, outB = OutOp.Drive0, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "i2c_start_scl_fall"),
+      // Data bit: SCL low for T0+1, SDA changes, SCL low for T0+1 more, release SCL and wait for it to read high
+      Rule(Key(state = Some(SCL_LO), timerZero = Some(1)),
+           Act(BIT_LOW, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
+           name = "i2c_bit_sda_set"),
       Rule(Key(state = Some(BIT_LOW), timerZero = Some(1)),
-           Act(BIT_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(BIT_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "i2c_bit_scl_rel"),
-      Rule(Key(state = Some(BIT_SETUP), timerZero = Some(1)),
-           Act(BIT_WAIT_SCL, timer = TimerOp.Pause),
-           name = "i2c_bit_sync_wait"),
-      // Clock stretching: pause here until external SCL (inB) reads 1
-      Rule(Key(state = Some(BIT_WAIT_SCL), inB = Some(1)),
+      Rule(Key(state = Some(BIT_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(BIT_HIGH, timer = TimerOp.LoadT0),
            name = "i2c_bit_scl_high"),
-      // After SCL high for T0: next bit or ACK phase
       Rule(Key(state = Some(BIT_HIGH), timerZero = Some(1), cntZero = Some(0)),
-           Act(BIT_LOW, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
-               cnt = CntOp.Dec, sr = SrOp.Shift),
+           Act(SCL_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "i2c_next_bit"),
       Rule(Key(state = Some(BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
-           Act(ACK_LOW, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
-           name = "i2c_ack_phase"),
-      // ACK cycle: release SCL, wait T1, wait for stretch, sample SDA into sr + push RX
+           Act(ACK_SCL_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "i2c_ack_scl_fall"),
+      // ACK bit: release SDA while SCL is low, then clock it like a data bit and sample SDA at the end
+      Rule(Key(state = Some(ACK_SCL_LO), timerZero = Some(1)),
+           Act(ACK_LOW, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "i2c_ack_sda_rel"),
       Rule(Key(state = Some(ACK_LOW), timerZero = Some(1)),
-           Act(ACK_SETUP, outB = OutOp.Drive1, timer = TimerOp.LoadT1),
+           Act(ACK_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "i2c_ack_scl_rel"),
-      Rule(Key(state = Some(ACK_SETUP), timerZero = Some(1)),
-           Act(ACK_WAIT_SCL, timer = TimerOp.Pause),
-           name = "i2c_ack_sync_wait"),
-      Rule(Key(state = Some(ACK_WAIT_SCL), inB = Some(1)),
+      Rule(Key(state = Some(ACK_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
            Act(ACK_HIGH, timer = TimerOp.LoadT0),
            name = "i2c_ack_scl_high"),
-      Rule(Key(state = Some(ACK_HIGH), timerZero = Some(1)),
-           Act(STOP_1, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
-               sr = SrOp.Shift, fifo = FifoOp.PushRx),
-           name = "i2c_ack_sample_stop1"),
-      // STOP: SCL rises first, then SDA rises
+      Rule(Key(state = Some(ACK_HIGH), timerZero = Some(1), inA = Some(0), txValid = Some(1)),
+           Act(SCL_LO, outB = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
+           name = "i2c_next_byte"),
+      Rule(Key(state = Some(ACK_HIGH), timerZero = Some(1), inA = Some(0), txValid = Some(0)),
+           Act(STOP_0, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "i2c_last_byte_stop"),
+      Rule(Key(state = Some(ACK_HIGH), timerZero = Some(1), inA = Some(1)),
+           Act(NACK_DRAIN, outB = OutOp.Drive0, timer = TimerOp.LoadT0, evOut = EvOutOp.FireHostIrq),
+           name = "i2c_nack_abort"),
+      // STOP: SDA low while SCL is low, release SCL, wait for it to read high, two T0 periods, release SDA
+      Rule(Key(state = Some(STOP_0), timerZero = Some(1)),
+           Act(STOP_1, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "i2c_stop_sda_low"),
       Rule(Key(state = Some(STOP_1), timerZero = Some(1)),
-           Act(STOP_2, outA = OutOp.Drive0, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(STOP_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "i2c_stop_scl_rel"),
+      Rule(Key(state = Some(STOP_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
+           Act(STOP_SETUP, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
            name = "i2c_stop_scl_high"),
-      Rule(Key(state = Some(STOP_2), timerZero = Some(1)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive1),
-           name = "i2c_stop_done")
+      Rule(Key(state = Some(STOP_SETUP), timerZero = Some(1), sameBit = Some(0)),
+           Act(STOP_SETUP, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "i2c_stop_setup_2"),
+      Rule(Key(state = Some(STOP_SETUP), timerZero = Some(1), sameBit = Some(1)),
+           Act(BUS_FREE, outA = OutOp.HiZ, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "i2c_stop_sda_rise"),
+      // Bus free time before the next START
+      Rule(Key(state = Some(BUS_FREE), timerZero = Some(1), sameBit = Some(0)),
+           Act(BUS_FREE, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "i2c_bus_free_2"),
+      Rule(Key(state = Some(BUS_FREE), timerZero = Some(1), sameBit = Some(1)),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0),
+           name = "i2c_stop_done"),
+      // NACK: drop the rest of the TX FIFO (SCL held low), then STOP
+      Rule(Key(state = Some(NACK_DRAIN), txValid = Some(1)),
+           Act(NACK_DRAIN, fifo = FifoOp.PopTx),
+           name = "i2c_nack_drain"),
+      Rule(Key(state = Some(NACK_DRAIN), txValid = Some(0)),
+           Act(STOP_0, timer = TimerOp.LoadT0),
+           name = "i2c_nack_stop")
     )
   }
 
@@ -335,82 +384,132 @@ object Protocols {
   }
 
   /**
-   * 1-Wire Open-Drain Master TX (Reset + Presence Sample -> 1-Byte LSB-first Write).
-   * Pushes presence sample byte to RX FIFO (bit 7 = sampled bus: 0x00=present, 0x80=absent).
+   * 12-Rule 1-Wire Open-Drain Master (1x12; outA/inA = the bus with the open-drain mask on, LSB first).
+   * Each batch of bytes in the TX FIFO is one transaction: a reset, a presence check, then one slot per bit
+   * for every byte until the FIFO is empty. The RX FIFO gets a presence byte first (0x00 = a device answered,
+   * 0x80 = nobody), then one byte per byte sent, as sampled on the bus: the byte itself for a write, the
+   * device's answer for a read (send 0xFF; a read slot is a write-1 slot).
+   * Timing, with T0 + 1 = short time (6 us), T1 + 1 = long time (70 us) and aux_cfg = 6:
+   *   reset low (aux_cfg + 1)(T1 + 1) = 490 us; presence sampled T1 + 1 = 70 us after release; then
+   *   (aux_cfg + 1)(T1 + 1) = 490 us of recovery. Each slot is low for T0 + 1 (write 1 or read) or
+   *   2(T0 + 1) + T1 + 1 (write 0), samples the bus 2(T0 + 1) = 12 us after it starts, and lasts
+   *   3(T0 + 1) + T1 + 1 = 88 us with T0 + 1 of recovery. At 50 MHz: T0 = 299, T1 = 3499.
+   * REC (4) and SLOT_REC (5) share the rules that start a byte or end the batch (stateMask 0x1E): cnt is
+   * cleared at the reset and aux is 0 after the recovery, so both states look alike at a byte boundary.
    */
   def oneWireMasterTxRules(): Seq[Rule] = {
-    val IDLE          = 0
-    val RST_LO        = 1
-    val RST_PRES_WAIT = 2
-    val RST_REC       = 3
-    val SLOT_LO       = 4
-    val SLOT_BODY     = 5
-    val SLOT_REC      = 6
+    val IDLE        = 0
+    val RST_LO      = 1
+    val PRES_WAIT   = 2
+    val SLOT_LO     = 3
+    val RST_REC     = 4
+    val SLOT_REC    = 5
+    val SLOT_SAMPLE = 6
+    val SLOT_REST   = 7
     Seq(
+      // Reset: low for (aux_cfg + 1) long times. cnt is cleared and sr zeroed (the timer is 0 in IDLE)
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
-           Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg, cnt = CntOp.Clear,
+               sr = SrOp.LoadTimerLo),
            name = "ow_reset_start"),
-      Rule(Key(state = Some(IDLE)),
-           Act(IDLE, outA = OutOp.HiZ),
-           name = "ow_idle"),
       Rule(Key(state = Some(RST_LO), timerZero = Some(1), auxZero = Some(0)),
-           Act(RST_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           Act(RST_LO, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
            name = "ow_reset_hold"),
       Rule(Key(state = Some(RST_LO), timerZero = Some(1), auxZero = Some(1)),
-           Act(RST_PRES_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
-           name = "ow_reset_rel"),
-      Rule(Key(state = Some(RST_PRES_WAIT), timerZero = Some(1)),
-           Act(RST_REC, outA = OutOp.HiZ, timer = TimerOp.LoadT0, sr = SrOp.Shift, fifo = FifoOp.PushRx),
-           name = "ow_sample_presence"),
-      Rule(Key(state = Some(RST_REC), timerZero = Some(1), txValid = Some(1)),
-           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
-           name = "ow_start_byte"),
-      Rule(Key(state = Some(RST_REC), timerZero = Some(1)),
-           Act(IDLE, outA = OutOp.HiZ),
-           name = "ow_abort_empty"),
-      Rule(Key(state = Some(SLOT_LO), timerZero = Some(1), srBit = Some(1)),
-           Act(SLOT_BODY, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
-           name = "ow_write1_rel"),
-      Rule(Key(state = Some(SLOT_LO), timerZero = Some(1), srBit = Some(0)),
-           Act(SLOT_BODY, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
-           name = "ow_write0_hold"),
-      Rule(Key(state = Some(SLOT_BODY), timerZero = Some(1)),
-           Act(SLOT_REC, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
-           name = "ow_slot_rec"),
+           Act(PRES_WAIT, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
+           name = "ow_reset_release"),
+      // Presence: shift the bus into sr bit 7 and push it (0x00 = present, 0x80 = nobody), then recover
+      Rule(Key(state = Some(PRES_WAIT), timerZero = Some(1)),
+           Act(RST_REC, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ow_presence_sample"),
+      Rule(Key(state = Some(RST_REC), timerZero = Some(1), auxZero = Some(0)),
+           Act(RST_REC, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
+           name = "ow_reset_recover"),
+      // Slot: low for a short time, then the bit (a 1 or a read releases the bus, a 0 keeps it low)
+      Rule(Key(state = Some(SLOT_LO), timerZero = Some(1)),
+           Act(SLOT_SAMPLE, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
+           name = "ow_slot_bit"),
+      // Sample the bus another short time later; the last bit of a byte pushes it
+      Rule(Key(state = Some(SLOT_SAMPLE), timerZero = Some(1), cntZero = Some(0)),
+           Act(SLOT_REST, timer = TimerOp.LoadT1, sr = SrOp.Shift),
+           name = "ow_sample"),
+      Rule(Key(state = Some(SLOT_SAMPLE), timerZero = Some(1), cntZero = Some(1)),
+           Act(SLOT_REST, timer = TimerOp.LoadT1, sr = SrOp.Shift, fifo = FifoOp.PushRx),
+           name = "ow_sample_push"),
+      Rule(Key(state = Some(SLOT_REST), timerZero = Some(1)),
+           Act(SLOT_REC, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "ow_slot_release"),
       Rule(Key(state = Some(SLOT_REC), timerZero = Some(1), cntZero = Some(0)),
-           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec),
+           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.Dec),
            name = "ow_next_bit"),
-      Rule(Key(state = Some(SLOT_REC), timerZero = Some(1), cntZero = Some(1)),
+      // At a byte boundary (after the reset's recovery or a byte's last slot): next byte, or done
+      Rule(Key(state = Some(RST_REC), stateMask = Some(0x1e), timerZero = Some(1), auxZero = Some(1), cntZero = Some(1),
+               txValid = Some(1)),
+           Act(SLOT_LO, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx,
+               cnt = CntOp.LoadNCfg),
+           name = "ow_next_byte"),
+      Rule(Key(state = Some(RST_REC), stateMask = Some(0x1e), timerZero = Some(1), auxZero = Some(1), cntZero = Some(1),
+               txValid = Some(0)),
            Act(IDLE, outA = OutOp.HiZ),
            name = "ow_done")
     )
   }
 
-  /** PS/2 Synchronous Device-to-Host Frame RX (inA=DATA, inB=PS2_CLK falling-edge sampled, LSB-first, stop-bit check). */
+  /**
+   * 12-Rule PS/2 Device-to-Host Frame RX (inA = DATA, inB = PS2_CLK sampled on its falling edge, LSB first).
+   * Checks the start bit, odd parity and the stop bit: a good frame pushes its byte; a parity or stop-bit error
+   * drops it and raises the host IRQ. Every falling edge restarts a T0 + 1 cycle timeout, and a frame that stops
+   * part way (a lost clock edge, a glitch) times out back to IDLE with the IRQ, so the next frame starts clean.
+   * The running parity of the data bits is kept in outC (phaseKeyMode: Key[16] = outC); outC isn't a PS/2 line.
+   * Requires msbFirst = 0, nCfg = 7, OffMatchMode = 0x08, T0 + 1 longer than a clock period (200 us: T0 = 9999
+   * at 50 MHz).
+   */
   def ps2RxRules(): Seq[Rule] = {
     val IDLE   = 0
-    val DATA   = 1
-    val PARITY = 2
-    val STOP   = 3
+    val STOP   = 4
+    val PARITY = 5
+    val DATA   = 6
     Seq(
       Rule(Key(state = Some(IDLE), inBFall = Some(1), inA = Some(0)),
-           Act(DATA, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+           Act(DATA, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg),
            name = "ps2_start"),
-      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(0)),
-           Act(DATA, timer = TimerOp.Pause, cnt = CntOp.Dec, sr = SrOp.Shift),
-           name = "ps2_data_bit"),
-      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(1)),
-           Act(PARITY, timer = TimerOp.Pause, sr = SrOp.Shift),
-           name = "ps2_data_last"),
-      Rule(Key(state = Some(PARITY), inBFall = Some(1)),
-           Act(STOP, timer = TimerOp.Pause),
-           name = "ps2_parity"),
+      // Data bits: shift in, and flip the parity in outC on every 1
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(0), inA = Some(0)),
+           Act(DATA, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ps2_data_0"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(0), inA = Some(1), sameBit = Some(0)),
+           Act(DATA, outC = OutCOp.Drive1, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ps2_data_1_odd"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(0), inA = Some(1), sameBit = Some(1)),
+           Act(DATA, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
+           name = "ps2_data_1_even"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(1), inA = Some(0)),
+           Act(PARITY, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ps2_last_0"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(1), inA = Some(1), sameBit = Some(0)),
+           Act(PARITY, outC = OutCOp.Drive1, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ps2_last_1_odd"),
+      Rule(Key(state = Some(DATA), inBFall = Some(1), cntZero = Some(1), inA = Some(1), sameBit = Some(1)),
+           Act(PARITY, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.Shift),
+           name = "ps2_last_1_even"),
+      // Odd parity: the parity bit must differ from the data bits' parity
+      Rule(Key(state = Some(PARITY), inBFall = Some(1), inA = Some(1), sameBit = Some(0)),
+           Act(STOP, timer = TimerOp.LoadT0),
+           name = "ps2_parity_ok_1"),
+      Rule(Key(state = Some(PARITY), inBFall = Some(1), inA = Some(0), sameBit = Some(1)),
+           Act(STOP, timer = TimerOp.LoadT0),
+           name = "ps2_parity_ok_0"),
       Rule(Key(state = Some(STOP), inBFall = Some(1), inA = Some(1)),
            Act(IDLE, fifo = FifoOp.PushRx),
            name = "ps2_stop_ok"),
-      Rule(Key(state = Some(STOP), inBFall = Some(1), inA = Some(0)),
+      // Any other edge in PARITY (a parity error) or STOP (a stop bit of 0) drops the byte
+      Rule(Key(state = Some(STOP), stateMask = Some(0x1e), inBFall = Some(1)),
            Act(IDLE, evOut = EvOutOp.FireHostIrq),
-           name = "ps2_stop_err")
+           name = "ps2_frame_err"),
+      // No clock edge for T0 + 1 cycles in the middle of a frame
+      Rule(Key(state = Some(STOP), stateMask = Some(0x1c), timerZero = Some(1), inBFall = Some(0)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "ps2_timeout")
     )
   }
 
@@ -656,7 +755,7 @@ object Protocols {
   }
 
   /**
-   * 36-Rule Bidirectional I2C Master across all 4 TCAM banks (1x48 ganged, mergeAll=merge01=merge23=1):
+   * 44-Rule Bidirectional I2C Master across all 4 TCAM banks (1x48 ganged, mergeAll=merge01=merge23=1):
    * Write -> Repeated-START -> Read with Master ACK/NACK and clock stretching.
    *   - auxCfg = 0: Multi-byte Write (START -> all TX FIFO bytes w/ ACK check -> STOP)
    *   - auxCfg > 0: Write-then-Repeated-START Read (START -> TX FIFO bytes -> RSTART -> constCfg[addr+R] ->
@@ -671,6 +770,11 @@ object Protocols {
    * On a slave NACK it raises the host IRQ, discards everything left in the TX FIFO (NACK_DRAIN),
    * including any transfer queued behind this one, then sends STOP. Without the drain, the leftover
    * bytes would start new transfers with a data byte in the address slot.
+   * START hold (tHD;STA), repeated-START setup (tSU;STA), STOP setup (tSU;STO) and the bus-free time
+   * after STOP (tBUF) are each two T0 periods, 2 * (T0 + 1) cycles, the same as SCL's low time. UM10204's
+   * minimum low time is at least as long as all four in every speed mode, so a T0 that meets tLOW meets
+   * them too. The setup times count from when SCL reads high, so they also hold after a stretch. The two
+   * periods are counted with outC as a phase bit (outC only means "address byte" at TX_ACK_HIGH).
    * Requires odMask=0x03, outA=SDA, outB=SCL, msbFirst=1, constCfg=((addr<<1)|1), auxCfg=readLen.
    */
   def i2cMasterBidir1x48Rules(): Seq[Rule] = {
@@ -700,9 +804,11 @@ object Protocols {
     val STOP_1          = 23
     val STOP_WAIT_SCL   = 24
     val NACK_DRAIN      = 25
+    val RSTART_SETUP    = 26
+    val STOP_SETUP      = 27
+    val BUS_FREE        = 28
 
     Seq(
-      // Bank 0 (rules 0..11)
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
            Act(START_HOLD, outA = OutOp.Drive0, outB = OutOp.HiZ, outC = OutCOp.Drive0, timer = TimerOp.LoadT0,
                cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, aux = AuxOp.LoadAuxCfg),
@@ -710,8 +816,11 @@ object Protocols {
       Rule(Key(state = Some(IDLE)),
            Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0),
            name = "bi2c_idle"),
-      Rule(Key(state = Some(START_HOLD), timerZero = Some(1)),
-           Act(TX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+      Rule(Key(state = Some(START_HOLD), timerZero = Some(1), sameBit = Some(0)),
+           Act(START_HOLD, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_start_hold_2"),
+      Rule(Key(state = Some(START_HOLD), timerZero = Some(1), sameBit = Some(1)),
+           Act(TX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_start_scl_fall"),
       Rule(Key(state = Some(TX_SCL_LO), timerZero = Some(1)),
            Act(TX_BIT_LOW, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0),
@@ -743,7 +852,6 @@ object Protocols {
                cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
            name = "bi2c_tx_next_byte"),
 
-      // Bank 1 (rules 12..23)
       Rule(Key(state = Some(TX_ACK_HIGH), timerZero = Some(1), inA = Some(0), sameBit = Some(0), txValid = Some(0), auxZero = Some(0)),
            Act(RSTART_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_tx_to_rstart"),
@@ -763,10 +871,20 @@ object Protocols {
            Act(RSTART_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_rstart_scl_rel"),
       Rule(Key(state = Some(RSTART_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
-           Act(RSTART_HOLD, outA = OutOp.Drive0, outC = OutCOp.Drive1, timer = TimerOp.LoadT0,
+           Act(RSTART_SETUP, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_rstart_scl_high"),
+      Rule(Key(state = Some(RSTART_SETUP), timerZero = Some(1), sameBit = Some(0)),
+           Act(RSTART_SETUP, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_rstart_setup_2"),
+      Rule(Key(state = Some(RSTART_SETUP), timerZero = Some(1), sameBit = Some(1)),
+           Act(RSTART_HOLD, outA = OutOp.Drive0, outC = OutCOp.Drive0, timer = TimerOp.LoadT0,
                cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst, aux = AuxOp.Dec),
            name = "bi2c_rstart_sda_fall"),
-      Rule(Key(state = Some(RSTART_HOLD), timerZero = Some(1)),
+      Rule(Key(state = Some(RSTART_HOLD), timerZero = Some(1), sameBit = Some(0)),
+           Act(RSTART_HOLD, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_rstart_hold_2"),
+      // outC stays 1 from here: the next byte is the read address
+      Rule(Key(state = Some(RSTART_HOLD), timerZero = Some(1), sameBit = Some(1)),
            Act(TX_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "bi2c_rstart_scl_fall"),
       Rule(Key(state = Some(RX_SCL_LO), timerZero = Some(1)),
@@ -783,7 +901,6 @@ object Protocols {
                cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "bi2c_rx_sample_bit"),
 
-      // Bank 2 (rules 24..35)
       Rule(Key(state = Some(RX_BIT_HIGH), timerZero = Some(1), cntZero = Some(1)),
            Act(MACK_SCL_LO, outA = OutOp.Hold, outB = OutOp.Drive0, timer = TimerOp.LoadT0,
                sr = SrOp.Shift, fifo = FifoOp.PushRx),
@@ -814,6 +931,18 @@ object Protocols {
            Act(STOP_WAIT_SCL, outB = OutOp.HiZ, timer = TimerOp.LoadT1),
            name = "bi2c_stop_scl_rel"),
       Rule(Key(state = Some(STOP_WAIT_SCL), timerZero = Some(1), inB = Some(1)),
+           Act(STOP_SETUP, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_stop_scl_high"),
+      Rule(Key(state = Some(STOP_SETUP), timerZero = Some(1), sameBit = Some(0)),
+           Act(STOP_SETUP, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_stop_setup_2"),
+      Rule(Key(state = Some(STOP_SETUP), timerZero = Some(1), sameBit = Some(1)),
+           Act(BUS_FREE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0, timer = TimerOp.LoadT0),
+           name = "bi2c_stop_sda_rise"),
+      Rule(Key(state = Some(BUS_FREE), timerZero = Some(1), sameBit = Some(0)),
+           Act(BUS_FREE, outC = OutCOp.Drive1, timer = TimerOp.LoadT0),
+           name = "bi2c_bus_free_2"),
+      Rule(Key(state = Some(BUS_FREE), timerZero = Some(1), sameBit = Some(1)),
            Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, outC = OutCOp.Drive0),
            name = "bi2c_stop_done"),
       // NACK: drop the rest of this transfer (SCL held low), then STOP
@@ -1054,55 +1183,92 @@ object Protocols {
   }
 
   /**
-   * 12-Rule NEC Infrared Pulse-Distance RX (fits in 1x12 bank, LSB-first).
-   * inA = active-low demodulated IR sensor. T0 validates the 9 ms LOW leader burst,
-   * T1 thresholds short (0) vs long (1) HIGH spaces so SrOp.Shift directly samples
-   * inA=1 at T1 timeout or inA=0 on early falling edge. auxCfg = byte count - 1 (3 for 32-bit NEC).
+   * 21-Rule NEC Infrared Pulse-Distance RX (2x24 ganged, LSB first). inA = active-low demodulated IR sensor.
+   * T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't time the whole
+   * 9 ms). T1 + 1 cycles (about 1.125 ms) separates a 0 space (562 us) from a 1 space (1687 us), and is also the
+   * unit for the other limits: after the leader, a high of under aux_cfg x (T1 + 1) (3.4 ms with aux_cfg = 3)
+   * followed by a short mark is a repeat code (2.25 ms), which raises the host IRQ without pushing anything;
+   * a longer one (4.5 ms) starts a frame, whose aux_cfg + 1 bytes are pushed with the IRQ after the last.
+   * A mark longer than T1 + 1, a space longer than 2(T1 + 1) or a leader space longer than (aux_cfg + 2)(T1 + 1)
+   * drops back to IDLE, so a cut-off frame or noise can't leave the receiver out of step.
    */
   def necIrRxRules(): Seq[Rule] = {
-    val IDLE       = 0
-    val LEAD_CHK   = 1
-    val LEAD_GAP   = 2
-    val MARK       = 3
-    val SPACE_WAIT = 4
-    val SPACE_1    = 5
+    val IDLE        = 0
+    val LEAD_CHK    = 1
+    val LEAD_LOW    = 2
+    val REPEAT_MARK = 3
+    val LEAD_SPACE  = 4
+    val LEAD_LONG   = 5
+    val MARK        = 6
+    val SPACE_WAIT  = 7
+    val SPACE_1     = 8
     Seq(
+      // Leader: low for at least T0 + 1 cycles, then time the high that follows in T1 periods (aux counts them)
       Rule(Key(state = Some(IDLE), inAFall = Some(1)),
-           Act(LEAD_CHK, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           Act(LEAD_CHK, timer = TimerOp.LoadT0),
            name = "nec_lead_start"),
       Rule(Key(state = Some(LEAD_CHK), inA = Some(1)),
            Act(IDLE),
            name = "nec_lead_glitch_reject"),
       Rule(Key(state = Some(LEAD_CHK), timerZero = Some(1), inA = Some(0)),
-           Act(LEAD_GAP, timer = TimerOp.Pause),
+           Act(LEAD_LOW, timer = TimerOp.Pause),
            name = "nec_lead_valid"),
-      Rule(Key(state = Some(LEAD_GAP), inAFall = Some(1)),
-           Act(MARK, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg),
+      Rule(Key(state = Some(LEAD_LOW), inARise = Some(1)),
+           Act(LEAD_SPACE, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
+           name = "nec_lead_space"),
+      Rule(Key(state = Some(LEAD_SPACE), inAFall = Some(1), auxZero = Some(0)),
+           Act(REPEAT_MARK, timer = TimerOp.LoadT1),
+           name = "nec_repeat_code"),
+      Rule(Key(state = Some(LEAD_SPACE), stateMask = Some(0x1e), inAFall = Some(1), auxZero = Some(1)),
+           Act(MARK, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
            name = "nec_first_mark"),
+      Rule(Key(state = Some(LEAD_SPACE), timerZero = Some(1), auxZero = Some(0), inAFall = Some(0)),
+           Act(LEAD_SPACE, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
+           name = "nec_lead_space_count"),
+      Rule(Key(state = Some(LEAD_SPACE), timerZero = Some(1), auxZero = Some(1), inAFall = Some(0)),
+           Act(LEAD_LONG, timer = TimerOp.LoadT1),
+           name = "nec_lead_space_long"),
+      Rule(Key(state = Some(LEAD_LONG), timerZero = Some(1), inAFall = Some(0)),
+           Act(IDLE),
+           name = "nec_lead_space_timeout"),
+      // Repeat code: the short mark after a 2.25 ms space
+      Rule(Key(state = Some(REPEAT_MARK), inARise = Some(1)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "nec_repeat_done"),
+      Rule(Key(state = Some(REPEAT_MARK), timerZero = Some(1), inARise = Some(0)),
+           Act(IDLE),
+           name = "nec_repeat_timeout"),
+      // Bits: a 562 us mark, then the space decides 0 (falls before T1 runs out) or 1
       Rule(Key(state = Some(MARK), inARise = Some(1)),
            Act(SPACE_WAIT, timer = TimerOp.LoadT1),
            name = "nec_space_start"),
+      Rule(Key(state = Some(MARK), timerZero = Some(1), inARise = Some(0)),
+           Act(IDLE),
+           name = "nec_mark_timeout"),
       Rule(Key(state = Some(SPACE_WAIT), inAFall = Some(1), cntZero = Some(0)),
-           Act(MARK, timer = TimerOp.Pause, cnt = CntOp.Dec, sr = SrOp.Shift),
+           Act(MARK, timer = TimerOp.LoadT1, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "nec_bit0_mid"),
       Rule(Key(state = Some(SPACE_WAIT), inAFall = Some(1), cntZero = Some(1), auxZero = Some(0)),
-           Act(MARK, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
+           Act(MARK, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
            name = "nec_bit0_byte"),
       Rule(Key(state = Some(SPACE_WAIT), inAFall = Some(1), cntZero = Some(1), auxZero = Some(1)),
            Act(IDLE, sr = SrOp.Shift, fifo = FifoOp.PushRx, evOut = EvOutOp.FireHostIrq),
            name = "nec_bit0_done"),
       Rule(Key(state = Some(SPACE_WAIT), timerZero = Some(1), inA = Some(1)),
-           Act(SPACE_1, timer = TimerOp.Pause, sr = SrOp.Shift),
+           Act(SPACE_1, timer = TimerOp.LoadT1, sr = SrOp.Shift),
            name = "nec_bit1_latched"),
       Rule(Key(state = Some(SPACE_1), inAFall = Some(1), cntZero = Some(0)),
-           Act(MARK, timer = TimerOp.Pause, cnt = CntOp.Dec),
+           Act(MARK, timer = TimerOp.LoadT1, cnt = CntOp.Dec),
            name = "nec_bit1_mid"),
       Rule(Key(state = Some(SPACE_1), inAFall = Some(1), cntZero = Some(1), auxZero = Some(0)),
-           Act(MARK, timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
+           Act(MARK, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, fifo = FifoOp.PushRx, aux = AuxOp.Dec),
            name = "nec_bit1_byte"),
       Rule(Key(state = Some(SPACE_1), inAFall = Some(1), cntZero = Some(1), auxZero = Some(1)),
            Act(IDLE, fifo = FifoOp.PushRx, evOut = EvOutOp.FireHostIrq),
-           name = "nec_bit1_done")
+           name = "nec_bit1_done"),
+      Rule(Key(state = Some(SPACE_1), timerZero = Some(1), inAFall = Some(0)),
+           Act(IDLE),
+           name = "nec_space_timeout")
     )
   }
 
@@ -1356,9 +1522,13 @@ object Protocols {
   }
 
   /**
-   * 14-Rule USB-LS NRZI Decode + 6-Ones Bit-Unstuffing RX (fits in 2x24 ganged banks).
+   * 16-Rule USB-LS NRZI Decode + 6-Ones Bit-Unstuffing RX (fits in 2x24 ganged banks).
    * Requires msbFirst=0, srEqMode=1, nrziRxMode=1 (OffMatchMode=0x05), constCfg=0x80 (SYNC), nCfg=7, auxCfg=5,
    * T0 = cell_cycles - 1 (bit spacing), T1 = (cell_cycles / 2) - 1 (half-cell initial lock).
+   * It only sees one line, so the end of packet shows up as a seventh 1 in a row. The EOP and the idle J
+   * after it always decode as two bits and then six 1s, which fill exactly one byte after the last real
+   * one. So a byte that ends on a sixth 1 is held back until the next bit: a stuffed 0 means it was data
+   * and it's pushed; a seventh 1 means it was the end of packet and it's dropped.
    */
   def usbNrziUnstuffRx2x24Rules(): Seq[Rule] = {
     val IDLE         = 0
@@ -1367,6 +1537,7 @@ object Protocols {
     val SYNC_WAIT    = 3
     val DATA_BIT     = 4
     val UNSTUFF_WAIT = 5
+    val UNSTUFF_PUSH = 6
     Seq(
       Rule(Key(state = Some(IDLE), inAFall = Some(1)),
            Act(SYNC_SAMPLE, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg),
@@ -1404,15 +1575,22 @@ object Protocols {
            Act(UNSTUFF_WAIT, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "urx_sixth_one_mid"),
       Rule(Key(state = Some(DATA_BIT), timerZero = Some(1), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1)),
-           Act(UNSTUFF_WAIT, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
-           name = "urx_sixth_one_push"),
+           Act(UNSTUFF_PUSH, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift),
+           name = "urx_sixth_one_hold"),
 
       Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), sameBit = Some(0)),
            Act(DATA_BIT, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
            name = "urx_drop_stuffed_zero"),
       Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), sameBit = Some(1)),
            Act(IDLE, evOut = EvOutOp.FireHostIrq),
-           name = "urx_eop_done")
+           name = "urx_eop_done"),
+      // A byte that ended on a sixth 1: push it if a stuffed 0 follows, drop it at the end of packet
+      Rule(Key(state = Some(UNSTUFF_PUSH), timerZero = Some(1), sameBit = Some(0)),
+           Act(DATA_BIT, timer = TimerOp.LoadT0, fifo = FifoOp.PushRx, aux = AuxOp.LoadAuxCfg),
+           name = "urx_push_after_stuff"),
+      Rule(Key(state = Some(UNSTUFF_PUSH), timerZero = Some(1), sameBit = Some(1)),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           name = "urx_eop_drop_tail")
     )
   }
 
@@ -1515,9 +1693,13 @@ object Protocols {
   }
 
   /**
-   * 16-Rule Event-Triggered USB-LS Differential NRZI + 6-Ones Bit-Stuffing TX (fits in 2x24 ganged banks).
-   * outA = D- (idle 1 = J), outB = D+ (idle 0 = J). Triggered on evIn == 1 (set evIn0Sel=rx_ev0, evIn1Sel=unused),
-   * T0 = bit_cell - 2, T1 = 2 * bit_cell - 1 (true 2-bit SE0 EOP), auxCfg = 5, nCfg = 7, msbFirst = 0.
+   * 18-Rule Event-Triggered USB-LS Differential NRZI + 6-Ones Bit-Stuffing TX (fits in 2x24 ganged banks).
+   * outA = D- (J = 1), outB = D+ (J = 0). Triggered on event input 0 (evIn1 is ignored), T0 = bit_cell - 2,
+   * T1 = 2 * bit_cell - 1 (true 2-bit SE0 EOP), auxCfg = 5, nCfg = 7, msbFirst = 0.
+   * Both lines are released (HiZ) while idle, so the pins can be shared with a receiver: the device's pull-up
+   * holds J. On the trigger it waits T1 + 1 cycles (two bit times, USB's minimum inter-packet delay, counted from
+   * the event at the end of the host's EOP), drives J for a cycle, sends SYNC and the bytes, then a 2-bit SE0,
+   * one bit of driven J, and releases the lines.
    */
   def usbLsDiffTx2x24Rules(): Seq[Rule] = {
     val IDLE            = 0
@@ -1529,14 +1711,19 @@ object Protocols {
     val STUFF_LAST      = 6
     val LAST_STUFF_WAIT = 7
     val EOP_WAIT        = 8
+    val TURNAROUND      = 9
+    val EOP_J           = 10
     Seq(
       Rule(Key(state = Some(IDLE), evIn = Some(1), evInMask = Some(1), txValid = Some(1)),
-           Act(PREP_BIT, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.Pause,
+           Act(TURNAROUND, outA = OutOp.HiZ, outB = OutOp.HiZ, timer = TimerOp.LoadT1,
                sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
            name = "utxd_start"),
       Rule(Key(state = Some(IDLE)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0),
-           name = "utxd_idle_j"),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ),
+           name = "utxd_idle_released"),
+      Rule(Key(state = Some(TURNAROUND), timerZero = Some(1)),
+           Act(PREP_BIT, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.Pause),
+           name = "utxd_drive_j"),
       Rule(Key(state = Some(PREP_BIT), srBit = Some(0)),
            Act(BIT_WAIT, outA = OutOp.Toggle, outB = OutOp.Toggle, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
            name = "utxd_tx_zero"),
@@ -1577,7 +1764,10 @@ object Protocols {
            Act(EOP_WAIT, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
            name = "utxd_last_stuff_eop"),
       Rule(Key(state = Some(EOP_WAIT), timerZero = Some(1)),
-           Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0, evOut = EvOutOp.FireHostIrq),
+           Act(EOP_J, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "utxd_eop_j"),
+      Rule(Key(state = Some(EOP_J), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.HiZ, outB = OutOp.HiZ, evOut = EvOutOp.FireHostIrq),
            name = "utxd_eop_done")
     )
   }
@@ -1702,10 +1892,12 @@ object Protocols {
   }
 
   /**
-   * 31-Rule CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Arbitration + 12-Bit Bus-Idle Monitor (1x48 mode).
+   * 37-Rule CAN 2.0A Open-Drain TX + 5-Same-Bit Stuffing + Arbitration + 12-Bit Bus-Idle Monitor (1x48 mode).
    * Requires odMask on outA/inA, msbFirst=1, nrziRxMode=1 (OffMatchMode=0x04 so AuxOp.LoadAuxCfg snapshots
    * lastSampledBit without shifting sr), nCfg=7, auxCfg=3 (5 consecutive identical bits), T0 >= 3, T1 >= 3.
    * Waits 12 consecutive recessive bit times before SOF and drains remaining TX FIFO bytes cleanly on arb loss.
+   * When the last bit of the last byte completes a run of five, a final stuff bit goes out before the
+   * bus is released (ISO 11898 stuffs through the end of the CRC sequence).
    */
   def can20aTxArb1x48Rules(): Seq[Rule] = {
     val IDLE             = 0
@@ -1724,6 +1916,9 @@ object Protocols {
     val BUS_IDLE_A1      = 13
     val BUS_IDLE_B0      = 14
     val BUS_IDLE_B1      = 15
+    val FINAL_STUFF      = 16
+    val FINAL_REC_SAMPLE = 17
+    val FINAL_DOM_SAMPLE = 18
     Seq(
       // ISO 11898 12-bit continuous recessive bus-idle monitor (states 12..15 matched via stateMask=0x1C)
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
@@ -1793,6 +1988,9 @@ object Protocols {
       Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(1)),
            Act(SEG2_STUFF, timer = TimerOp.AutoDec, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
            name = "can_fifth_next_byte"),
+      Rule(Key(state = Some(BIT_CHECK), sameBit = Some(1), auxZero = Some(1), cntZero = Some(1), txValid = Some(0)),
+           Act(FINAL_STUFF, timer = TimerOp.AutoDec),
+           name = "can_fifth_last"),
       Rule(Key(state = Some(BIT_CHECK), cntZero = Some(1), txValid = Some(0)),
            Act(EOF_WAIT, timer = TimerOp.AutoDec),
            name = "can_eof_all"),
@@ -1812,6 +2010,23 @@ object Protocols {
       Rule(Key(state = Some(STUFF_DOM_SAMPLE), timerZero = Some(1)),
            Act(SEG2_NEXT, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
            name = "can_stuff_dom_ok"),
+
+      // Stuff bit after the last data bit: same checks as a mid-frame stuff bit, then end of frame
+      Rule(Key(state = Some(FINAL_STUFF), timerZero = Some(1), inA = Some(0)),
+           Act(FINAL_REC_SAMPLE, outA = OutOp.HiZ, timer = TimerOp.LoadT0),
+           name = "can_final_stuff_rec"),
+      Rule(Key(state = Some(FINAL_STUFF), timerZero = Some(1), inA = Some(1)),
+           Act(FINAL_DOM_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
+           name = "can_final_stuff_dom"),
+      Rule(Key(state = Some(FINAL_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
+           Act(ARB_DRAIN, outA = OutOp.HiZ, evOut = EvOutOp.FireEv0),
+           name = "can_final_stuff_err"),
+      Rule(Key(state = Some(FINAL_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
+           Act(EOF_WAIT, timer = TimerOp.LoadT1),
+           name = "can_final_stuff_rec_ok"),
+      Rule(Key(state = Some(FINAL_DOM_SAMPLE), timerZero = Some(1)),
+           Act(EOF_WAIT, timer = TimerOp.LoadT1),
+           name = "can_final_stuff_dom_ok"),
 
       Rule(Key(state = Some(EOF_WAIT), timerZero = Some(1)),
            Act(EOF_REL, outA = OutOp.HiZ, timer = TimerOp.LoadT1),
@@ -2186,9 +2401,11 @@ object Protocols {
   }
 
   /**
-   * 12-Rule Modbus RTU 8N1 UART TX with Hardware Reflected CRC-16 (fits in 1x12 bank).
+   * 12-Rule Modbus RTU UART TX with Hardware Reflected CRC-16 (fits in 1x12 bank).
    * Requires crcReflect=1, crcInitOnes=1, crcXorout=0 (CrcCtrl=0x05), crcPoly=0xA001,
    * msbFirst=0, nCfg=7, auxCfg=1 (2 CRC bytes: Lo then Hi).
+   * Start and data bits last T0 + 1 cycles, the stop bits T1 + 1 together: T1 = 2 x bit - 1 gives the 8N2
+   * framing Modbus RTU asks for when there's no parity bit; T1 = T0 gives 8N1.
    */
   def modbusCrc16TxRules(): Seq[Rule] = {
     val IDLE      = 0
@@ -2213,7 +2430,7 @@ object Protocols {
            Act(DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift, crc = CrcOp.StepSrBit),
            name = "mb_next_bit"),
       Rule(Key(state = Some(DATA), timerZero = Some(1), cntZero = Some(1)),
-           Act(STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
            name = "mb_stop"),
       Rule(Key(state = Some(STOP), timerZero = Some(1), txValid = Some(1)),
            Act(START, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
@@ -2228,7 +2445,7 @@ object Protocols {
            Act(CRC_DATA, outA = OutOp.DriveSrBit, timer = TimerOp.LoadT0, cnt = CntOp.Dec, sr = SrOp.Shift),
            name = "mb_crc_bit"),
       Rule(Key(state = Some(CRC_DATA), timerZero = Some(1), cntZero = Some(1)),
-           Act(CRC_STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT0),
+           Act(CRC_STOP, outA = OutOp.Drive1, timer = TimerOp.LoadT1),
            name = "mb_crc_stop"),
       Rule(Key(state = Some(CRC_STOP), timerZero = Some(1), auxZero = Some(0)),
            Act(CRC_START, outA = OutOp.Drive0, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcHi, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
@@ -2241,7 +2458,7 @@ object Protocols {
 
   /**
    * 24-Rule USB Low-Speed Differential DATA0/DATA1 Packet TX with Hardware Reflected CRC-16/USB
-   * (fits cleanly in 2x24 bank mode, 11 states).
+   * (fits cleanly in 2x24 bank mode, 10 states).
    * Emits SYNC (0x80) -> PID (constCfg, e.g. 0xC3 DATA0) -> TX FIFO payload (1..N bytes) ->
    * 16-bit reflected CRC-16/USB (Lo then Hi) -> 2-bit SE0 EOP -> J idle + Host IRQ, with
    * 6-consecutive-1s NRZI zero-bit stuffing in the payload and CRC bytes. The run of 1s is counted
@@ -2249,13 +2466,15 @@ object Protocols {
    * (low nibble, then its complement) can't reach six 1s, so only a constCfg that isn't a PID could.
    * Requires CrcPoly=0xA001, CrcCtrl=0x07 (initOnes=1, xorout=1, reflect=1),
    * OffMatchMode=0x08 (phaseKeyMode=1: Key[16]=outC), constCfg=PID, nCfg=7, auxCfg=5, msbFirst=0,
-   * T0=bit_cell-2 (31 @ 50 MHz), T1=2*bit_cell-1 (65 @ 50 MHz).
+   * T0=bit_cell-2 (31 @ 50 MHz), T1=bit_cell-1 (32 @ 50 MHz). Every bit lasts T0 + 2 = T1 + 1 cycles: SYNC and
+   * PID bits and the sixth 1 before a stuff bit are timed with T1, the other payload and CRC bits with a
+   * one-cycle decision state plus T0. The last CRC bit is one cycle shorter (20 ns at 50 MHz, inside USB's
+   * jitter budget). The SE0 of the EOP is two T1 periods.
    */
   def usbLsDataCrc16Tx2x24Rules(): Seq[Rule] = {
     val IDLE       = 0
     val SYNC_W     = 1
     val PID_W      = 2
-    val PID_DONE   = 3
     val DATA_PREP  = 4
     val DATA_W     = 5
     val DATA_STUFF = 6
@@ -2264,7 +2483,6 @@ object Protocols {
     val CRC_STUFF  = 9
     val EOP_W      = 10
     Seq(
-      // Bank 0 (0..11)
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
            Act(SYNC_W, outA = OutOp.Drive1, outB = OutOp.Drive0, outC = OutCOp.Drive0,
                timer = TimerOp.Pause, cnt = CntOp.LoadNCfg, crc = CrcOp.Reset),
@@ -2274,31 +2492,30 @@ object Protocols {
            name = "udtx_idle_j"),
       Rule(Key(state = Some(SYNC_W), timerZero = Some(1), cntZero = Some(0)),
            Act(SYNC_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
-               timer = TimerOp.LoadT0, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
+               timer = TimerOp.LoadT1, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
            name = "udtx_sync_zero"),
       Rule(Key(state = Some(SYNC_W), timerZero = Some(1), cntZero = Some(1)),
            Act(PID_W, outA = OutOp.Hold, outB = OutOp.Hold,
-               timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst, aux = AuxOp.Dec),
+               timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst, aux = AuxOp.Dec),
            name = "udtx_sync_one"),
       Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(0), cntZero = Some(0)),
            Act(PID_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
-               timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
+               timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.LoadAuxCfg),
            name = "udtx_pid_zero"),
       Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(1), cntZero = Some(0)),
            Act(PID_W, outA = OutOp.Hold, outB = OutOp.Hold,
-               timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.Dec),
+               timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.Dec),
            name = "udtx_pid_one"),
+      // Last PID bit: on to DATA_W with cnt = 0, whose end-of-byte rules load the first payload byte
+      // (or go straight to the CRC for a zero-length packet)
       Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(0), cntZero = Some(1)),
-           Act(PID_DONE, outA = OutOp.Toggle, outB = OutOp.Toggle, outC = OutCOp.Drive0,
-               timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
+           Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
            name = "udtx_pid_end_zero"),
       Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(1), cntZero = Some(1)),
-           Act(PID_DONE, outA = OutOp.Hold, outB = OutOp.Hold, outC = OutCOp.Drive0,
-               timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           Act(DATA_W, outA = OutOp.Hold, outB = OutOp.Hold, outC = OutCOp.Drive0,
+               timer = TimerOp.LoadT0, aux = AuxOp.Dec),
            name = "udtx_pid_end_one"),
-      Rule(Key(state = Some(PID_DONE), timerZero = Some(1)),
-           Act(DATA_PREP, timer = TimerOp.Pause),
-           name = "udtx_pid_done"),
       Rule(Key(state = Some(DATA_PREP), srBit = Some(0)),
            Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
                timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg, crc = CrcOp.StepSrBit),
@@ -2309,10 +2526,9 @@ object Protocols {
            name = "udtx_data_one"),
       Rule(Key(state = Some(DATA_PREP), srBit = Some(1), auxZero = Some(1)),
            Act(DATA_STUFF, outA = OutOp.Hold, outB = OutOp.Hold,
-               timer = TimerOp.LoadT0, crc = CrcOp.StepSrBit),
+               timer = TimerOp.LoadT1, crc = CrcOp.StepSrBit),
            name = "udtx_data_sixth_one"),
 
-      // Bank 1 (12..23)
       Rule(Key(state = Some(DATA_STUFF), timerZero = Some(1)),
            Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
                timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
@@ -2335,7 +2551,7 @@ object Protocols {
                timer = TimerOp.LoadT0, aux = AuxOp.Dec),
            name = "udtx_crc_one"),
       Rule(Key(state = Some(CRC_PREP), srBit = Some(1), auxZero = Some(1)),
-           Act(CRC_STUFF, outA = OutOp.Hold, outB = OutOp.Hold, timer = TimerOp.LoadT0),
+           Act(CRC_STUFF, outA = OutOp.Hold, outB = OutOp.Hold, timer = TimerOp.LoadT1),
            name = "udtx_crc_sixth_one"),
       Rule(Key(state = Some(CRC_STUFF), timerZero = Some(1)),
            Act(CRC_W, outA = OutOp.Toggle, outB = OutOp.Toggle,
@@ -2350,7 +2566,11 @@ object Protocols {
       Rule(Key(state = Some(CRC_W), timerZero = Some(1), cntZero = Some(1), sameBit = Some(1)),
            Act(EOP_W, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT1),
            name = "udtx_eop"),
-      Rule(Key(state = Some(EOP_W), timerZero = Some(1)),
+      // SE0 lasts two T1 periods (2 bit times); outC is 1 on entry and counts the second
+      Rule(Key(state = Some(EOP_W), timerZero = Some(1), sameBit = Some(1)),
+           Act(EOP_W, outC = OutCOp.Drive0, timer = TimerOp.LoadT1),
+           name = "udtx_eop_2"),
+      Rule(Key(state = Some(EOP_W), timerZero = Some(1), sameBit = Some(0)),
            Act(IDLE, outA = OutOp.Drive1, outB = OutOp.Drive0, outC = OutCOp.Drive0, evOut = EvOutOp.FireHostIrq),
            name = "udtx_done")
     )

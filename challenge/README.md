@@ -38,7 +38,7 @@ captures with the rest (`test/check_sigrok.py`).
 | `ir_rc6` | Done | Sends RC-6 frames (mode 0 and mode 6): leader, start bit, mode, double-width toggle bit, Manchester data, 6t of silence | E0 with banks 0+1, 14 rules | T0 = 22221, T1 = 44443 (t = 444.4 µs) |
 | `t55xx` | Done | Reader side: a 125 kHz carrier with write gaps carrying T5577 commands (with or without password) | E0, 12 rules | T0 = 199, T1 = 9599 |
 | `maple_bus` | Done, transmit | Sends Maple Bus frames on SDCKA/SDCKB: start pattern, bits on alternating clock lines, end pattern | E0, 12 rules | T0 = 11 (480 ns per bit, about 2 Mbit/s) |
-| `am230x` | Done, both ends | As the sensor: answers a host start with a reading. As the host: sends the start pulse and reads the 40 bits into the RX FIFO | Sensor: E0 with banks 0+1, 22 rules. Host: E0, 11 rules | Sensor: T0 = 1299, T1 = 3499. Host: T0 = 2249, T1 = 49999 |
+| `am230x` | Done, both ends | As the sensor: answers a host start with a reading. As the host: sends the start pulse and reads the 40 bits into the RX FIFO | Sensor: E0 with banks 0+1, 22 rules. Host: E0, 12 rules | Sensor: T0 = 1299, T1 = 3499. Host: T0 = 2249, T1 = 49999 |
 | `morse` | Done | Keys Morse from one byte per character: dits, dahs and the 1, 3 and 7 unit gaps are timed on chip | E0, 12 rules, plus a 3-rule prescaler on E1 | 20 WPM: E1 T0 = 12499, AUX = 14, N = 15 (60 ms unit) |
 | `mcs48` | Doesn't fit | — | — | — |
 
@@ -94,10 +94,10 @@ limits to know about.
 - **Morse letter gap (fixed).** A character pushed after the keyer went idle used to start with a
   1-tick gap, so if it arrived just as the previous one finished the two letters ran together. The
   first element now always waits a full 3-tick letter gap.
-- **AM2302 host: sensor response time.** The host program checks the line 45 µs (T0) after it lets
-  go. A sensor that starts its response later than that (the datasheet allows 20–40 µs, but some
-  parts are slower) is reported as missing. A larger T0 fixes it at the cost of a later sample
-  point for the data bits.
+- **AM2302 host: sensor response time (fixed in round 2).** The host used to check the line once,
+  45 µs after letting go, and reported a sensor that answered later as missing. It now waits up to
+  T1 (1 ms) for the sensor to pull the line low, so the datasheet's full 20–200 µs is covered; the
+  test reads a sensor that answers after 190 µs.
 - **AM2302 host: 5 bytes, 4-deep RX FIFO.** A reading is 5 bytes and E0's RX FIFO holds 4, so the
   host has to pop at least one byte during the 4 ms reading, or the checksum byte is lost (the
   sticky overflow flag shows it).

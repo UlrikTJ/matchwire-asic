@@ -88,7 +88,7 @@
       "name": "SPI Master Mode 0",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 6,
+      "rule_count": 7,
       "reachable_states": 4,
       "max_latency_cycles": 3,
       "verified_strict": true,
@@ -120,14 +120,15 @@
         "000044050081F00801",
         "000543030181F00802",
         "004442070181F01802",
-        "000020010081F00803"
+        "002A41030281F02803",
+        "000020010281F00803"
       ]
     },
     "spi_master_mode1": {
       "name": "SPI Master Mode 1",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 6,
+      "rule_count": 7,
       "reachable_states": 4,
       "max_latency_cycles": 3,
       "verified_strict": true,
@@ -159,14 +160,15 @@
         "000045050081F00801",
         "000542030181F00802",
         "004442070181F01802",
-        "000020010081F00803"
+        "002A40030281F02803",
+        "000020010281F00803"
       ]
     },
     "spi_master_mode2": {
       "name": "SPI Master Mode 2",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 6,
+      "rule_count": 7,
       "reachable_states": 4,
       "max_latency_cycles": 3,
       "verified_strict": true,
@@ -198,14 +200,15 @@
         "000042050081F00801",
         "000545030181F00802",
         "004444070181F01802",
-        "000020010081F00803"
+        "002A41030281F02803",
+        "000020010281F00803"
       ]
     },
     "spi_master_mode3": {
       "name": "SPI Master Mode 3",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 6,
+      "rule_count": 7,
       "reachable_states": 4,
       "max_latency_cycles": 3,
       "verified_strict": true,
@@ -237,15 +240,16 @@
         "000043050081F00801",
         "000544030181F00802",
         "004444070181F01802",
-        "000020010081F00803"
+        "002A40030281F02803",
+        "000020010281F00803"
       ]
     },
     "i2c_master_tx": {
       "name": "I2C Master TX (2x24 Open-Drain)",
       "banks_required": 2,
       "bank_capacity": 24,
-      "rule_count": 14,
-      "reachable_states": 12,
+      "rule_count": 24,
+      "reachable_states": 16,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": true,
@@ -259,7 +263,7 @@
       "sr_eq_mode": false,
       "sr_eq_7bit": false,
       "nrzi_rx_mode": false,
-      "phase_key_mode": false,
+      "phase_key_mode": true,
       "setup": {
         "n_cfg": 7,
         "aux_cfg": 0,
@@ -268,23 +272,33 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Needs the open-drain mask on SDA and SCL."
+        "notes": "Writes every byte in the TX FIFO as one transaction: START, the bytes (the first is (address << 1) + 0), STOP when the FIFO is empty. On a NACK it raises the IRQ, drops what is left in the TX FIFO and sends STOP. Needs the open-drain mask on SDA and SCL and match mode 0x08 (phase key). SCL low is 2 x (T0 + 1) cycles; pick T0 and T1 with matchwire_timing.i2c_master()."
       },
       "rules_hex": [
-        "002A44430201F02000",
-        "000004810001F00000",
-        "000043050081F00801",
-        "000084070081F00802",
-        "0000C0090081F00803",
-        "0000400B0011F00104",
-        "000543050181F00805",
-        "0000428D0181F01805",
-        "0000840F0081F00806",
-        "0000C0110081F00807",
-        "000040130011F00108",
-        "004442550081F00809",
-        "000044570081F0080A",
-        "000004810081F0080B"
+        "002A56430201F02000",
+        "000016C10001F00000",
+        "000060031081F00801",
+        "000052051081F10801",
+        "000041070081F00802",
+        "000086090081F00803",
+        "0000400B0091F00904",
+        "000542050181F00805",
+        "0000420D0181F01805",
+        "000040CF0081F00806",
+        "000086110081F00807",
+        "000040130091F00908",
+        "002A42050283F02809",
+        "000042150283F00809",
+        "1800421F0083F00829",
+        "000040570081F0080A",
+        "000086190081F0080B",
+        "0000501B0091F0090C",
+        "0000601B1081F0080D",
+        "000050DD1081F1080D",
+        "0000601D1081F0080E",
+        "000016C11081F1080E",
+        "0020001F0201F0200F",
+        "000040150201F0000F"
       ]
     },
     "photonic_coincidence": {
@@ -417,7 +431,7 @@
       "banks_required": 1,
       "bank_capacity": 12,
       "rule_count": 12,
-      "reachable_states": 7,
+      "reachable_states": 8,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": true,
@@ -426,42 +440,42 @@
       "wdog_limit": 0,
       "bidir_pin_a": true,
       "bidir_pin_b": false,
-      "t0": 19,
-      "t1": 5,
+      "t0": 299,
+      "t1": 3499,
       "sr_eq_mode": false,
       "sr_eq_7bit": false,
       "nrzi_rx_mode": false,
       "phase_key_mode": false,
       "setup": {
         "n_cfg": 7,
-        "aux_cfg": 1,
+        "aux_cfg": 6,
         "msb_first": false,
         "const_cfg": null,
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg lengthens the reset pulse. Needs the open-drain mask on the bus pin."
+        "notes": "Each batch pushed to the TX FIFO is one transaction: reset and presence check, then the bytes. The RX FIFO gets a presence byte (0x00 = a device answered, 0x80 = nobody), then the bus as sampled for every byte: the byte itself for a write, the answer for a read (send 0xFF). Pop as they come: the RX FIFO holds 4. Queue the next batch only once the engine is back in state 0. T0 + 1 is the short time (6 us: T0 = 299 at 50 MHz), T1 + 1 the long time (70 us: T1 = 3499); reset and recovery are (aux_cfg + 1) x (T1 + 1) = 490 us with aux_cfg = 6. Needs the open-drain mask on the bus pin."
       },
       "rules_hex": [
-        "010040430201F02000",
-        "000000C10001F00000",
-        "008040432081F00801",
+        "011380430201F02000",
+        "008080032081F00801",
         "000080C52081F20801",
-        "004440C70081F00802",
-        "002A80490281F02803",
-        "000000C10081F00803",
-        "000040CB0881F08804",
-        "0000404B0881F00804",
-        "000080CD0081F00805",
-        "000580490181F00806",
-        "000000C10181F01806"
+        "014480090081F00802",
+        "008080092081F00804",
+        "0000410D0081F00803",
+        "0004800F0181F00806",
+        "0044800F0181F01806",
+        "000040CB0081F00807",
+        "000140470181F00805",
+        "002A40472381E23804",
+        "000000C12381E21804"
       ]
     },
     "ps2_rx": {
       "name": "PS/2 Async External-Clock RX",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 6,
+      "rule_count": 12,
       "reachable_states": 4,
       "max_latency_cycles": 3,
       "verified_strict": true,
@@ -476,7 +490,7 @@
       "sr_eq_mode": false,
       "sr_eq_7bit": false,
       "nrzi_rx_mode": false,
-      "phase_key_mode": false,
+      "phase_key_mode": true,
       "setup": {
         "n_cfg": 7,
         "aux_cfg": 0,
@@ -485,15 +499,21 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": ""
+        "notes": "Checks odd parity and the stop bit: a bad frame is dropped and raises the IRQ. T0 + 1 cycles without a clock edge in the middle of a frame also raises the IRQ and resyncs: make it longer than a clock period (T0 = 9999, 200 us at 50 MHz). Needs match mode 0x08 (phase key; the parity is kept in outC, which isn't a PS/2 line)."
       },
       "rules_hex": [
-        "0002C0030043F00400",
-        "0005C0030141F00401",
-        "0004C0050141F01401",
-        "0000C0070041F00402",
-        "004000010043F00423",
-        "180000010043F00403"
+        "0002500D0043F00400",
+        "0005400D0143F00406",
+        "0005600D1143F00426",
+        "0005500D1143F10426",
+        "0004400B0143F01406",
+        "0004600B1143F01426",
+        "0004500B1143F11426",
+        "000040091043F00425",
+        "000040091043F10405",
+        "004000010043F00424",
+        "180000010041E00404",
+        "1800000100C1C00804"
       ]
     },
     "usb_nrzi_stuff_tx": {
@@ -645,8 +665,8 @@
       "name": "I2C Bidir Master W/R+RS (1x48)",
       "banks_required": 4,
       "bank_capacity": 48,
-      "rule_count": 36,
-      "reachable_states": 26,
+      "rule_count": 44,
+      "reachable_states": 29,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": true,
@@ -669,12 +689,13 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after this one) and sends STOP."
+        "notes": "aux_cfg = bytes to read after a repeated start (0 = write only). const_cfg = (address << 1) + 1. Needs the open-drain mask on SDA and SCL. On a NACK it raises the IRQ, drops everything left in the TX FIFO (including any transfer queued after this one) and sends STOP. START hold, repeated-START setup, STOP setup and bus free time are 2 x (T0 + 1) cycles; pick T0 and T1 with matchwire_timing.i2c_master()."
       },
       "rules_hex": [
         "012A56430201F02000",
         "000016C10001F00000",
-        "000042050081F00801",
+        "000060031081F00801",
+        "000052051081F10801",
         "000041070081F00802",
         "000086090081F00803",
         "0000400B0091F00904",
@@ -690,8 +711,11 @@
         "180042330083F00829",
         "000040D70081F0080A",
         "000086190081F0080B",
-        "008E605B0091F0090C",
-        "000042050081F0080D",
+        "000050350091F0090C",
+        "000060351081F0081A",
+        "008E505B1081F1081A",
+        "0000601B1081F0080D",
+        "000042051081F1080D",
         "000040DF0081F0080E",
         "000086210081F0080F",
         "000040230091F00910",
@@ -705,7 +729,11 @@
         "0000422D2081F20815",
         "0000406F0081F00816",
         "000086310081F00817",
-        "000016C10091F00918",
+        "000050370091F00918",
+        "000060371081F0081B",
+        "000056F91081F1081B",
+        "000060391081F0081C",
+        "000016C11081F1081C",
         "002000330201F02019",
         "0000402D0201F00019"
       ]
@@ -924,11 +952,11 @@
       ]
     },
     "nec_ir_rx": {
-      "name": "NEC Infrared Pulse-Distance RX",
-      "banks_required": 1,
-      "bank_capacity": 12,
-      "rule_count": 12,
-      "reachable_states": 6,
+      "name": "NEC Infrared Pulse-Distance RX (2x24)",
+      "banks_required": 2,
+      "bank_capacity": 24,
+      "rule_count": 21,
+      "reachable_states": 9,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -951,21 +979,30 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC). T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't check the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us): about 1.1 ms, T1 = 56249 at 50 MHz. Repeat codes (9 ms low, 2.25 ms high) aren't recognized and knock the receiver out of step."
+        "notes": "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC); it also sets the repeat-code threshold, aux_cfg x (T1 + 1) after the leader. T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't time the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us) and is the unit for the timeouts: about 1.125 ms, T1 = 56249 at 50 MHz. A repeat code raises the IRQ without pushing anything; a frame pushes its bytes and raises the IRQ after the last."
       },
       "rules_hex": [
-        "010040030009F00080",
+        "000040030009F00080",
         "000000010003F00021",
         "0000C0050083F00801",
-        "0002C0070009F00082",
-        "000080090005F00043",
-        "0005C0070109F00084",
-        "00C6C0072109F01084",
-        "184400012109F21084",
-        "0004C00B0083F00824",
-        "0001C0070109F00085",
-        "00C2C0072109F01085",
-        "184000012109F21085"
+        "010080090005F00042",
+        "000080072009F00084",
+        "0102800D2009E20084",
+        "008080092089F00804",
+        "0000800B2089F20804",
+        "000000010089F00805",
+        "180000010005F00043",
+        "000000010085F00803",
+        "0000800F0005F00046",
+        "000000010085F00806",
+        "0005800D0109F00087",
+        "00C6800D2109F01087",
+        "184400012109F21087",
+        "000480110083F00827",
+        "0001800D0109F00088",
+        "00C2800D2109F01088",
+        "184000012109F21088",
+        "000000010089F00808"
       ]
     },
     "event_spi_dac_tx": {
@@ -1190,8 +1227,8 @@
       "name": "USB-LS NRZI + Bit-Unstuff RX (2x24)",
       "banks_required": 2,
       "bank_capacity": 24,
-      "rule_count": 14,
-      "reachable_states": 6,
+      "rule_count": 16,
+      "reachable_states": 7,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -1214,7 +1251,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. The end of packet is seen as a seventh 1, which pushes one extra byte (0xFC or 0xFD) after every packet: drop the last byte."
+        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. It watches one line, so the end of packet shows up as a seventh 1; the bits it decodes from the EOP are dropped, not pushed."
       },
       "rules_hex": [
         "000280030009F00080",
@@ -1228,9 +1265,11 @@
         "008540093181F10804",
         "00C640093181F11804",
         "0005400B3181F30804",
-        "0046400B3181F31804",
+        "0006400D3181F31804",
         "010040091081F00805",
-        "180000011081F10805"
+        "180000011081F10805",
+        "014040091081F00806",
+        "180000011081F10806"
       ]
     },
     "usb_ls_dpll_rx": {
@@ -1294,8 +1333,8 @@
       "name": "USB-LS Differential Event TX (2x24)",
       "banks_required": 2,
       "bank_capacity": 24,
-      "rule_count": 16,
-      "reachable_states": 9,
+      "rule_count": 18,
+      "reachable_states": 11,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -1318,11 +1357,12 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored."
+        "notes": "T0 = bit cell - 2, T1 = 2 x bit cell - 1: the SE0 of the EOP and the wait before answering (USB's minimum inter-packet delay of 2 bit times). Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored. Both lines are released while idle, so put them on uio pins shared with the receiver; on uo_out pins released reads as 0 (SE0)."
       },
       "rules_hex": [
-        "012AC2834201F42000",
-        "000002810001F00000",
+        "012A86D34201F42000",
+        "000006C10001F00000",
+        "0000C2830081F00809",
         "01004D850801F00001",
         "008040052801F08001",
         "000040072801F28001",
@@ -1336,7 +1376,8 @@
         "0000C0030081F00805",
         "01004D8F0001F00006",
         "000082510081F00807",
-        "180002810081F00808"
+        "000042950081F00808",
+        "180006C10081F0080A"
       ]
     },
     "eth_10baset_tx": {
@@ -1466,8 +1507,8 @@
       "name": "CAN 2.0A Open-Drain TX + Arb (1x48)",
       "banks_required": 4,
       "bank_capacity": 48,
-      "rule_count": 31,
-      "reachable_states": 16,
+      "rule_count": 37,
+      "reachable_states": 19,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": true,
@@ -1514,12 +1555,18 @@
         "00AA00053301F13005",
         "0005000D3101F30005",
         "002A000D3301F33005",
+        "000000213301F31005",
         "000000130301F01005",
         "000040CF0083F00806",
         "000040510083F00826",
         "080000D50083F00807",
         "010080050083F00827",
         "010080050081F00808",
+        "000040E30083F00810",
+        "000040650083F00830",
+        "080000D50083F00811",
+        "000080130083F00831",
+        "000080130081F00812",
         "000080D70081F00809",
         "180000010081F0080B",
         "002000D50201F0200A",
@@ -1732,19 +1779,19 @@
         "crc_poly": 40961,
         "crc_ctrl": 5,
         "ts_capture": false,
-        "notes": "aux_cfg = 1 sends the two CRC bytes, low byte first."
+        "notes": "T0 + 1 cycles per bit (T0 = cycles per bit - 1). The stop bits last T1 + 1 cycles together: T1 = 2 x bit - 1 for 8N2, which Modbus RTU uses without parity; T1 = T0 for 8N1. The host leaves the 3.5-character gap between frames."
       },
       "rules_hex": [
         "062A40430201F02000",
         "000000810001F00000",
         "040041050081F00801",
         "040541050181F00802",
-        "000040870181F01802",
+        "000080870181F01802",
         "002A40430281F02803",
         "011A40490081F00803",
         "0000410B0081F00804",
         "0005410B0181F00805",
-        "0000408D0181F01805",
+        "0000808D0181F01805",
         "009E40492081F00806",
         "180000812081F20806"
       ]
@@ -1754,7 +1801,7 @@
       "banks_required": 2,
       "bank_capacity": 24,
       "rule_count": 24,
-      "reachable_states": 11,
+      "reachable_states": 10,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -1777,33 +1824,33 @@
         "crc_poly": 40961,
         "crc_ctrl": 7,
         "ts_capture": false,
-        "notes": "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 65 at 50 MHz. SYNC and PID bits last T0 + 1 cycles and the rest T0 + 2, so SYNC and PID run about 4% fast at 50 MHz."
+        "notes": "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 32 at 50 MHz: every bit lasts T0 + 2 = T1 + 1 cycles (33, 1% fast), and the SE0 of the EOP is 2 x (T1 + 1)."
       },
       "rules_hex": [
         "0602D2830201F02000",
         "000012810001F00000",
-        "01014D830181F00801",
-        "008E40050181F01801",
-        "01054D850981F00802",
-        "008540050981F08802",
-        "012A5D870981F01802",
-        "00AA50070981F09802",
-        "0000C0090081F00803",
+        "01018D830181F00801",
+        "008E80050181F01801",
+        "01058D850981F00802",
+        "008580050981F08802",
+        "01005D8B0981F01802",
+        "0080500B0981F09802",
         "05004D8B0801F00004",
         "0480400B2801F08004",
-        "0400400D2801F28004",
+        "0400800D2801F28004",
         "01004D8B0081F00806",
         "0005C0090181F00805",
         "002AC0090381F03805",
         "001AD00F0381F01805",
         "01004D910801F00007",
         "008040112801F08007",
-        "000040132801F28007",
+        "000080132801F28007",
         "01004D910081F00809",
         "0005C00F0181F00808",
         "001EE00F1181F01808",
         "000082551181F11808",
-        "180012810081F0080A"
+        "000090151081F1080A",
+        "180012811081F0080A"
       ]
     },
     "photonic_dt_primary": {

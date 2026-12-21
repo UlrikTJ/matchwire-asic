@@ -491,7 +491,7 @@ async def test_i2c_bidir_with_cocotbext_memory(dut):
     await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x08) # phase_key_mode=1 (Key[16]=outC)
 
     rules = load_verified_rules("i2c_master_bidir_1x48")
-    assert len(rules) == 36  # 34 + NACK drain (bi2c_nack_drain, bi2c_nack_stop)
+    assert len(rules) == 44  # 34 + NACK drain (2) + two-period START/STOP timing (8)
     await load_program(spi, rules, rules_per_bank=12)
 
     await write_cfg(spi, CFG_RUN_MERGE, 0x71)       # mergeAll=1, merge23=1, merge01=1, run_en[0]=1
@@ -576,63 +576,69 @@ async def test_spi_master_mode0_and_mode3(dut):
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x80)   # msb_first = 1
 
     async def run_spi_slave(responses, cpol=False, cpha=False):
+        """One CS frame carrying all the bytes: the master keeps CS_N low while bytes are queued."""
         captured = []
         dut.uio_in.value = 0
-        for resp in responses:
-            rx_byte = 0
-            bit_cnt = 0
-            tx_idx = 7
-            prev_csn = 1
-            prev_sclk = 1 if cpol else 0
-            in_frame = False
+        rx_byte = bit_cnt = 0
+        resp_idx, tx_idx = 0, 7
+        prev_csn = 1
+        prev_sclk = 1 if cpol else 0
+        in_frame = False
+        for _ in range(4000):
+            await ClockCycles(dut.clk, 1)
+            uo = int(dut.uo_out.value)
+            mosi = (uo >> 2) & 1
+            sclk = (uo >> 3) & 1
+            csn = (uo >> 4) & 1
+            resp = responses[resp_idx] if resp_idx < len(responses) else 0
 
-            for _ in range(1500):
-                await ClockCycles(dut.clk, 1)
-                uo = int(dut.uo_out.value)
-                mosi = (uo >> 2) & 1
-                sclk = (uo >> 3) & 1
-                csn = (uo >> 4) & 1
-
-                if prev_csn == 1 and csn == 0:
-                    in_frame = True
-                    if not cpha:
-                        dut.uio_in.value = (resp >> tx_idx) & 1
-                elif in_frame and csn == 0:
-                    lead_edge = (prev_sclk == 1 and sclk == 0) if cpol else (prev_sclk == 0 and sclk == 1)
-                    trail_edge = (prev_sclk == 0 and sclk == 1) if cpol else (prev_sclk == 1 and sclk == 0)
-                    if not cpha:
-                        if lead_edge:
-                            rx_byte = ((rx_byte << 1) | mosi) & 0xFF
-                            bit_cnt += 1
-                        elif trail_edge and tx_idx > 0:
+            if prev_csn == 1 and csn == 0:
+                assert not captured, "a second CS frame: CS_N went high between queued bytes"
+                in_frame = True
+                if not cpha:
+                    dut.uio_in.value = (resp >> tx_idx) & 1
+            elif in_frame and csn == 0:
+                lead_edge = (prev_sclk == 1 and sclk == 0) if cpol else (prev_sclk == 0 and sclk == 1)
+                trail_edge = (prev_sclk == 0 and sclk == 1) if cpol else (prev_sclk == 1 and sclk == 0)
+                if not cpha:
+                    if lead_edge:
+                        rx_byte = ((rx_byte << 1) | mosi) & 0xFF
+                        bit_cnt += 1
+                    elif trail_edge:
+                        if tx_idx > 0:
                             tx_idx -= 1
-                            dut.uio_in.value = (resp >> tx_idx) & 1
-                    else:
-                        if lead_edge:
-                            dut.uio_in.value = (resp >> tx_idx) & 1
-                        elif trail_edge:
-                            rx_byte = ((rx_byte << 1) | mosi) & 0xFF
-                            bit_cnt += 1
-                            if tx_idx > 0:
-                                tx_idx -= 1
-                elif in_frame and csn == 1:
+                        else:                       # byte done: the next one's MSB goes out now
+                            resp_idx, tx_idx = resp_idx + 1, 7
+                        nxt = responses[resp_idx] if resp_idx < len(responses) else 0
+                        dut.uio_in.value = (nxt >> tx_idx) & 1
+                else:
+                    if lead_edge:
+                        dut.uio_in.value = (resp >> tx_idx) & 1
+                    elif trail_edge:
+                        rx_byte = ((rx_byte << 1) | mosi) & 0xFF
+                        bit_cnt += 1
+                        if tx_idx > 0:
+                            tx_idx -= 1
+                        else:
+                            resp_idx, tx_idx = resp_idx + 1, 7
+                if bit_cnt == 8:
                     captured.append(rx_byte)
-                    dut.uio_in.value = 0
-                    break
+                    rx_byte = bit_cnt = 0
+            elif in_frame and csn == 1:
+                dut.uio_in.value = 0
+                assert bit_cnt == 0, f"CS_N rose {bit_cnt} bits into a byte"
+                return captured
 
-                prev_csn = csn
-                prev_sclk = sclk
-            else:
-                raise AssertionError(f"Timed out waiting for SPI frame (cpol={cpol}, cpha={cpha})")
-            assert bit_cnt == 8, f"Expected 8 SPI clock edges, saw {bit_cnt}"
-        return captured
+            prev_csn = csn
+            prev_sclk = sclk
+        raise AssertionError(f"Timed out waiting for SPI frame (cpol={cpol}, cpha={cpha})")
 
     # Verify all 4 SPI modes (CPOL, CPHA) from verified bitstream bundle
     mode_cases = [
         ("spi_master_mode0", False, False, [0xA5, 0x3C], [0x5A, 0xC3]),
-        ("spi_master_mode1", False, True,  [0x3C],       [0xA5]),
+        ("spi_master_mode1", False, True,  [0x3C, 0x81], [0xA5, 0x7E]),
         ("spi_master_mode2", True,  False, [0x55],       [0xAA]),
-        ("spi_master_mode3", True,  True,  [0x96],       [0x69]),
+        ("spi_master_mode3", True,  True,  [0x96, 0x0F], [0x69, 0xF0]),
     ]
     for proto_id, cpol, cpha, master_tx, slave_tx in mode_cases:
         await write_cfg(spi, CFG_RUN_MERGE, 0x00)
@@ -1328,7 +1334,9 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     assert rx_usb == [0xE1, 0xFF, 0x55], f"USB DPLL RX mismatch: {[hex(x) for x in rx_usb]}"
     assert (1, 1) not in tx_pairs
     first_k = tx_pairs.index((0, 1))
-    assert 4 <= (first_k - se0_to_j_idx) <= 6, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    # USB inter-packet delay: at least 2 bit times (66.7 cycles) after the host's EOP, at most 6.5
+    assert 67 <= (first_k - se0_to_j_idx) <= 216, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    assert all(p == (0, 0) for p in tx_pairs[se0_to_j_idx:first_k - 1]), "TX drove the lines during the turnaround"
     dec_bits = []
     pos = first_k + 16
     prev = (1, 0)
@@ -1343,6 +1351,9 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     se0_end = next(i for i in range(se0_start, len(tx_pairs)) if tx_pairs[i] != (0, 0))
     assert (se0_end - se0_start) == 66
     assert tx_pairs[se0_end] == (1, 0)
+    j_end = next(i for i in range(se0_end, len(tx_pairs)) if tx_pairs[i] != (1, 0))
+    assert 32 <= j_end - se0_end <= 34, f"J after EOP lasted {j_end - se0_end} cycles"
+    assert all(p == (0, 0) for p in tx_pairs[j_end:]), "TX didn't release the lines after the packet"
 
     # Part B: CAN 2.0A Open-Drain TX (1x48) + 12-bit bus-idle + 5-Same-Bit Stuffing + Multi-Byte Arb Drain
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
@@ -1538,11 +1549,11 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     assert td_pairs[tp_start + 12] == (0, 0)
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
-    # Part B: Modbus RTU 8N1 UART + Hardware Reflected CRC-16 TX (1x12)
+    # Part B: Modbus RTU 8N2 UART + Hardware Reflected CRC-16 TX (1x12)
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x05)  # poly=0xA001, init_ones=1, reflect=1
-    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)               # 16 cycles/bit = 3.125 Mbaud (160 cyc/byte > 80)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0, 31, 0)        # 16 cycles/bit = 3.125 Mbaud, two stop bits
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x17)              # auxCfg=1 (2 CRC bytes), nCfg=7
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
     await load_program(spi, load_verified_rules("modbus_crc16_tx"), bank=0)
@@ -1550,7 +1561,7 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 10)
     assert int(dut.uart_tx_pin.value) == 1
-    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=1)  # attach after the line idles high
+    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=2)  # attach after the line idles high
 
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x01, 0x03, 0x00, 0x00])
     rx = bytearray()
@@ -1655,8 +1666,8 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
 
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01)
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x07)  # poly=0xA001, initOnes=1, xorout=1, reflect=1
-    await write_cfg(spi, CFG_ENG0_T0_LO, 31, 0)
-    await write_cfg(spi, CFG_ENG0_T1_LO, 65, 0)
+    await write_cfg(spi, CFG_ENG0_T0_LO, 31, 0)              # every bit is T0 + 2 = T1 + 1 = 33 cycles
+    await write_cfg(spi, CFG_ENG0_T1_LO, 32, 0)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x57)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xC3)           # USB DATA0 PID
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
@@ -1705,6 +1716,18 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
     se0_end = next(i for i in range(se0_start, len(diff_log)) if diff_log[i] != (0, 0))
     assert (se0_end - se0_start) == 66
     assert diff_log[se0_end] == (1, 0)
+    # SYNC, PID, payload and CRC bits all last 33 cycles: every run of one symbol is a whole number of bits
+    first_k = diff_log.index((0, 1), active_start)
+    runs, cur, n = [], diff_log[first_k], 0
+    for p in diff_log[first_k:se0_start]:
+        if p == cur:
+            n += 1
+        else:
+            runs.append(n)
+            cur, n = p, 1
+    runs.append(n)
+    runs[-1] += 1                       # the last CRC bit is one cycle short: SE0 starts on its timer
+    assert all(r % 33 == 0 for r in runs), f"bit cells not 33 cycles: runs {runs}"
 
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x40
     pkt = await pop_rx_burst(spi, 2, 4)
@@ -2270,7 +2293,8 @@ async def test_swd_jtag_to_swd_switch_via_program_swap(dut):
 
         # 2. Swap in spi_master_mode0 (4x12, bank 0 only) and send 56 ones then 0xE79E, LSB first
         await write_cfg(spi, CFG_RUN_MERGE, 0x00)
-        await load_program(spi, load_verified_rules("spi_master_mode0") + [[0] * 9] * 6, rules_per_bank=12, bank=0)
+        spi_rules = load_verified_rules("spi_master_mode0")
+        await load_program(spi, spi_rules + [[0] * 9] * (12 - len(spi_rules)), rules_per_bank=12, bank=0)
         await write_cfg(spi, CFG_ENG0_MATCH_MODE, 0x00)
         await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
         await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + [0xFF] * 7 + [0x9E])

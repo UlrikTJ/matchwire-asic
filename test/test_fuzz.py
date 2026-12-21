@@ -48,16 +48,17 @@ async def wait_rx(spi, eng, count, poll_cycles, dut, tries=200):
     raise AssertionError(f"E{eng} RX FIFO stayed empty")
 
 
-async def uart_decoder(dut, bit, decoded, errors):
-    """Cycle-accurate 8N1 decoder on uart_tx_pin (uo_out[2]): sample once per clock; on a low
-    level read 10 cells of exactly `bit` cycles each and require every cell to be constant."""
+async def uart_decoder(dut, bit, decoded, errors, stop_bits=1):
+    """Cycle-accurate 8N1 (or 8N2) decoder on uart_tx_pin (uo_out[2]): sample once per clock; on a
+    low level read 9 + stop_bits cells of exactly `bit` cycles each and require every cell to be
+    constant and every stop cell to be 1."""
     await RisingEdge(dut.clk)
     while True:
         if int(dut.uart_tx_pin.value) == 1:
             await RisingEdge(dut.clk)
             continue
         levels = []
-        for _cell in range(10):
+        for _cell in range(9 + stop_bits):
             cell = []
             for _c in range(bit):
                 cell.append(int(dut.uart_tx_pin.value))
@@ -65,7 +66,7 @@ async def uart_decoder(dut, bit, decoded, errors):
             if len(set(cell)) != 1:
                 errors.append(f"bit={bit} byte#{len(decoded)}: cell not constant {cell}")
             levels.append(cell[0])
-        if levels[0] != 0 or levels[9] != 1:
+        if levels[0] != 0 or any(v != 1 for v in levels[9:]):
             errors.append(f"bit={bit} byte#{len(decoded)}: framing {levels}")
         decoded.append(sum(levels[1 + k] << k for k in range(8)))
 
@@ -210,10 +211,10 @@ async def fuzz_uart_tx(dut):
 @cocotb.test()
 async def fuzz_spi_master(dut):
     """spi_master_mode0..3 on E0 against a cycle-level SPI slave model: random mode, clock
-    divider, burst length and slave data. Checks MOSI bits, MISO capture, CS framing (one byte
-    per CS frame), SCLK idle level, 8 clock edges per byte, and that MOSI
-    never changes on the cycle the slave samples it.
-    The SCLK half period is exactly T0+1 cycles."""
+    divider, burst length and slave data. Checks MOSI bits, MISO capture, CS framing (CS_N stays
+    low across queued bytes, and a frame holds whole bytes), SCLK idle level, 8 clock edges per
+    byte, and that MOSI never changes on the cycle the slave samples it. The SCLK half period is
+    exactly T0+1 cycles, with one extra idle half period between bytes in a frame."""
     rng = fuzz_rng(dut, "fuzz_spi_master")
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x01, 0x02)   # MOSI, SCLK, CS_N on uo_out[4:2]
@@ -247,7 +248,8 @@ async def fuzz_spi_master(dut):
         async def slave():
             prev = None
             frame = None
-            while len(got_mosi) < len(master_tx):
+            state = {"done": False}
+            while not state["done"]:
                 await RisingEdge(dut.clk)
                 uo = int(dut.uo_out.value)
                 mosi, sclk, csn = (uo >> 2) & 1, (uo >> 3) & 1, (uo >> 4) & 1
@@ -260,16 +262,19 @@ async def fuzz_spi_master(dut):
                         errors.append(f"mode{mode} t0={t0}: SCLK not idle ({sclk}) while CS high")
                     if pcsn == 1 and csn == 0:
                         resp = slave_tx[len(got_mosi)]
-                        frame = {"rx": 0, "bits": 0, "tx": resp, "txi": 7, "edges": [], "last_edge": None}
+                        frame = {"rx": 0, "bits": 0, "bytes": 0, "tx": resp, "txi": 7, "edges": [], "last_edge": None}
                         if not cpha:
                             dut.uio_in.value = (resp >> 7) & 1
                 elif csn == 1:
-                    if frame["bits"] != 8:
-                        errors.append(f"mode{mode} t0={t0}: {frame['bits']} bits in a CS frame")
-                    if set(frame["edges"]) != {t0 + 1}:
-                        errors.append(f"mode{mode} t0={t0}: SCLK half periods {frame['edges']}, expected T0+1")
-                    got_mosi.append(frame["rx"])
+                    if frame["bits"] != 0 or frame["bytes"] == 0:
+                        errors.append(f"mode{mode} t0={t0}: CS frame of {frame['bytes']} bytes and {frame['bits']} bits")
+                    # T0+1 per half period inside a byte; between bytes in one frame SCLK idles one extra half period
+                    gaps = [e for e in frame["edges"] if e != t0 + 1]
+                    if any(e != 2 * (t0 + 1) for e in gaps) or len(gaps) != frame["bytes"] - 1:
+                        errors.append(f"mode{mode} t0={t0}: SCLK half periods {frame['edges']}")
                     frame = None
+                    if len(got_mosi) == len(master_tx):
+                        state["done"] = True
                 elif sclk != psclk:
                     lead = sclk != idle_lvl
                     if frame["last_edge"] is not None:
@@ -281,6 +286,9 @@ async def fuzz_spi_master(dut):
                             errors.append(f"mode{mode} t0={t0}: MOSI changed on the sampling edge")
                         frame["rx"] = ((frame["rx"] << 1) | mosi) & 0xFF
                         frame["bits"] += 1
+                        if frame["bits"] == 8:       # a byte: the next one's data starts on the next shift edge
+                            got_mosi.append(frame["rx"])
+                            frame["rx"], frame["bits"], frame["bytes"] = 0, 0, frame["bytes"] + 1
                     else:
                         if cpha or frame["txi"] > 0:
                             if not cpha:
@@ -288,6 +296,11 @@ async def fuzz_spi_master(dut):
                             dut.uio_in.value = (frame["tx"] >> frame["txi"]) & 1
                             if cpha:
                                 frame["txi"] -= 1
+                        elif len(got_mosi) < len(slave_tx):  # CPHA=0: next byte's MSB after the last trailing edge
+                            frame["tx"], frame["txi"] = slave_tx[len(got_mosi)], 7
+                            dut.uio_in.value = (frame["tx"] >> 7) & 1
+                    if cpha and frame["txi"] < 0 and len(got_mosi) < len(slave_tx) and frame["bits"] == 0:
+                        frame["tx"], frame["txi"] = slave_tx[len(got_mosi)], 7
                 if frame is not None and frame["last_edge"] is not None:
                     frame["last_edge"] += 1
                 prev = (mosi, sclk, csn)
@@ -302,7 +315,7 @@ async def fuzz_spi_master(dut):
             flags = await mw.read_status(spi, mw.STAT_FIFO_FLAGS)
             st = await mw.read_status(spi, mw.STAT_ENG0_STATE)
             sticky = await mw.read_status(spi, mw.STAT_STICKY_ERR)
-            raise AssertionError(f"mode{mode} t0={t0}: slave saw {len(got_mosi)} of {len(master_tx)} frames "
+            raise AssertionError(f"mode{mode} t0={t0}: slave saw {len(got_mosi)} of {len(master_tx)} bytes "
                                  f"{got_mosi} vs {master_tx}, errors={errors[:3]}, flags={flags:#x} state={st} "
                                  f"sticky={sticky:#x} uo={int(dut.uo_out.value):#x}")
         assert not errors, errors[:3]
@@ -632,9 +645,9 @@ def crc16_ccitt_false(data):
 
 @cocotb.test()
 async def fuzz_modbus_crc16_tx(dut):
-    """modbus_crc16_tx: random frames and bit rates. The wire must carry the payload followed by
-    the CRC-16/MODBUS of the payload (computed here independently), low byte first, with exact
-    8N1 timing."""
+    """modbus_crc16_tx: random frames, bit rates and 8N1 or 8N2 framing (T1 sets the stop bits).
+    The wire must carry the payload followed by the CRC-16/MODBUS of the payload (computed here
+    independently), low byte first, with exact bit timing."""
     rng = fuzz_rng(dut, "fuzz_modbus_crc16_tx")
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00)
@@ -646,11 +659,12 @@ async def fuzz_modbus_crc16_tx(dut):
         frame = [rng.randrange(256) for _ in range(rng.randrange(1, 7))]
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x00)
         await mw.write_cfg(spi, mw.CFG_CRC_POLY_LO, 0x01, 0xA0, 0x05)
-        await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, bit - 1, 0)
+        stop_bits = rng.choice((1, 2))
+        await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, bit - 1, 0, stop_bits * bit - 1, 0)
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
         await ClockCycles(dut.clk, 8)
         decoded, errors = [], []
-        mon = cocotb.start_soon(uart_decoder(dut, bit, decoded, errors))
+        mon = cocotb.start_soon(uart_decoder(dut, bit, decoded, errors, stop_bits))
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + frame)
         for _ in range(200):
             if len(decoded) >= len(frame) + 2:
@@ -945,8 +959,9 @@ async def fuzz_swd_master(dut):
 @cocotb.test()
 async def fuzz_ps2_rx(dut):
     """ps2_rx on E0 (DATA on ui_in[3], CLK on ui_in[4]) against a PS/2 device model with an
-    irregular clock: random bytes, odd parity, and frames with a bad stop bit, which must not
-    reach the RX FIFO and must raise the IRQ."""
+    irregular clock: random bytes with odd parity, plus frames with a bad stop bit, a bad parity
+    bit, or that stop part way (the timeout). None of those may reach the RX FIFO; each must
+    raise the IRQ, and the next good frame must still be received."""
     rng = fuzz_rng(dut, "fuzz_ps2_rx")
     spi = await mw.setup_dut(dut)
     dut.uart_rx_pin.value = 1
@@ -954,6 +969,8 @@ async def fuzz_ps2_rx(dut):
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x98)       # inA = ui_in[3] DATA, inB = ui_in[4] CLK
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 100, 0)          # timeout: 101 cycles without a CLK fall
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)       # parity kept in outC
     await mw.load_program(spi, mw.load_verified_rules("ps2_rx"))
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 5)
@@ -969,17 +986,22 @@ async def fuzz_ps2_rx(dut):
     expected = []
     for _ in range(n_cases(10)):
         b = rng.randrange(256)
-        good = rng.random() < 0.8
-        bits = [0] + [(b >> k) & 1 for k in range(8)] + [1 ^ (bin(b).count("1") & 1), 1 if good else 0]
+        fault = rng.choice([None] * 7 + ["stop", "parity", "cut"])
+        parity = 1 ^ (bin(b).count("1") & 1)
+        bits = [0] + [(b >> k) & 1 for k in range(8)] + [parity ^ (fault == "parity"), 0 if fault == "stop" else 1]
+        if fault == "cut":
+            bits = bits[:rng.randrange(1, 10)]
         for x in bits:
             await send_bit(x)
         dut.uart_rx_pin.value = 1
-        await ClockCycles(dut.clk, rng.randrange(10, 40))
-        if good:
+        await ClockCycles(dut.clk, rng.randrange(110, 140) if fault == "cut" else rng.randrange(10, 40))
+        if fault is None:
             expected.append(b)
         else:
-            assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, "no IRQ on a bad stop bit"
+            assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, f"no IRQ on a {fault} fault"
+            assert await mw.read_status(spi, mw.STAT_ENG0_STATE) == 0, f"not back to idle after a {fault} fault"
             await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x01)
+        good = fault is None
         if len(expected) >= 3 or not good:
             got = await mw.pop_rx_burst(spi, 0, len(expected)) if expected else []
             assert got == expected, f"RX {got}, expected {expected}"

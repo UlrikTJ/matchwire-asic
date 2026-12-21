@@ -326,51 +326,47 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | :--- | :---: | :---: | :---: | :--- |
 | `uart_tx` | 1×12 | 7/12 | 4 | 8N1, back-to-back bytes from the TX FIFO, tested to 115200 baud |
 | `uart_rx` | 1×12 | 8/12 | 5 | Half-bit centring with `T1`, then `T0` per bit; a bad stop bit waits for line release and raises an IRQ |
-| `spi_master_mode0` – `mode3` | 1×12 | 6/12 | 4 | Full duplex with a single shift action in all four modes |
+| `spi_master_mode0` – `mode3` | 1×12 | 7/12 | 4 | Full duplex with a single shift action in all four modes. CS_N stays low while the TX FIFO has bytes, with one idle half period of SCLK between bytes, so a multi-byte command is one frame |
 | `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 12 | 4 / 6 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and keeps a queued reply for the next frame |
-| `i2c_master_tx` | 2×24 | 14/24 | 12 | Open-drain, clock stretching, ACK capture |
-| `i2c_master_bidir_1x48` | 1×48 | 36/48 | 26 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
+| `i2c_master_tx` | 2×24 | 24/24 | 16 | Writes the whole TX FIFO as one transaction (START, bytes, STOP); checks every ACK, and on a NACK raises the IRQ, drops the rest and sends STOP. Same bit, START, STOP and bus-free timing as the 1×48 master; needs match mode `0x08` |
+| `i2c_master_bidir_1x48` | 1×48 | 44/48 | 29 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP. START hold, repeated-START setup, STOP setup and bus-free time are each 2(T0+1) cycles, which meets UM10204 whenever `tLOW` does; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
 | `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for T1+1 cycles, T0+1 cycles after the trigger (the trigger lands 120 ns after the matching byte; with the test's T0 = 1 the glitch starts at 160 ns) |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |
 | `manchester_tx` / `manchester_rx` | 1×12 | 6 / 8 | 3 / 4 | IEEE 802.3 Manchester; RX recovers the clock from edges |
 | `eth_10baset_tx` / `eth_10baset_nlp` / `eth_10baset_sfd_rx` | 1×12 | 8 / 4 / 12 | 4 / 3 / 5 | 2 + 3 cycle half-bits (exactly 10 Mbit/s at 50 MHz), link pulses every 15.73 ms, `0xD5` start-of-frame detect |
 | `eth_10baset_fcs32_tx` | 2×24 | 15/24 | 8 | Start-of-frame, payload and Ethernet FCS-32 from E0's CRC-32; no `0x55` preamble |
-| `modbus_crc16_tx` | 1×12 | 12/12 | 7 | UART frame followed by reflected CRC-16 (`0xA001`), low byte first |
-| `onewire_master_tx` | 1×12 | 12/12 | 7 | Long reset via the aux counter, Hi-Z release, presence detect, recovery slots |
-| `ps2_rx` | 1×12 | 6/12 | 4 | Samples on the device's falling clock edge, checks the stop bit, raises an IRQ on error |
-| `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | 2×24 | 16 / 14 | 9 / 6 | NRZI with toggle / NRZI receive mode, six-ones bit stuffing across bytes |
-| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 16 | 8 / 9 | Edge-resynchronized receive at 33.33 cycles per bit (keyed on D- alone, so D+/D- skew is harmless), end-of-packet detect; the ACK starts 4–6 cycles after EOP, sooner than USB's 2-bit-time turnaround |
-| `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 11 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx` |
-| `can_20a_tx_arb` | 1×48 | 31/48 | 16 | Waits for 12 recessive bits before each start of frame, bit stuffing, arbitration; on loss it drains the TX FIFO and raises an IRQ |
+| `modbus_crc16_tx` | 1×12 | 12/12 | 7 | UART frame followed by reflected CRC-16 (`0xA001`), low byte first; the stop bits last T1+1 cycles, so 8N2 (Modbus RTU without parity) or 8N1 |
+| `onewire_master_tx` | 1×12 | 12/12 | 8 | Each batch of TX bytes is one transaction: 490 µs reset, presence sampled at 70 µs (pushed as `0x00` or `0x80`), then a write or read slot per bit; every byte is pushed back as sampled, so reads are writes of `0xFF` |
+| `ps2_rx` | 1×12 | 12/12 | 4 | Samples on the device's falling clock edge; checks odd parity (kept in `outC`, match mode `0x08`) and the stop bit; a bad frame or a T0+1 cycle gap mid-frame drops the byte and raises the IRQ |
+| `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | 2×24 | 16 / 16 | 9 / 7 | NRZI with toggle / NRZI receive mode, six-ones bit stuffing across bytes; the receiver holds a byte that ends on a sixth 1 until it sees whether a stuff bit or the end of packet follows |
+| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 18 | 8 / 11 | Edge-resynchronized receive at 33.33 cycles per bit (keyed on D- alone, so D+/D- skew is harmless), end-of-packet detect; the TX waits T1+1 cycles (2 bit times) after the trigger, sends, drives J for a bit after the EOP and releases both lines |
+| `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 10 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx`; every bit is T0+2 = T1+1 cycles (33 at 50 MHz) |
+| `can_20a_tx_arb` | 1×48 | 37/48 | 19 | Waits for 12 recessive bits before each start of frame, bit stuffing (including a stuff bit after the last bit), arbitration; on loss it drains the TX FIFO and raises an IRQ |
 | `swd_master_1x48` | 1×48 | 48/48 | 27 | ADIv5 timing (samples SWDIO just before the SWCLK rise). Checks the ACK; WAIT or FAULT pushes the ACK to RX and raises an IRQ. The read/write bit is kept in `outC` with the phase flag, so SWDIO is never driven during turnaround. Reads count their 4 bytes with `aux`; parity comes from the CRC unit (polynomial `0x0001`). `0x00` sends a line reset. OK writes push nothing to RX. |
 | `jtag_tap_master` | 2×24 | 16/24 | 12 | Programmable TMS prefix, 4-bit IR, 32-bit IDCODE scan |
 | `framed_crc16_tx` | 2×24 | 19/24 | 12 | Start and end bytes from `ConstCfg`, CRC-16/CCITT (`0x1021`) |
 | `i2s_stereo_tx` / `i2s_stereo_rx` | 1×12 | 10 / 8 | 5 / 4 | Left-justified (MSB at the LRCLK edge); RX takes LRCLK on an event pin |
-| `dmx512_tx` / `nec_ir_rx` | 1×12 | 10 / 12 | 6 / 6 | 250 kbit/s lighting frames with break; NEC IR pulse-distance decode |
+| `dmx512_tx` | 1×12 | 11/12 | 7 | 250 kbit/s lighting frames with a 96 µs break and 12 µs mark-after-break |
+| `nec_ir_rx` | 2×24 | 21/24 | 9 | NEC IR pulse-distance decode; a repeat code raises the IRQ with no data; a mark, space or leader space that runs too long drops back to idle |
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence strobe, 20 ns ΔT timestamps, SPI DAC driven from the event bus |
 | `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 7 + 2 | 5 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps. E1 (the B side) has no dead time; E0 ignores new A edges for about T0+2 cycles after each A, and its strobe fires only when B follows A |
 
 ### Known program limits
 
-A deep review in December 2026 checked every program against its protocol's spec. These are the
-limits it found that the programs still have (the bugs it found that could be fixed without more
-rules are fixed, each with a regression test in `test/test_review.py`):
+A deep review in December 2026 checked every program against its protocol's spec, and two rounds of
+fixes followed (regression tests in `test/test_review.py`). These limits remain:
 
-- **`i2c_master_bidir_1x48`**: tSU;STA and tSU;STO (repeated START and STOP setup) are T1+1 cycles, about 3 cycles after a stretch longer than T1, and tHD;STA is T0+1. If the next transfer is already queued when STOP ends, the next START follows after one cycle (tBUF). Reads of more than 4 bytes need the host to pop the RX FIFO while they run.
-- **`i2c_master_tx`** (the 12-rule one): every byte is its own START…STOP transaction, so register writes are impossible; use `i2c_master_bidir_1x48`. Its STOP doesn't wait for a stretched SCL.
+- **`i2c_master_bidir_1x48`**: reads of more than 4 bytes need the host to pop the RX FIFO while they run.
 - **`i2c_target_slave`**: NACKs a read when its TX FIFO is empty, and ACKs writes even when its RX FIFO is full (the byte is lost and only the sticky overflow flag shows it).
-- **`spi_master_mode0`–`3`**: every byte is its own CS frame, with CS high for a single cycle between bytes, so multi-byte commands are impossible. Modes 1 and 3 sample MISO T0−2 cycles after the edge that launches it, so a slow slave needs a larger T0.
+- **`spi_master_mode0`–`3`**: CS_N rises whenever the TX FIFO runs empty, so a command longer than the FIFO needs the host to keep it fed. Modes 1 and 3 sample MISO T0−2 cycles after the edge that launches it, so a slow slave needs a larger T0.
 - **`spi_slave_mode0`** (no CS): only receives while a reply byte is queued; use `spi_slave_cs_mode0`.
-- **`onewire_master_tx`**: doesn't meet 1-Wire timing (T1 is both the write-1 low time and the presence-sample delay, and reset and recovery are shorter than 480 µs), sends a reset before every byte and can't read. Treat it as a demo of open-drain timing, not a working 1-Wire master.
-- **`nec_ir_rx`**: repeat codes (9 ms + 2.25 ms) and cut-off frames knock it out of step, and nothing after the leader has a timeout.
-- **`ps2_rx`**: doesn't check parity and has no timeout, so a glitch or a lost clock edge corrupts bytes without an error.
+- **`onewire_master_tx`**: standard speed only; a batch is whatever is queued when its reset starts, so queue the next batch once the engine is back in state 0. The RX FIFO holds 4 bytes, so pop while a long read runs.
 - **`manchester_rx`**: the first bit of every burst must be 1. **`i2s_stereo_tx`**: 8-bit words; after a TX underrun the next word always goes out as Left.
-- **`usb_ls_diff_tx`**: starts the handshake 4–6 cycles after EOP (USB requires at least 2 bit times) and drives J while idle, so it can't share the lines with a host. **`usb_ls_data_crc16_tx`**: SYNC and PID bits are one cycle shorter than the rest (about 4% fast at 50 MHz). **`usb_nrzi_unstuff_rx`**: pushes one extra byte (0xFC or 0xFD) after every packet. **`usb_ls_dpll_rx`**: doesn't flag bit-stuff errors.
+- **`usb_ls_diff_tx`**: idles with both lines released, so on push-pull `uo_out` pins it shows SE0 between packets; use `uio` pins. **`usb_ls_data_crc16_tx`**: drives J while idle, and its last CRC bit is one cycle short (20 ns at 50 MHz). **`usb_ls_dpll_rx`**: doesn't flag bit-stuff errors.
 - **10BASE-T**: frames are limited by host SPI bandwidth to about the FIFO depth plus what the host can stream (well short of 64 bytes), and a frame cut short by an empty FIFO still gets a valid FCS. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns, a little under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
-- **`can_20a_tx_arb`**: no stuff bit is sent after the last data bit when the last five bits are equal.
-- **`swd_master_1x48`**: queue a write's 4 data bytes before the engine reaches the data phase. Bytes that arrive late are sent as the wrong word or run as line resets.
-- **`modbus_crc16_tx`**: 8N1 framing; Modbus RTU specifies 8E1 (or 8N2 without parity).
+- **`swd_master_1x48`**: queue a write's 4 data bytes before the engine reaches the data phase. Bytes that arrive late are sent as the wrong word or run as line resets. All 48 rules are in use, so there's no room to wait for them.
+- **`modbus_crc16_tx`**: no parity bit (8E1); 8N2 is the Modbus RTU framing without parity.
 - **`jtag_tap_master`**: with `n_cfg` below 7, the captured TDO bits land in the top bits of the RX byte.
 - **Photonic**: the coincidence window is T0+1 cycles and the strobe T1+1.
 

@@ -365,17 +365,19 @@ def am230x_sensor_rules():
 
 def am230x_host_rules():
     """E0, 12 rules: the chip reads the sensor. A byte pushed to TX starts a reading: pull the
-    line low for (AUX+1)(T1+1) cycles, release, check after T0 that the sensor is answering, then
-    for each bit wait for the rising edge and sample T0 later (high = 1). Bytes go to the RX FIFO,
-    MSB first. The host IRQ fires when the line has been quiet for T1 (done) or the sensor didn't
-    answer. With T0 = 45 us and T1 = 1 ms: AUX = 0 for AM2302/DHT22, AUX = 15 and T1 = 1.2 ms for
-    DHT11's 18 ms start."""
+    line low for (AUX+1)(T1+1) cycles, release, give the line T0 to settle, then wait up to T1 for
+    the sensor to pull it low (the datasheet allows 20-200 us before it answers; one that answered
+    sooner is still low). Then for each bit wait for the rising edge and sample T0
+    later (high = 1). Bytes go to the RX FIFO, MSB first. The host IRQ fires when the line has been
+    quiet for T1 (done) or the sensor didn't answer. With T0 = 45 us and T1 = 1 ms: AUX = 0 for
+    AM2302/DHT22, AUX = 15 and T1 = 1.2 ms for DHT11's 18 ms start."""
     b = ProtocolBuilder("am230x_host")
     b.on("IDLE", tx_valid=1).do(out_a=D0, fifo=FifoOp.POP_TX, timer=TimerOp.LOAD_T1, aux=AuxOp.LOAD_AUX_CFG).goto("START", "start_low")
     b.on("START", timer_zero=1, aux_zero=0).do(timer=TimerOp.LOAD_T1, aux=AuxOp.DEC).goto("START", "start_count")
     b.on("START", timer_zero=1, aux_zero=1).do(out_a=HIZ, timer=TimerOp.LOAD_T0).goto("CHECK", "release")
-    b.on("CHECK", timer_zero=1, in_a=0).do(timer=TimerOp.LOAD_T1).goto("RESP", "sensor_answers")
-    b.on("CHECK", timer_zero=1, in_a=1).do(ev_out=EvOutOp.FIRE_HOST_IRQ).goto("IDLE", "no_sensor")
+    b.on("CHECK", timer_zero=1).do(timer=TimerOp.LOAD_T1).goto("WAIT", "line_settled")
+    b.on("WAIT", in_a=0).do(timer=TimerOp.LOAD_T1).goto("RESP", "sensor_answers")
+    b.on("WAIT", in_a=1, timer_zero=1).do(ev_out=EvOutOp.FIRE_HOST_IRQ).goto("IDLE", "no_sensor")
     b.on("RESP", in_a_fall=1).do(timer=TimerOp.LOAD_T1, cnt=CntOp.LOAD_N_CFG).goto("BLOW", "first_bit")
     b.on("RESP", in_a_fall=0, timer_zero=1).do(ev_out=EvOutOp.FIRE_HOST_IRQ).goto("IDLE", "response_timeout")
     b.on("BLOW", in_a_rise=1).do(timer=TimerOp.LOAD_T0).goto("BHIGH", "bit_rise")

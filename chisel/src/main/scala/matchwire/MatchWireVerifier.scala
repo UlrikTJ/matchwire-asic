@@ -375,7 +375,8 @@ object ProtocolCatalog {
       "I2C Master TX (2x24 Open-Drain)",
       2,
       Protocols.i2cMasterTxRules(),
-      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true)
+      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true),
+      phaseKeyMode = true
     ),
     ProtocolEntry("photonic_coincidence", "Photonic Coincidence Strobe", 1, Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
     ProtocolEntry("ws2812b_tx", "WS2812B PWM TX", 1, Protocols.ws2812bTxRules(), VerifyConfig(12)),
@@ -385,9 +386,9 @@ object ProtocolCatalog {
       "1-Wire Open-Drain Master",
       1,
       Protocols.oneWireMasterTxRules(),
-      VerifyConfig(12, t0 = Some(19), t1 = Some(5), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
+      VerifyConfig(12, t0 = Some(299), t1 = Some(3499), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
     ),
-    ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12)),
+    ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12), phaseKeyMode = true),
     ProtocolEntry("usb_nrzi_stuff_tx", "USB-LS NRZI + Bit-Stuff (2x24)", 2, Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
     ProtocolEntry("photonic_timestamp", "Photonic Coincidence + Timestamp", 1, Protocols.photonicTimestampRules(), VerifyConfig(12)),
     ProtocolEntry("framed_crc16_tx", "Framed CRC-16 Packet TX (2x24)", 2, Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
@@ -404,7 +405,7 @@ object ProtocolCatalog {
     ProtocolEntry("spi_slave_mode0", "SPI Slave Mode 0", 1, Protocols.spiSlaveMode0Rules(), VerifyConfig(12)),
     ProtocolEntry("spi_slave_cs_mode0", "SPI Slave Mode 0 + CS_N", 1, Protocols.spiSlaveCsMode0Rules(), VerifyConfig(12)),
     ProtocolEntry("dmx512_tx", "DMX512 Stage-Lighting TX", 1, Protocols.dmx512TxRules(), VerifyConfig(12)),
-    ProtocolEntry("nec_ir_rx", "NEC Infrared Pulse-Distance RX", 1, Protocols.necIrRxRules(), VerifyConfig(12)),
+    ProtocolEntry("nec_ir_rx", "NEC Infrared Pulse-Distance RX (2x24)", 2, Protocols.necIrRxRules(), VerifyConfig(24)),
     ProtocolEntry("event_spi_dac_tx", "Event-Triggered SPI DAC TX", 1, Protocols.eventSpiDacTxRules(), VerifyConfig(12)),
     ProtocolEntry(
       "i2c_target_slave",

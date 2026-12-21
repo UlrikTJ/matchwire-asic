@@ -76,7 +76,10 @@ def test_compiler_emits_bit_exact_uart_tx_and_spi_mode0():
     s.on("SCLK_HI", timer_zero=1, cnt_zero=1).do(
         out_b=OutOp.DRIVE_0, timer=TimerOp.LOAD_T0, sr=SrOp.SHIFT, fifo=FifoOp.PUSH_RX
     ).goto("CS_HOLD")
-    s.on("CS_HOLD", timer_zero=1).do(out_c=OutCOp.DRIVE_1).goto("IDLE")
+    s.on("CS_HOLD", timer_zero=1, tx_valid=1).do(
+        out_a=OutOp.DRIVE_SR_BIT, timer=TimerOp.LOAD_T0, cnt=CntOp.LOAD_N_CFG, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX
+    ).goto("SCLK_LO")
+    s.on("CS_HOLD", timer_zero=1, tx_valid=0).do(out_c=OutCOp.DRIVE_1).goto("IDLE")
     assert s.compile().rules == spi_mode0_rules()
 
 
@@ -206,7 +209,7 @@ def test_disassemble_and_verify_all_41_verified_bitstreams(capsys, tmp_path):
     rc = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_master_bidir_1x48", "--verify", "--mermaid"])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "PASS (STRICT)" in out and "rules=36/48" in out and "phase=" in out and "flowchart TD" in out
+    assert "PASS (STRICT)" in out and "rules=44/48" in out and "phase=" in out and "flowchart TD" in out
 
     rc_tgt = compiler_main(["disassemble", "--bundle", bundle_path, "--protocol", "i2c_target_slave", "--verify"])
     assert rc_tgt == 0
