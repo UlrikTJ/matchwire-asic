@@ -1360,7 +1360,8 @@ async def fuzz_can_arbitration(dut):
     try:
         for _ in range(n_cases(4)):
             payload = [rng.randrange(256) for _ in range(rng.randrange(1, 5))]
-            ours = [0] + can_stuff([(b >> (7 - k)) & 1 for b in payload for k in range(8)])
+            # ISO 11898-1: SOF (0) participates in bit stuffing (SOF + four 0s triggers a 1 stuff bit)
+            ours = can_stuff([0] + [(b >> (7 - k)) & 1 for b in payload for k in range(8)])
             ones = [i for i, b in enumerate(ours) if b == 1 and i >= 1]
             lose_at = rng.choice(ones) if ones and rng.random() < 0.5 else None
             busy = rng.randrange(0, 60)

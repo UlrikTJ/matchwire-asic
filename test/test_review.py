@@ -225,7 +225,8 @@ def _can_stuff(bits):
 @cocotb.test()
 async def review_can_final_stuff_bit(dut):
     """A frame whose last five bits are equal gets a stuff bit before the node lets go of the bus.
-    0x1F ends in five ones, so a 0 must follow; 0xE0 ends in five zeros, so a 1 must follow."""
+    0x1F ends in five ones (0 follows), 0xE0 ends in five zeros (1 follows), and 0x03 starts with
+    SOF + four zeros (ISO 11898-1 stuffs a 1 after the fourth data bit)."""
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_OD_MASK, 0x01)
     await mw.write_cfg(spi, mw.CFG_UIO_OUT_SEL0, 0x00)
@@ -239,12 +240,13 @@ async def review_can_final_stuff_bit(dut):
     dut.i2c_scl_slave_o.value = 1
     dut.i2c_bus_en.value = 1
     try:
-        for payload in ([0xA5, 0x1F], [0x3C, 0xE0]):
+        for payload in ([0xA5, 0x1F], [0x3C, 0xE0], [0x03]):
             await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
             await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + payload)
-            expected = [0] + _can_stuff([(b >> (7 - k)) & 1 for b in payload for k in range(8)])
-            assert len(expected) == 18, expected
+            # ISO 11898-1: SOF (0) is part of the stuffed bit stream (SOF + 0000 in 0x03 gets a 1 stuff bit)
+            expected = _can_stuff([0] + [(b >> (7 - k)) & 1 for b in payload for k in range(8)])
+            assert len(expected) == (10 if len(payload) == 1 else 18), expected
             log, state = [], {"on": True}
 
             async def watch():
