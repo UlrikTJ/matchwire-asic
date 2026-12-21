@@ -3147,7 +3147,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
                 wrPar = swdioO
                 obsOps += (("WR", hdr, wrWord, wrPar))
                 opIdx += 1
-                phase = "END"
+                phase = "WR_END"
+              case "WR_END" =>
+                // no turnaround after a write: the master keeps driving, and the extra clock
+                // must read as an idle 0, not a released line the pull-up turns into a start bit
+                swdioE should be (1)
+                swdioO should be (0)
+                phase = "WAIT_START"
               case "END" =>
                 swdioE should be (0)
                 phase = "WAIT_START"
