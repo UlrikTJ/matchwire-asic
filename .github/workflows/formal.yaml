@@ -63,6 +63,7 @@ jobs:
           sby -f crc.sby
           sby -f control.sby
           sby -f tcam.sby
+          sby -f engine_core.sby
           yosys -q -s tcam_equiv.ys
 
       - name: Upload SBY counterexamples and logs on failure

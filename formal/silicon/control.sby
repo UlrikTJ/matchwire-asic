@@ -11,7 +11,7 @@ cover: mode cover
 cover: depth 5
 
 [engines]
-smtbmc z3
+smtbmc yices
 
 [script]
 read_verilog -sv MatchWireTop.v
@@ -23,6 +23,10 @@ expose MatchWireTop/_engines_*_io_irqOut MatchWireTop/_engines_*_io_wdogFault Ma
 expose MatchWireTop/runEn MatchWireTop/merge01 MatchWireTop/merge23 MatchWireTop/gAllReg MatchWireTop/writeLockedErr MatchWireTop/engIrqSticky MatchWireTop/irqEn
 expose MatchWireTop/_spi_io_statusRdEn MatchWireTop/_spi_io_statusAddr MatchWireTop/_engines_*_io_ev0Out MatchWireTop/_engines_*_io_ev1Out
 expose MatchWireTop/evCnt MatchWireTop/evCntEn MatchWireTop/evCntSel MatchWireTop/timestamp MatchWireTop/spiTsHiLatch MatchWireTop/spiEvHiLatch
+expose MatchWireTop/flushFifoEn
+expose MatchWireTop/ev0PinSel_* MatchWireTop/ev1PinSel_* MatchWireTop/evIn0Sel_* MatchWireTop/evIn1Sel_*
+expose MatchWireTop/evBus_* MatchWireTop/casez_tmp_0 MatchWireTop/casez_tmp_2 MatchWireTop/casez_tmp_4 MatchWireTop/casez_tmp_6 MatchWireTop/casez_tmp_8 MatchWireTop/casez_tmp_10 MatchWireTop/casez_tmp_12 MatchWireTop/casez_tmp_14
+expose MatchWireTop/_crossbar_io_syncPins
 read_verilog -formal -sv control_formal.sv
 prep -top control_formal
 

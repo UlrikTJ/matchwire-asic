@@ -570,6 +570,8 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
                         if n == 16 and cmd == SpiCmd.READ_STATUS:
                             if addr == StatusIdx.WHOAMI:
                                 load = WHOAMI_MAGIC
+                            elif addr == StatusIdx.VERSION:
+                                load = 0x14
                             elif addr == StatusIdx.TIMESTAMP_LO:
                                 load = 0x10 + len(self.transactions)
                             elif addr == StatusIdx.FIFO_FLAGS:
@@ -694,7 +696,7 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     ] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x03] in tt.transactions
 
-    # High i2c_hz clamps quarter_period >= 3 (T0+1 >= 4 cycles for 2-FF self-readback)
+    # High i2c_hz uses UM10204 fast-plus timing with T0 >= 3 for 2-FF self-readback
     tt.transactions.clear()
     tt._rx_queue = [0x12]
     got_fast = demo_i2c_bidir_read(
@@ -704,7 +706,19 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     assert [
         SpiCmd.WRITE_CFG,
         CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
-        3, 0, 3, 0, 0x17, 0xA1, 0x10, 0x80, 0x00, 0x00,
+        3, 0, 4, 0, 0x17, 0xA1, 0x10, 0x80, 0x00, 0x00,
+    ] in tt.transactions
+
+    # 50 MHz / 400 kHz must pick UM10204-compliant T0=32, T1=25 (tLOW=1.32 us >= 1.30 us), not 30
+    tt.transactions.clear()
+    tt._rx_queue = [0x34]
+    assert demo_i2c_bidir_read(
+        host, dev_addr_7bit=0x50, reg_addr=0x00, read_len=1, clock_hz=50_000_000, i2c_hz=400_000
+    ) == [0x34]
+    assert [
+        SpiCmd.WRITE_CFG,
+        CfgAddr.eng(0, CfgAddr.OFF_T0_LO),
+        32, 0, 25, 0, 0x17, 0xA1, 0x10, 0x80, 0x00, 0x00,
     ] in tt.transactions
 
     demo_eth_fcs32_tx(host, bundle, payload=b"AB")
@@ -836,10 +850,11 @@ def test_machine_spi_transport_and_bringup_error_paths():
             MatchWireHost(lambda data: [0] * len(data)), 0x50, 0x10, read_len=1, max_polls=3
         )
 
-    # bringup_check error paths: wrong WHOAMI, STICKY_ERR != 0, RUN_WDOG != 0, stalled timestamp
+    # bringup_check error paths: wrong WHOAMI, wrong VERSION, STICKY_ERR != 0, RUN_WDOG != 0, stalled timestamp
     class _StubBoard:
-        def __init__(self, whoami=WHOAMI_MAGIC, sticky=0, wdog=0, stall_ts=False):
+        def __init__(self, whoami=WHOAMI_MAGIC, version=0x14, sticky=0, wdog=0, stall_ts=False):
             self._whoami = whoami
+            self._version = version
             self._sticky = sticky
             self._wdog = wdog
             self._stall_ts = stall_ts
@@ -878,6 +893,8 @@ def test_machine_spi_transport_and_bringup_error_paths():
                         if cmd == SpiCmd.READ_STATUS:
                             if addr == StatusIdx.WHOAMI:
                                 resp = self._whoami
+                            elif addr == StatusIdx.VERSION:
+                                resp = self._version
                             elif addr == StatusIdx.STICKY_ERR:
                                 resp = self._sticky
                             elif addr == StatusIdx.RUN_WDOG:
@@ -911,6 +928,8 @@ def test_machine_spi_transport_and_bringup_error_paths():
 
     with pytest.raises(RuntimeError):
         _run_bringup_with(_StubBoard(whoami=0x00))
+    with pytest.raises(RuntimeError):
+        _run_bringup_with(_StubBoard(version=0x00))
     with pytest.raises(RuntimeError):
         _run_bringup_with(_StubBoard(sticky=0x01))
     with pytest.raises(RuntimeError):

@@ -3,7 +3,9 @@
 """
 MatchWire High-Level Protocol Compiler, Static Cube Verifier, and Round-Trip Disassembler.
 
-Zero third-party dependencies (Python 3 stdlib + host.matchwire_sdk). Provides:
+Mostly zero third-party dependencies (Python 3 stdlib + host.matchwire_sdk); `minimize` and
+exhaustive $2^{20}$-key equivalence checking (`first_match_table`, `rules_equivalent`) use
+optional `numpy`. Provides:
   1. Baud / pulse-width clock divider synthesis with exact ppm error reporting.
   2. Declarative `ProtocolBuilder` FSM DSL with aligned power-of-2 `state_mask` collapsing.
   3. Exact 20-bit ternary cube verifier (`verify_rules`) mirroring `MatchWireVerifier.scala`.
@@ -604,10 +606,21 @@ def _from_raw(valid, kv, km, act):
     return [(packed >> (8 * b)) & 0xFF for b in range(8, -1, -1)]
 
 
+def _require_numpy():
+    try:
+        import numpy as np
+    except ImportError as exc:
+        raise ImportError(
+            "minimize_rules / exhaustive 2^20-key equivalence requires numpy. "
+            "Install it with `pip install numpy` (or `pip install -r test/requirements.txt`)."
+        ) from exc
+    return np
+
+
 def first_match_table(rules_bytes):
     """Action of the first matching valid rule for every one of the 2^20 keys (-1 = no match).
-    Needs numpy."""
-    import numpy as np
+    Needs optional numpy."""
+    np = _require_numpy()
     keys = np.arange(1 << 20, dtype=np.uint32)
     out = np.full(1 << 20, -1, dtype=np.int64)
     for rb in reversed(rules_bytes):
@@ -619,7 +632,7 @@ def first_match_table(rules_bytes):
 
 def rules_equivalent(a, b):
     """True if two rule tables give the same action for every 20-bit key (exhaustive)."""
-    import numpy as np
+    np = _require_numpy()
     return bool(np.array_equal(first_match_table(a), first_match_table(b)))
 
 

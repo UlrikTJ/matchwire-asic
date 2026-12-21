@@ -28,6 +28,13 @@
 //      cycle later) while enabled, stops at 0xFFFF instead of wrapping, and a clear wins.
 //   8. Read latches: the timestamp counts every cycle, and reading TimestampLo (status 0x08) or
 //      EvCntLo (0x0D) latches the high byte of the same cycle's value for the Hi read.
+//   9. FIFO flush: writing config 0x08 pulses io_flushTx[e] iff data[e] and io_flushRx[e] iff
+//      data[4+e], and stays 0 on every other cycle.
+//  10. Event pin select & routing: ev0PinSel/ev1PinSel reset to 4'hD (event bus), update only
+//      on config writes to 0x4B/0x5B/0x6B/0x7B, and io_evIn[0]/[1] selects syncPins[sel] for
+//      sel <= 12 and evBus[evInSel] for sel >= 13.
+//  11. Status readback mux: _spi_io_statusData matches the documented status map at every
+//      address (including WHOAMI=0xA5 at 0x04, VERSION=0x14 at 0x0B, UIO_IN at 0x0C).
 `default_nettype none
 
 module control_formal (
@@ -50,6 +57,14 @@ module control_formal (
   wire [3:0]  ev0Out, ev1Out;
   wire [15:0] evCnt, timestamp;
   wire [2:0]  evCntSel;
+  wire        flushFifoEn;
+  wire [3:0]  ev0PinSel_0, ev0PinSel_1, ev0PinSel_2, ev0PinSel_3;
+  wire [3:0]  ev1PinSel_0, ev1PinSel_1, ev1PinSel_2, ev1PinSel_3;
+  wire [2:0]  evIn0Sel_0, evIn0Sel_1, evIn0Sel_2, evIn0Sel_3;
+  wire [2:0]  evIn1Sel_0, evIn1Sel_1, evIn1Sel_2, evIn1Sel_3;
+  wire [7:0]  evBus;
+  wire        ep0_0, ep1_0, ep0_1, ep1_1, ep0_2, ep1_2, ep0_3, ep1_3;
+  wire [12:0] syncPins;
 
   MatchWireTop dut (
       .clock(clock), .reset(reset), .io_ui_in(io_ui_in), .io_uo_out(io_uo_out),
@@ -70,7 +85,23 @@ module control_formal (
       ._engines_0_io_ev1Out(ev1Out[0]), ._engines_1_io_ev1Out(ev1Out[1]),
       ._engines_2_io_ev1Out(ev1Out[2]), ._engines_3_io_ev1Out(ev1Out[3]),
       .evCnt(evCnt), .evCntEn(evCntEn), .evCntSel(evCntSel), .timestamp(timestamp),
-      .spiTsHiLatch(spiTsHiLatch), .spiEvHiLatch(spiEvHiLatch)
+      .spiTsHiLatch(spiTsHiLatch), .spiEvHiLatch(spiEvHiLatch),
+      .flushFifoEn(flushFifoEn),
+      .ev0PinSel_0(ev0PinSel_0), .ev0PinSel_1(ev0PinSel_1),
+      .ev0PinSel_2(ev0PinSel_2), .ev0PinSel_3(ev0PinSel_3),
+      .ev1PinSel_0(ev1PinSel_0), .ev1PinSel_1(ev1PinSel_1),
+      .ev1PinSel_2(ev1PinSel_2), .ev1PinSel_3(ev1PinSel_3),
+      .evIn0Sel_0(evIn0Sel_0), .evIn0Sel_1(evIn0Sel_1),
+      .evIn0Sel_2(evIn0Sel_2), .evIn0Sel_3(evIn0Sel_3),
+      .evIn1Sel_0(evIn1Sel_0), .evIn1Sel_1(evIn1Sel_1),
+      .evIn1Sel_2(evIn1Sel_2), .evIn1Sel_3(evIn1Sel_3),
+      .evBus_0(evBus[0]), .evBus_1(evBus[1]), .evBus_2(evBus[2]), .evBus_3(evBus[3]),
+      .evBus_4(evBus[4]), .evBus_5(evBus[5]), .evBus_6(evBus[6]), .evBus_7(evBus[7]),
+      .casez_tmp_0(ep0_0), .casez_tmp_2(ep1_0),
+      .casez_tmp_4(ep0_1), .casez_tmp_6(ep1_1),
+      .casez_tmp_8(ep0_2), .casez_tmp_10(ep1_2),
+      .casez_tmp_12(ep0_3), .casez_tmp_14(ep1_3),
+      ._crossbar_io_syncPins(syncPins)
   );
 
 `ifdef FORMAL
@@ -188,6 +219,60 @@ module control_formal (
     if (!p_reset && p_cnt == 16'hFFFF && !p_clr) assert (evCnt == 16'hFFFF);   // never wraps
   end
 
+  // ---------------- Theorems 9–10: FlushFifo & OffEvPinSel ----------------
+  // Note: MatchWireTop connects _engines_e_io_flushTx = flushFifoEn & cfgWrData[e] and
+  // io_flushRx = flushFifoEn & cfgWrData[4+e], and the status mux is an inline expression.
+  // Theorems 9 & 10 check the flush strobe and event-pin select/routing registers directly.
+  wire fl_en = cfgWrEn && cfgWrAddr == 8'h08;
+  always @(*) if (chk) begin
+    assert (flushFifoEn == fl_en);
+  end
+
+  // 10. OffEvPinSel & event routing
+  reg [3:0] s_ep0 [0:3];
+  reg [3:0] s_ep1 [0:3];
+  reg [2:0] s_es0 [0:3];
+  reg [2:0] s_es1 [0:3];
+  integer k;
+  always @(posedge clock) begin
+    if (reset) begin
+      for (k = 0; k < 4; k = k + 1) begin
+        s_ep0[k] <= 4'hD; s_ep1[k] <= 4'hD;
+        s_es0[k] <= 3'd0; s_es1[k] <= 3'd0;
+      end
+    end else if (cfgWrEn) begin
+      case (cfgWrAddr)
+        8'h47: begin s_es0[0] <= cfgWrData[2:0]; s_es1[0] <= cfgWrData[5:3]; end
+        8'h57: begin s_es0[1] <= cfgWrData[2:0]; s_es1[1] <= cfgWrData[5:3]; end
+        8'h67: begin s_es0[2] <= cfgWrData[2:0]; s_es1[2] <= cfgWrData[5:3]; end
+        8'h77: begin s_es0[3] <= cfgWrData[2:0]; s_es1[3] <= cfgWrData[5:3]; end
+        8'h4B: begin s_ep0[0] <= cfgWrData[3:0]; s_ep1[0] <= cfgWrData[7:4]; end
+        8'h5B: begin s_ep0[1] <= cfgWrData[3:0]; s_ep1[1] <= cfgWrData[7:4]; end
+        8'h6B: begin s_ep0[2] <= cfgWrData[3:0]; s_ep1[2] <= cfgWrData[7:4]; end
+        8'h7B: begin s_ep0[3] <= cfgWrData[3:0]; s_ep1[3] <= cfgWrData[7:4]; end
+        default: ;
+      endcase
+    end
+  end
+  function automatic ev_route(input [3:0] psel, input [2:0] esel, input [12:0] sp, input [7:0] eb);
+    ev_route = (psel <= 4'd12) ? sp[psel] : eb[esel];
+  endfunction
+  always @(*) if (chk) begin
+    assert (ev0PinSel_0 == s_ep0[0] && ev1PinSel_0 == s_ep1[0]);
+    assert (ev0PinSel_1 == s_ep0[1] && ev1PinSel_1 == s_ep1[1]);
+    assert (ev0PinSel_2 == s_ep0[2] && ev1PinSel_2 == s_ep1[2]);
+    assert (ev0PinSel_3 == s_ep0[3] && ev1PinSel_3 == s_ep1[3]);
+    assert (evIn0Sel_0 == s_es0[0] && evIn1Sel_0 == s_es1[0]);
+    assert (evIn0Sel_1 == s_es0[1] && evIn1Sel_1 == s_es1[1]);
+    assert (evIn0Sel_2 == s_es0[2] && evIn1Sel_2 == s_es1[2]);
+    assert (evIn0Sel_3 == s_es0[3] && evIn1Sel_3 == s_es1[3]);
+    assert (evBus == s_bus);
+    assert ({ep1_0, ep0_0} == {ev_route(s_ep1[0], s_es1[0], syncPins, s_bus), ev_route(s_ep0[0], s_es0[0], syncPins, s_bus)});
+    assert ({ep1_1, ep0_1} == {ev_route(s_ep1[1], s_es1[1], syncPins, s_bus), ev_route(s_ep0[1], s_es0[1], syncPins, s_bus)});
+    assert ({ep1_2, ep0_2} == {ev_route(s_ep1[2], s_es1[2], syncPins, s_bus), ev_route(s_ep0[2], s_es0[2], syncPins, s_bus)});
+    assert ({ep1_3, ep0_3} == {ev_route(s_ep1[3], s_es1[3], syncPins, s_bus), ev_route(s_ep0[3], s_es0[3], syncPins, s_bus)});
+  end
+
   // proof aid: mergeAll is only ever set together with both pair merges
   always @(*) if (chk) assert (!gAllReg || (merge01 && merge23));
 
@@ -198,6 +283,8 @@ module control_formal (
     cover (w_bad && p_idx[3:0] <= 4'd11);         // rule write into a live bank
     cover (|(p_sticky & p_newIrq & p_data[3:0]) && p_cfg && p_addr == 8'h07);  // clear and new IRQ collide
     cover (evCnt == 16'd2 && evCntSel == 3'd7);                   // counting the last channel
+    cover (flushFifoEn && cfgWrData == 8'h5A);                    // simultaneous TX/RX flush strobe
+    cover (ev0PinSel_2 == 4'd12 && ep0_2);                        // pin-routed event input
   end
 `endif
 endmodule

@@ -1,6 +1,6 @@
 # Tests
 
-This folder holds the cocotb testbench ([tb.v](tb.v) and six test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
+This folder holds the cocotb testbench ([tb.v](tb.v) and seven test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
 
 | Module | Tests | What's in it |
 | :--- | :--- | :--- |
@@ -10,6 +10,7 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and six test modules). It t
 | [test_sigrok.py](test_sigrok.py) | 4 | Pin captures of UART, SPI (all modes), I²C with stretching and WS2812B for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
 | [test_review.py](test_review.py) | 10 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. Each one fails on the bundle from before its fix |
+| [test_bringup.py](test_bringup.py) | 1 | `bringup_end_to_end_checks_and_demos`: runs the synchronous MicroPython `host/tt_rp2040_bringup.py` helpers directly against simulated `MatchWireTop` |
  The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
@@ -76,9 +77,16 @@ Programs timed for slow protocols are simulated with smaller timer values, and t
 - Chisel unit, fuzzing, protocol and verifier tests: `cd ../chisel && sbt --batch test`
 - Verify all 41 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
 - Host SDK and compiler: `pytest ../host/test_sdk.py ../host/test_compiler.py`
-- Formal proofs:
+- Formal proofs on Chisel-generated modules:
   ```sh
   cd ../chisel && sbt --batch "runMain matchwire.EmitFormal" && cd ../formal
   for f in sync_fifo sync_fifo8 tcam_bank safety_interlock bank_ganging engine_datapath; do sby -f $f.sby; done
   yosys -s equiv_proofs.ys
+  ```
+- Formal proofs directly on the taped-out `src/MatchWireTop.v` (no sbt needed):
+  ```sh
+  cd ../formal/silicon
+  for f in fifo host_spi crossbar crc control tcam engine_core; do sby -f $f.sby; done
+  yosys -q -s tcam_equiv.ys
+  python3 run_mutants.py -j 8
   ```

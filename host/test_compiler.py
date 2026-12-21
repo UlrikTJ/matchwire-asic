@@ -301,3 +301,41 @@ def test_verifier_ignores_value_bits_outside_the_mask_and_pack_action_checks_ran
     with pytest.raises(ValueError):
         pack_action(0, timer=4)
     assert pack_action(0, out_c=OutCOp.DRIVE_1) == (2 << 11)
+
+
+def test_matchwire_wave_parses_vcd_and_renders_ascii(tmp_path):
+    from host.matchwire_wave import format_transitions, parse_vcd, render_ascii
+
+    vcd_path = tmp_path / "sample.vcd"
+    vcd_path.write_text(
+        "\n".join([
+            "$timescale 1ns $end",
+            "$scope module top $end",
+            "$var wire 1 ! tx $end",
+            "$var wire 1 \" sclk $end",
+            "$upscope $end",
+            "$enddefinitions $end",
+            "$dumpvars",
+            "1!",
+            "0\"",
+            "$end",
+            "#100",
+            "0!",
+            "#200",
+            "1\"",
+            "#300",
+            "1!",
+            "0\"",
+            "#400",
+        ]),
+        encoding="utf-8",
+    )
+    parsed = parse_vcd(str(vcd_path))
+    assert parsed["timescale_ns"] == 1.0
+    assert parsed["end_ns"] == 400.0
+    assert [s["name"] for s in parsed["signals"]] == ["top.tx", "top.sclk"]
+    ascii_out = render_ascii(parsed, width=40)
+    assert "top.tx" in ascii_out and "top.sclk" in ascii_out
+    edges = format_transitions(parsed, window=(50.0, 350.0), limit=10)
+    assert "top.tx = 0" in edges and "top.sclk = 1" in edges
+

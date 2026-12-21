@@ -27,7 +27,7 @@ SRC = os.path.join(HERE, "../../src/MatchWireTop.v")
 
 # Cycles from reset that the bounded check explores, per harness. host_spi needs whole SPI bytes
 # through the synchronizers (its covers reach every command within 44 cycles).
-BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8, "control.sby": 6, "tcam.sby": 4}
+BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8, "control.sby": 6, "tcam.sby": 4, "engine_core.sby": 6}
 # Bugs that need longer frames: 4 bytes for an auto-incremented WRITE_CFG, a POP_RX continuation
 # byte, and 17 bytes in one frame for the byte counter.
 DEEP = {"no WRITE_CFG auto-increment": 72, "POP_RX continuation inverted": 56, "byte counter wraps after 16 bytes": 300}
@@ -105,6 +105,19 @@ MUTANTS = [
     ("tcam.sby", "prove", "TcamBank", "  wire        _GEN_4 = io_wrEn & ~io_locked;", "  wire        _GEN_4 = io_wrEn;", "locked bank still written"),
     ("tcam.sby", "prove", "TcamBank", "if (_GEN_4 & io_wrIdx == 4'h9) begin", "if (_GEN_4 & io_wrIdx[2:0] == 3'h1) begin", "slot 9 aliased"),
     ("tcam_equiv.ys", None, "TcamBank", "(_GEN ? (h ? actReg_0 : actReg_1) : h_2 ? actReg_2 : actReg_3)", "(_GEN ? (h ? actReg_1 : actReg_0) : h_2 ? actReg_2 : actReg_3)", "priority swapped between rules 0 and 1"),
+    # New control.sby theorems: FlushFifo & OffEvPinSel
+    ("control.sby", "prove", "MatchWireTop", "  wire        flushFifoEn = _spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h8;", "  wire        flushFifoEn = _spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h9;", "FlushFifo on wrong address"),
+    ("control.sby", "prove", "MatchWireTop", "      ev0PinSel_0 <= 4'hD;", "      ev0PinSel_0 <= 4'h0;", "E0 ev0PinSel resets to pin 0 instead of evBus"),
+    ("control.sby", "prove", "MatchWireTop", "        ev0PinSel_2 <= _spi_io_cfgWrData[3:0];", "        ev0PinSel_2 <= _spi_io_cfgWrData[7:4];", "E2 ev0PinSel writes wrong nibble"),
+    ("control.sby", "prove", "MatchWireTop", "      evBus_6 <= _engines_3_io_ev0Out;", "      evBus_6 <= _engines_3_io_ev1Out;", "evBus channel 6 swapped with 7"),
+    # New engine_core.sby theorems on EngineDatapath / EngineDatapath_1
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "  wire        shiftInBit = io_nrziRxMode ? _shiftInBit_T : io_inA;", "  wire        shiftInBit = io_nrziRxMode ? ~_shiftInBit_T : io_inA;", "E0 NRZI shift input inverted"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "      casez_tmp_0 = timerZeroReg ? timer : timer - 16'h1;", "      casez_tmp_0 = timer - 16'h1;", "E0 timer underflows past zero"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "  wire        srNextOutBit = io_msbFirst ? casez_tmp[7] : casez_tmp[0];", "  wire        srNextOutBit = io_msbFirst ? sr[7] : sr[0];", "E0 outA/B skips srNext forwarding"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "      wdogFaultReg <= ~_GEN & wdogTrip | ~io_clearSticky & wdogFaultReg;", "      wdogFaultReg <= ~io_clearSticky & wdogFaultReg;", "E0 watchdog fault never latches"),
+    ("engine_core.sby", "e1_prove", "EngineDatapath_1", "        tsHiLatch <= io_timestamp[15:8];", "        tsHiLatch <= io_timestamp[7:0];", "E1-E3 tsHiLatch captures low byte"),
+    ("engine_core.sby", "e1_prove", "EngineDatapath_1", "     io_phaseKeyMode ? outCValReg : _shiftInBit_T,", "     io_phaseKeyMode ? _shiftInBit_T : outCValReg,", "E1-E3 phaseKeyMode swapped"),
+    ("engine_core.sby", "e1_prove", "EngineDatapath_1", "      if (_GEN_0)\n        state <= 5'h0;", "      if (wdogFaultReg)\n        state <= 5'h0;", "E1-E3 halt leaves state nonzero"),
 ]
 
 
@@ -120,7 +133,7 @@ def as_bmc(sby_text, depth):
     """The same harness, run as a bounded check from reset instead of k-induction."""
     out = re.sub(r"^prove: mode prove$", "prove: mode bmc", sby_text, flags=re.M)
     out = re.sub(r"^prove: depth \d+$", f"prove: depth {depth}", out, flags=re.M)
-    out = re.sub(r"^smtbmc z3$", f"smtbmc {SOLVER}", out, flags=re.M)
+    out = re.sub(r"^smtbmc (?:z3|yices)$", f"smtbmc {SOLVER}", out, flags=re.M)
     if out.count("mode bmc") != 1 or f"depth {depth}" not in out:
         raise SystemExit("no 'prove: mode prove' / 'prove: depth' options to rewrite")
     return out

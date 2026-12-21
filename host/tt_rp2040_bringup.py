@@ -14,10 +14,13 @@ Host SPI pinout on tt_um_matchwire:
   uo_out[1] -> host_irq
 """
 
+import math
+
 try:
     from host.matchwire_sdk import (
         CfgAddr,
         MatchWireHost,
+        VERSION_V14,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
         uart_tx_rules,
@@ -26,10 +29,54 @@ except ImportError:  # flat layout on the demo board: matchwire_sdk.py next to t
     from matchwire_sdk import (
         CfgAddr,
         MatchWireHost,
+        VERSION_V14,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
         uart_tx_rules,
     )
+
+try:
+    from host.matchwire_timing import i2c_master as _i2c_master_timing
+except ImportError:
+    try:
+        from matchwire_timing import i2c_master as _i2c_master_timing
+    except ImportError:
+        _i2c_master_timing = None
+
+
+def _pick_i2c_timers(clock_hz, i2c_hz, stretching=True):
+    """Pick UM10204-compliant (t0, t1) for i2c_master_bidir_1x48.
+
+    Uses host.matchwire_timing.i2c_master() when available, and falls back to the same
+    tLOW/tHIGH/fSCL inequalities on a flat MicroPython layout where matchwire_timing.py
+    may not be copied over.
+    """
+    if i2c_hz <= 100_000:
+        mode = "standard"
+        tlow_min, thigh_min = 4.7e-6, 4.0e-6
+    elif i2c_hz <= 400_000:
+        mode = "fast"
+        tlow_min, thigh_min = 1.3e-6, 0.6e-6
+    else:
+        mode = "fast-plus"
+        tlow_min, thigh_min = 0.5e-6, 0.26e-6
+
+    if _i2c_master_timing is not None:
+        r = _i2c_master_timing(clock_hz, mode=mode, stretching=stretching)
+        t0, t1 = r["T0"], r["T1"]
+        if t0 < 3:
+            t0 = 3
+        return t0, t1
+
+    cyc = 1.0 / float(clock_hz)
+    t0 = max(3, int(math.ceil(tlow_min / (2.0 * cyc))) - 1)
+    if stretching:
+        t0 = max(t0, int(math.ceil(thigh_min / cyc)) - 3)
+    t1 = max(4, int(math.ceil(thigh_min / cyc)) - t0 - 2)
+    min_period = int(math.ceil(float(clock_hz) / float(i2c_hz)))
+    if 3 * (t0 + 1) + (t1 + 1) < min_period:
+        t1 = min_period - 3 * (t0 + 1) - 1
+    return t0, t1
 
 
 class DemoBoardSpiTransport:
@@ -91,8 +138,10 @@ class MachineSpiTransport:
         return list(rx)
 
 
-def bringup_check(tt, project_name="tt_um_matchwire", clock_hz=10_000_000, settle_fn=None):
-    """Enable design on TT demo board, reset, verify WHOAMI (0xA5), flags, and timestamp."""
+def bringup_check(
+    tt, project_name="tt_um_matchwire", clock_hz=10_000_000, settle_fn=None, expected_version=VERSION_V14
+):
+    """Enable design on TT demo board, reset, verify WHOAMI (0xA5), VERSION (0x14), flags, and timestamp."""
     if hasattr(tt, "shuttle") and hasattr(tt.shuttle, project_name):
         getattr(tt.shuttle, project_name).enable()
 
@@ -114,6 +163,13 @@ def bringup_check(tt, project_name="tt_um_matchwire", clock_hz=10_000_000, settl
     if who != WHOAMI_MAGIC:
         raise RuntimeError(f"MatchWire WHOAMI mismatch: got 0x{who:02x}, expected 0x{WHOAMI_MAGIC:02x}")
 
+    if expected_version is not None:
+        ver = host.version()
+        if ver != expected_version:
+            raise RuntimeError(
+                f"MatchWire VERSION mismatch: got 0x{ver:02x}, expected 0x{expected_version:02x}"
+            )
+
     sticky = host.read_sticky_err()
     if sticky != 0:
         raise RuntimeError(f"Non-zero STICKY_ERR after reset: 0x{sticky:02x}")
@@ -133,6 +189,7 @@ def bringup_check(tt, project_name="tt_um_matchwire", clock_hz=10_000_000, settl
 def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_000, bundle=None, max_polls=1000):
     """Load 8N1 UART TX onto Engine 0 -> uo_out[2] and stream message."""
     host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "uart_tx")
     else:
@@ -148,7 +205,7 @@ def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_0
     while idx < len(message):
         _, tx_ready = host.read_fifo_flags()
         # tx_ready only guarantees >= 1 free slot (SyncFifo: ready = count != depth),
-        # so push exactly one byte per ready check to never overflow the 4-deep FIFO.
+        # so push exactly one byte per ready check to never overflow the 8-deep E0 TX FIFO.
         if tx_ready & 0x01:
             host.push_tx(0, [message[idx]])
             idx += 1
@@ -183,19 +240,20 @@ def demo_i2c_bidir_read(
     if not (1 <= read_len <= 15):
         raise ValueError("read_len must be 1..15 (4-bit aux_cfg)")
     host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "i2c_master_bidir_1x48")
     else:
         host.load_program(0, i2c_master_bidir_1x48_rules(), rules_per_bank=12)
 
-    quarter_period = max(3, int(round(clock_hz / (4.0 * i2c_hz))) - 1)
+    t0, t1 = _pick_i2c_timers(clock_hz, i2c_hz)
     host.set_open_drain_mask(0x03)  # uio[0]=SDA, uio[1]=SCL open-drain enforced at pad edge
     host.route_uio_out(0, 0)        # uio[0] <- E0.outA (SDA)
     host.route_uio_out(1, 1)        # uio[1] <- E0.outB (SCL)
     host.configure_engine(
         0,
-        t0=quarter_period,
-        t1=quarter_period,
+        t0=t0,
+        t1=t1,
         n_cfg=7,
         aux_cfg=read_len & 0x0F,
         const_cfg=((dev_addr_7bit & 0x7F) << 1) | 0x01,
