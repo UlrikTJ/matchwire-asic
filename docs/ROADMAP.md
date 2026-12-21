@@ -68,7 +68,7 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation and the tear-free timestamp and event-counter latches
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
 
-47 planted bugs (`run_mutants.py`, run in CI). An outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does, with three mutants for it. The same review pointed out that the script counted any proof that didn't pass as a catch. Now a catch needs a failing trace from reset, which 45 of the 47 have; the other two need 256 cycles or 65,535 events to show, and for those the unbounded proof fails.
+48 planted bugs (`run_mutants.py`, run in CI). An outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does, with three mutants for it. A later review found the CRC proof didn't check which bit StepSrBit feeds in; it does now, with one more mutant. The first review also pointed out that the script counted any proof that didn't pass as a catch. Now a catch needs a failing trace from reset, which 46 of the 48 have; the other two need 256 cycles or 65,535 events to show, and for those the unbounded proof fails.
 
 Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
 
@@ -92,6 +92,48 @@ Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of f
 - **Rule minimizer** (`matchwire_compiler.py minimize`). Merges same-action rules on adjacent key cubes without changing first-match order, and checks all 2^20 keys against the original. The shipped bundle has three such pairs; they're left as they are, since the bundle must match the Scala emitter.
 
 Not done: a waveform annotator that prints engine states next to `uio`/`uo_out` traces, a USB low-speed TOKEN/DATA0/ACK loopback demo, and an end-to-end run of [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) against the simulator.
+
+### Deep review (December 2026)
+
+Seven reviewers went through every program, the host tools, the tests and the proofs, each
+against the relevant spec. The bugs that could be fixed without more rules are fixed, and each
+fix in the bundle has a test that fails on the old bundle (`test/test_review.py`, plus the
+existing SWD and I²C tests, which now check what they missed):
+
+- **DMX512 TX.** The break was 16 µs and the mark-after-break 8 µs; E1.11 wants at least 92 µs
+  and 12 µs from a transmitter. The break is now counted in T1 periods (96 µs with `aux_cfg = 11`)
+  and the MAB gets one more state (12 µs). 11 rules now.
+- **10BASE-T SFD receive.** The shift register kept the end of one frame, and with the next
+  preamble's first edge it could make a false 0xD5. Both ways back to idle now clear it.
+- **USB low-speed DPLL receive.** The edge rules also required D+ to have already flipped, so
+  a few nanoseconds of skew between D+ and D- lost the edge and the bit. Edges now key on D-
+  alone, and the test skews the lines by up to 9 cycles.
+- **Event triggers.** Four trigger rules (`event_spi_dac_tx`, `fault_injector`, `usb_ls_diff_tx`)
+  matched both event inputs, so a trigger arriving while the other event line was high was
+  missed. They now look at event 0 only.
+- **SWD write.** After a write's parity bit the master released SWDIO for the extra clock, and the
+  pull-up made it read as the start bit of a new packet. It now drives 0.
+- **Setup notes and docs.** 17 programs had notes or `aux_cfg` values that didn't match their
+  rules (10BASE-T TX's TP_IDL was 240 ns, not 300). The architecture doc now covers the
+  `POP_RX` byte timing, `WRITE_STAGING` byte order, reset values, `ClearSticky` and watchdog
+  recovery, and lists the limits that remain per program ("Known program limits").
+- **Host tools.** The RP2040 bring-up script sampled MISO after the rising edge, which for
+  `POP_RX` is the edge that loads the next byte, so the last bit of a read byte came from the
+  next one. It also imported `CfgAddr` in a way that fails on the board, and started the I²C
+  demo before queueing the write. The SDK's test mock now models the chip's MISO timing. `verify_rules` ignored masked-off key bits in the value, `pack_action` didn't range-check
+  fields, and `apply_verified_setup` now refuses to write T0 = 0 to a program that needs it.
+- **Tests that couldn't fail.** The I²C target tests never checked the ACK bits, the SWD model
+  didn't check the line after a write, and the CAN fuzzer's idle-time check was off by one when
+  the bus was never held busy (seed 949 failed on that). The sigrok checks skipped silently in CI if `sigrok-cli` went
+  missing; CI now requires it, and three tests decode their own captures too. The CRC proof
+  now checks which bit StepSrBit feeds in (one more mutant, 48 in all).
+- **Challenge.** Morse could run two letters together, and the setups now set the input mux
+  explicitly. The challenge README lists the limits that remain.
+
+Not fixed yet, because each needs more rules or a rewrite: 1-Wire timing, NEC repeat codes, the
+I²C master's START/STOP setup times, the USB handshake turnaround, CAN's final stuff bit, PS/2
+parity and timeout, SPI master CS framing, late data in SWD writes, Modbus 8E1, and the AM2302
+host's response window. The full list is in ARCHITECTURE.md under "Known program limits".
 
 ### Report and figures (`report/`)
 

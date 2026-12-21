@@ -278,3 +278,23 @@ def test_challenge_programs_verify_and_fit_at_50mhz():
             assert 0 <= addr <= 0x7F and all(0 <= v <= 0xFF for v in vals), name
     assert cp.morse_bytes("SOS ") == [0x08, 0x0F, 0x08, 0x01]
     assert cp.prescaler_split(3_000_000) == (12499, 14, 15)
+
+
+def test_verifier_ignores_value_bits_outside_the_mask_and_pack_action_checks_ranges():
+    import pytest
+    from host.matchwire_compiler import verify_rules
+    from host.matchwire_sdk import OutCOp, OutOp, pack_action, pack_key, pack_rule
+
+    # r0 has a stray in_a_rise value bit outside its mask: the TCAM ignores it, so r1 is dead
+    kv0, km0 = pack_key(state=0, in_a=0)
+    r0 = pack_rule(kv0 | (1 << 6), km0, next_state=0)
+    kv1, km1 = pack_key(state=0, in_a=0, in_a_rise=0)
+    r1 = pack_rule(kv1, km1, next_state=0)
+    rep = verify_rules([r0, r1])
+    assert any("rule[1]" in e and "shadowed" in e for e in rep.errors), rep.errors
+    assert not any("rule[0]" in e for e in rep.errors), rep.errors
+    with pytest.raises(ValueError):
+        pack_action(0, out_c=OutOp.TOGGLE)       # outC is 2 bits: TOGGLE (6) doesn't exist there
+    with pytest.raises(ValueError):
+        pack_action(0, timer=4)
+    assert pack_action(0, out_c=OutCOp.DRIVE_1) == (2 << 11)

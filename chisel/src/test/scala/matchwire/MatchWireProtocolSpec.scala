@@ -1499,7 +1499,7 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.writeCfg(CfgAddr.UoOutSel0, 0x00) // uo_out[2] = E0.outA
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT0Lo, bitPeriod - 1, 0)         // T0 = 1 bit
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffT1Lo, (2 * bitPeriod) - 1, 0)   // T1 = 2 bits (MAB & 2 stops)
-      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4*6=24c BREAK), nCfg=7
+      spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCntAuxCfg, 0x37) // auxCfg=3 (4*12=48c BREAK), nCfg=7
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffConstCfg, 0x00)  // DMX Start Code = 0x00
       spi.writeCfg(CfgAddr.EngBase + CfgAddr.OffCtrlEv, 0x00)    // LSB-first
       spi.loadProgram(0, Protocols.dmx512TxRules())
@@ -1517,18 +1517,19 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
         if ((uo & 0x02) != 0) sawIrq = true
       }
       spi.pushTx(0, Seq(0xff, 0x42))
-      spi.step(300)
+      spi.step(400)
       spi.onCycle = () => ()
 
-      // Locate initial BREAK low run (exact 24 cycles) followed by MAB high run (exact 12 cycles)
+      // Locate initial BREAK low run ((auxCfg + 1) x (T1 + 1) = 48 cycles) followed by MAB high run
+      // ((T1 + 1) + (T0 + 1) = 18 cycles)
       trace.head should be (1)
       val brkStart = trace.indexOf(0)
       brkStart should be > 0
       val brkEnd = trace.indexOf(1, brkStart)
-      (brkEnd - brkStart) should be (24)
+      (brkEnd - brkStart) should be (48)
 
       val mabEnd = trace.indexOf(0, brkEnd)
-      (mabEnd - brkEnd) should be (12)
+      (mabEnd - brkEnd) should be (18)
 
       // Decode 3 LSB-first 8N2 frames: Start Code 0x00 + channel bytes 0xFF, 0x42
       var cursor = mabEnd

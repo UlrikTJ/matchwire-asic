@@ -71,7 +71,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "T0 is one bit period; T1 is the half-bit delay to the middle of the start bit."
+        "notes": "One bit lasts T0 + 1 cycles (T0 = cycles per bit - 1). The start bit is sampled T1 + 1 cycles after its falling edge, so T1 = cycles per bit / 2 - 1."
       },
       "rules_hex": [
         "000280030009F00080",
@@ -356,7 +356,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "T0 and T1 set the two pulse widths; the bit period is T0 + T1."
+        "notes": "A 1 is high for T0 + 1 cycles, a 0 for T1 + 1; every bit lasts T0 + T1 + 2 cycles, plus one low cycle between bytes (T0 = 39, T1 = 19 at 50 MHz). The program doesn't time the latch: stop queuing bytes for at least 50 us (280 us for newer parts)."
       },
       "rules_hex": [
         "002AC0430201F02000",
@@ -401,7 +401,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": ""
+        "notes": "Each half bit lasts T0 + 1 cycles."
       },
       "rules_hex": [
         "002A41430201F02000",
@@ -738,7 +738,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": ""
+        "notes": "Half a BCLK period is T0 + 1 cycles; words are 8 bits, MSB first, left-justified. Keep the TX FIFO fed: after an underrun the next word always goes out as Left."
       },
       "rules_hex": [
         "002A53030201F02000",
@@ -883,8 +883,8 @@
       "name": "DMX512 Stage-Lighting TX",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 10,
-      "reachable_states": 6,
+      "rule_count": 11,
+      "reachable_states": 7,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -901,20 +901,21 @@
       "phase_key_mode": false,
       "setup": {
         "n_cfg": 7,
-        "aux_cfg": 3,
+        "aux_cfg": 11,
         "msb_first": false,
         "const_cfg": 0,
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg sets the break length (repeats - 1); const_cfg is the start code."
+        "notes": "T0 + 1 = one bit cell (4 us: T0 = 199 at 50 MHz), T1 + 1 = two cells (T1 = 399). Break = (aux_cfg + 1) x (T1 + 1) cycles: aux_cfg = 11 gives 96 us. Mark-after-break = T1 + T0 + 2 cycles (12 us). const_cfg is the start code."
       },
       "rules_hex": [
-        "010040430201F02000",
+        "010080430201F02000",
         "000000810001F00000",
-        "008040432081F00801",
+        "008080432081F00801",
         "000E80852081F20801",
-        "000040470081F00802",
+        "0000400D0081F00802",
+        "000040470081F00806",
         "000041090081F00803",
         "000541090181F00804",
         "0000808B0181F01804",
@@ -950,7 +951,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC)."
+        "notes": "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC). T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't check the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us): about 1.1 ms, T1 = 56249 at 50 MHz. Repeat codes (9 ms low, 2.25 ms high) aren't recognized and knock the receiver out of step."
       },
       "rules_hex": [
         "010040030009F00080",
@@ -995,11 +996,11 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg is sent when the TX FIFO is empty. The trigger arrives on an event input; set its channel in CtrlEv."
+        "notes": "const_cfg is sent when the TX FIFO is empty. The trigger is event input 0 (set its channel in CtrlEv); event input 1 is ignored. CS setup and hold are T0 + 1 cycles. Each update also pushes a byte to the RX FIFO: pop it, or the FIFO overflows after 4 updates."
       },
       "rules_hex": [
-        "002A5303C201F42000",
-        "000E5303C001F40000",
+        "002A53034201F42000",
+        "000E53034001F40000",
         "000022010001F00000",
         "000044050081F00801",
         "000543030181F00802",
@@ -1092,7 +1093,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg is the byte that fires the trigger event."
+        "notes": "const_cfg is the byte that fires the trigger event. T0 + 1 cycles is the idle timeout that realigns to a byte boundary: make it longer than the longest SCLK high or low phase and shorter than the gap between frames."
       },
       "rules_hex": [
         "000640030021F00200",
@@ -1135,10 +1136,10 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Fires on an event input from the snooper; set its channel in CtrlEv. Needs the open-drain mask on the target pin."
+        "notes": "Fires on event input 0 from the snooper (set its channel in CtrlEv); event input 1 is ignored. The glitch starts T0 + 1 cycles after the trigger and lasts T1 + 1 cycles. Needs the open-drain mask on the target pin."
       },
       "rules_hex": [
-        "000044C3C001F40000",
+        "000044C34001F40000",
         "000002C10001F00000",
         "000082450081F00801",
         "180002C10081F00802"
@@ -1172,7 +1173,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": ""
+        "notes": "With h cycles per half bit: T0 = 1.5 x h - 1 (locks out the edges between bits), T1 = 2.5 x h (end of frame). The first bit of every burst must be 1: send a preamble that starts with a 1."
       },
       "rules_hex": [
         "000640030005F00040",
@@ -1213,7 +1214,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = 0x80 matches the USB SYNC byte."
+        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. The end of packet is seen as a seventh 1, which pushes one extra byte (0xFC or 0xFD) after every packet: drop the last byte."
       },
       "rules_hex": [
         "000280030009F00080",
@@ -1260,19 +1261,19 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1 (32 at 50 MHz)."
+        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1 (32 at 50 MHz), T1 = bit cell / 2 - 2 (15). Bit-stuff errors (seven 1s) aren't flagged: check the CRC."
       },
       "rules_hex": [
-        "000280030019F00180",
+        "000280030009F00080",
         "0100C0010013F00020",
-        "000080030095F00041",
-        "000080030099F00181",
+        "000080030085F00041",
+        "000080030089F00081",
         "000000010093F00801",
         "000540050081F00801",
         "008200070501F05002",
         "000000030001F00002",
-        "000080070095F00043",
-        "000080070099F00183",
+        "000080070085F00043",
+        "000080070089F00083",
         "0000C00F0093F00803",
         "000040090081F00803",
         "010500071101F00004",
@@ -1281,8 +1282,8 @@
         "00C600073101F11004",
         "0005000B3101F30004",
         "0046000B3101F31004",
-        "0000800B0095F00045",
-        "0000800B0099F00185",
+        "0000800B0085F00045",
+        "0000800B0089F00085",
         "0000C00F0093F00805",
         "0000400D0081F00805",
         "010000070001F00006",
@@ -1317,10 +1318,10 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered from the event bus; set the channel in CtrlEv."
+        "notes": "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored."
       },
       "rules_hex": [
-        "012AC283C201F42000",
+        "012AC2834201F42000",
         "000002810001F00000",
         "01004D850801F00001",
         "008040052801F08001",
@@ -1360,13 +1361,13 @@
       "phase_key_mode": false,
       "setup": {
         "n_cfg": 7,
-        "aux_cfg": 3,
+        "aux_cfg": 4,
         "msb_first": false,
         "const_cfg": null,
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg = 3 gives the 300 ns TP_IDL at the end of a frame."
+        "notes": "T0 = 1, T1 = 2 at 50 MHz (2 + 3 cycle half bits). The TP_IDL pulse at the end of a frame lasts (aux_cfg + 1) x (T1 + 1) cycles: aux_cfg = 4 gives 300 ns."
       },
       "rules_hex": [
         "012A49430201F02000",
@@ -1407,7 +1408,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "T0 and aux_cfg set the pulse period: T0 = 65535 with aux_cfg = 11 gives 15.73 ms at 50 MHz."
+        "notes": "T0 and aux_cfg set the pulse period: T0 = 65535 with aux_cfg = 11 gives 15.73 ms at 50 MHz. T1 = 4 gives the 100 ns pulse."
       },
       "rules_hex": [
         "010042430001F00000",
@@ -1444,7 +1445,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = 0xD5 is the start-of-frame delimiter. T0 = 2."
+        "notes": "const_cfg = 0xD5 is the start-of-frame delimiter. T0 = 2, T1 = 4 at 50 MHz. The RX FIFO holds 4 bytes, so pop while the frame arrives."
       },
       "rules_hex": [
         "000440030005F00040",
@@ -1452,13 +1453,13 @@
         "000080050481F00801",
         "000440030005F00042",
         "000440030009F00082",
-        "00000001008DF00802",
+        "00100001008DF00802",
         "000080090081F00803",
         "000540070105F00044",
         "000540070109F00084",
         "004640070105F01044",
         "004640070109F01084",
-        "18000001008DF00804"
+        "18100001008DF00804"
       ]
     },
     "can_20a_tx_arb": {
@@ -1596,7 +1597,7 @@
         "04AA43272181F01814",
         "0018432B2181F21814",
         "0000442D0081F00815",
-        "000042EF0081F00816",
+        "0000426F0081F00816",
         "000044310081F00817",
         "000002C10081F00818",
         "000044350081F00819",
@@ -1776,7 +1777,7 @@
         "crc_poly": 40961,
         "crc_ctrl": 7,
         "ts_capture": false,
-        "notes": "const_cfg is the PID (0xC3 = DATA0)."
+        "notes": "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 65 at 50 MHz. SYNC and PID bits last T0 + 1 cycles and the rest T0 + 2, so SYNC and PID run about 4% fast at 50 MHz."
       },
       "rules_hex": [
         "0602D2830201F02000",

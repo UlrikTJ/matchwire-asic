@@ -1,6 +1,6 @@
 # Tests
 
-This folder holds the cocotb testbench ([tb.v](tb.v) and five test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
+This folder holds the cocotb testbench ([tb.v](tb.v) and six test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
 
 | Module | Tests | What's in it |
 | :--- | :--- | :--- |
@@ -9,6 +9,7 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and five test modules). It 
 | [test_demo.py](test_demo.py) | 1 | `demo_live_hot_swap`: E0 streams UART with no gap while E2 and E3 are reprogrammed three times, including a live merge of banks 2+3 |
 | [test_sigrok.py](test_sigrok.py) | 4 | Pin captures of UART, SPI (all modes), I²C with stretching and WS2812B for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
+| [test_review.py](test_review.py) | 4 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, and USB ACK event routing. Each one fails on the bundle from before the fix |
  The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
 
 ## Running
@@ -58,7 +59,7 @@ Open the waveform with `gtkwave tb.fst tb.gtkw` or `surfer tb.fst`.
 
 ## Third-party decoding
 
-`test_sigrok.py` and `test_challenge.py` write `sigrok_captures/<name>.vcd` plus a `<name>.json` naming the sigrok decoder, its options and the exact annotations it must print. After the cocotb run, [check_sigrok.py](check_sigrok.py) runs `sigrok-cli` (libsigrokdecode's own decoders) over each capture and fails on any difference. CI installs `sigrok-cli` from Ubuntu; locally the script skips if it's missing.
+`test_sigrok.py` and `test_challenge.py` write `sigrok_captures/<name>.vcd` plus a `<name>.json` naming the sigrok decoder, its options and the exact annotations it must print. After the cocotb run, [check_sigrok.py](check_sigrok.py) runs `sigrok-cli` (libsigrokdecode's own decoders) over each capture and fails on any difference. CI installs `sigrok-cli` from Ubuntu and sets `REQUIRE_SIGROK=1`, so a missing `sigrok-cli` fails there; locally the script skips. The UART, SPI and WS2812B tests also decode their own captures before writing them, so a broken capture fails in cocotb even without sigrok.
 
 Programs timed for slow protocols are simulated with smaller timer values, and the capture is written at the matching speed (`cycle_ns`), or the decoder's speed option is set to match, so the decoder still sees real timing.
 

@@ -586,16 +586,24 @@ async def fuzz_i2c_target(dut):
                     assert nack, f"own=0x{own:02x}: address 0x{other:02x} was ACKed"
                 elif kind < 0.65:
                     data = bytes(rng.randrange(256) for _ in range(rng.randrange(1, 4)))
-                    await master.write(own, data)
+                    # byte by byte, because cocotbext's write() only logs a NACK
+                    await master.send_start()
+                    nacks = [await master.send_byte(own << 1)]
+                    for byte in data:
+                        nacks.append(await master.send_byte(byte))
                     await master.send_stop()
+                    assert not any(nacks), f"own=0x{own:02x}: NACK pattern {nacks} on a write of {data.hex()}"
                     await ClockCycles(dut.clk, 20)
                     got = await mw.pop_rx_burst(spi, 0, len(data))
                     assert bytes(got) == data, f"own=0x{own:02x}: wrote {data.hex()}, RX FIFO {bytes(got).hex()}"
                 else:
                     reply = [rng.randrange(256) for _ in range(rng.randrange(1, 4))]
                     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + reply)
-                    got = await master.read(own, len(reply))
+                    await master.send_start()
+                    nack = await master.send_byte((own << 1) | 1)
+                    got = [await master.recv_byte(k == len(reply) - 1) for k in range(len(reply))]
                     await master.send_stop()
+                    assert not nack, f"own=0x{own:02x}: read address NACKed"
                     assert list(got) == reply, f"own=0x{own:02x}: read {list(got)}, queued {reply}"
                 await ClockCycles(dut.clk, rng.randrange(10, 60))
                 assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, "unexpected RX bytes"
@@ -888,6 +896,10 @@ async def fuzz_swd_master(dut):
                         phase = "WRPAR"
                 elif phase == "WRPAR":
                     obs["wrpar"] = swdio
+                    phase = "WREND"
+                elif phase == "WREND":
+                    if not (drv and swdio == 0):
+                        errors.append("SWDIO not driven low on the idle cycle after a write")
                     phase = "DONE"
                 elif phase == "DONE" and ack != 1 and drv and swdio == 0:
                     errors.append("SWDIO driven low after a WAIT/FAULT ACK")
@@ -1098,8 +1110,9 @@ async def fuzz_manchester_loopback(dut):
 # --------------------------------------------------------------------------------------------
 
 class ControlModel:
-    """Host-visible control state, written from the register docs (ARCHITECTURE.md sections 4
-    and 7), not from the RTL."""
+    """Host-visible control state, modelled on the register docs (ARCHITECTURE.md sections 4 and 7).
+    The RunMerge lock rule follows the RTL's expression term for term, so it would agree with a
+    mistake there; control.sby checks that rule against principles instead."""
     TX_CAP = [8, 4, 4, 4]
 
     def __init__(self):
@@ -1150,7 +1163,9 @@ async def fuzz_control_plane(dut):
     rule commits to random banks and slots, TX pushes past full, RX pops from empty FIFOs,
     flushes, sticky and IRQ clears, IRQ enables. After every operation the run bits, FIFO flags,
     sticky errors, IRQ bits and the host IRQ pin must match a model written from the register
-    documentation. Rules committed here are never valid, so the engines stay idle."""
+    documentation. Rules committed here are never valid, so the engines stay idle; that also
+    means no interrupt source is ever active, so the IRQ checks only cover the idle case
+    (control.sby and test_v14_hw_upgrades cover masking and clearing)."""
     rng = fuzz_rng(dut, "fuzz_control_plane")
     spi = await mw.setup_dut(dut)
     m = ControlModel()
@@ -1369,7 +1384,7 @@ async def fuzz_can_arbitration(dut):
             assert state["sof"] is not None, f"{ctx}: never sent SOF"
             assert state["sof"] - busy >= 144, f"{ctx}: SOF only {state['sof'] - busy} cycles after the bus went idle"
             if lose_at is None:
-                start = state["sof"] - busy - 1 + 1
+                start = state["sof"] - max(busy, 1)     # log starts at cycle max(busy, 1)
                 wire = [log[start + 12 * i + 6] for i in range(len(ours))]
                 for i in range(len(ours)):
                     cell = log[start + 12 * i:start + 12 * i + 12]

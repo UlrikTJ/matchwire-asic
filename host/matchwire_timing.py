@@ -69,7 +69,12 @@ def i2c_master(clock_hz, mode="fast", stretching=True):
     synchronizer. With `stretching` (the default) tHIGH must also hold after a device stretches
     the clock, when the master holds SCL high for only T0+3 cycles. In standard mode that costs
     speed: 4.0 us after a stretch needs T0 >= 197 at 50 MHz, about 83.5 kHz. Pass
-    stretching=False only if no device on the bus ever stretches SCL."""
+    stretching=False only if no device on the bus ever stretches SCL.
+
+    It checks the SCL clock only. The START and STOP timings are not checked: tHD;STA is T0+1
+    cycles, tSU;STA and tSU;STO are T1+1 (about 3 cycles after a stretch longer than T1), and
+    tBUF can be a single cycle when the next transfer is already queued. ARCHITECTURE.md lists
+    these under "Known program limits"."""
     f_max, tlow_min, thigh_min = I2C_MODES[mode]
     cyc = 1.0 / clock_hz
     best = None

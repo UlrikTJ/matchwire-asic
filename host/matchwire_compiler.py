@@ -294,7 +294,7 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
         u = unpack_rule(rb)
         if not u["valid"]:
             continue
-        cube = _propagate_physics(u["key_val"], u["key_mask"])
+        cube = _propagate_physics(u["key_val"] & u["key_mask"], u["key_mask"])  # value bits outside the mask are ignored by the TCAM
         if cube is None:
             errors.append(
                 f"{label(idx)} has a physically unsatisfiable key (e.g. edge/level contradiction)."

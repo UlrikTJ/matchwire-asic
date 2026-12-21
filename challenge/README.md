@@ -86,6 +86,27 @@ to match. The programs don't change, only T0/T1. The 50 MHz values in the table 
   Bus receive (the data bit alternates between the two wires, but an engine only shifts in its
   inA, so it would take two engines each catching every other bit).
 
+### Limits found in the December 2026 review
+
+The deep review (see the ROADMAP) went through these programs too. One bug is fixed; the rest are
+limits to know about.
+
+- **Morse letter gap (fixed).** A character pushed after the keyer went idle used to start with a
+  1-tick gap, so if it arrived just as the previous one finished the two letters ran together. The
+  first element now always waits a full 3-tick letter gap.
+- **AM2302 host: sensor response time.** The host program checks the line 45 µs (T0) after it lets
+  go. A sensor that starts its response later than that (the datasheet allows 20–40 µs, but some
+  parts are slower) is reported as missing. A larger T0 fixes it at the cost of a later sample
+  point for the data bits.
+- **AM2302 host: 5 bytes, 4-deep RX FIFO.** A reading is 5 bytes and E0's RX FIFO holds 4, so the
+  host has to pop at least one byte during the 4 ms reading, or the checksum byte is lost (the
+  sticky overflow flag shows it).
+- **AM2302 sensor: sends whatever is queued.** It sends every byte in its TX FIFO, not exactly 5:
+  queue exactly one reading before each host start.
+- **Maple Bus: lines driven high while idle.** The transmitter drives both lines high between
+  frames rather than releasing them (releasing caused a glitch on SDCKB at the start pattern), so
+  the host should halt the engine before a peripheral answers.
+
 ### Tricks that made them fit
 
 - **Bit strings of any length.** Bytes carry up to 7 bits plus a 1 as an end marker. With the

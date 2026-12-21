@@ -69,7 +69,9 @@ def morse_keyer_rules():
     it with const 0x01, so rx_ready in the key means "only the end marker is left"."""
     tick = dict(ev_in=1, ev_in_mask=1)
     b = ProtocolBuilder("morse_keyer")
-    b.on("IDLE", tx_valid=1).do(out_a=D0, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, cnt=CntOp.CLEAR).goto("GAP", "load_first")
+    # a full 3-tick gap before the first element, so a character pushed just after the previous
+    # one finished still gets a proper letter gap
+    b.on("IDLE", tx_valid=1).do(out_a=D0, sr=SrOp.LOAD_TX, fifo=FifoOp.POP_TX, cnt=CntOp.LOAD_N_CFG).goto("GAP", "load_first")
     b.on("IDLE").do(out_a=D0).goto("IDLE", "idle")
     b.on("GAP", **tick, cnt_zero=0).do(cnt=CntOp.DEC).goto("GAP", "gap_count")
     b.on("GAP", **tick, cnt_zero=1, rx_ready=1).do(cnt=CntOp.LOAD_N_CFG).goto("WORD", "word_gap")
@@ -114,6 +116,7 @@ def morse(unit_cycles, clock_hz=50_000_000):
         "banks": {0: morse_keyer_rules().rules, 1: prescaler_rules().rules},
         "setup": [
             (CfgAddr.UO_OUT_SEL0, [0x00]),            # uo_out[2] = E0 outA
+            (E(0, CfgAddr.OFF_IN_MUX), [0xDD]),       # shift in constant 0s (the reset value, set anyway)
             (E(0, CfgAddr.OFF_CNT_AUX_CFG), [0x02]),  # N = 2: dah and letter gap are 3 ticks
             (E(0, CfgAddr.OFF_CONST_CFG), [0x01]),    # end marker
             (E(0, CfgAddr.OFF_CTRL_EV), [0x02]),      # ev_in0 = event channel 2 (E1 ev0), LSB first
@@ -188,6 +191,7 @@ def ir_rc6(half_bit_cycles, clock_hz=50_000_000):
         "banks": {0: rc6_rules().rules},
         "setup": [
             (CfgAddr.UO_OUT_SEL0, [0x00]),
+            (E(0, CfgAddr.OFF_IN_MUX), [0xDD]),                  # shift in constant 0s
             (E(0, CfgAddr.OFF_T0_LO), _u16(half_bit_cycles - 1) + _u16(2 * half_bit_cycles - 1)),
             (E(0, CfgAddr.OFF_CNT_AUX_CFG), [(1 << 4) | 2]),  # N = 2 (3 x 2t), AUX = 1 (header flag)
             (E(0, CfgAddr.OFF_CONST_CFG), [0x02]),
@@ -240,8 +244,11 @@ def maple_frame(command, dest, src, words):
 
 
 def maple_bus(slot_cycles=12, clock_hz=50_000_000):
-    """SDCKA on uio[0], SDCKB on uio[1] (push-pull while sending). 12-cycle slots at 50 MHz
-    give 480 ns per bit, about 2 Mbit/s like the Dreamcast."""
+    """SDCKA on uio[0], SDCKB on uio[1]. Both lines are driven push-pull, high while idle, so halt
+    the engine (which releases uio) before a peripheral answers on the same wires. (Releasing them
+    in IDLE instead would make every frame start with a Hi-Z -> driven-high switch, which can
+    glitch the line low for an instant.) 12-cycle slots at 50 MHz give 480 ns per bit, about
+    2 Mbit/s like the Dreamcast."""
     return {
         "banks": {0: maple_rules().rules},
         "setup": [
@@ -304,6 +311,7 @@ def t55xx(half_period_cycles=200, gap_fc=24, clock_hz=50_000_000):
         "banks": {0: t55xx_rules().rules},
         "setup": [
             (CfgAddr.UO_OUT_SEL0, [0x00]),
+            (E(0, CfgAddr.OFF_IN_MUX), [0xDD]),                  # shift in constant 0s
             (E(0, CfgAddr.OFF_T0_LO), _u16(half_period_cycles - 1) + _u16(gap_fc * 2 * half_period_cycles - 1)),
             (E(0, CfgAddr.OFF_CNT_AUX_CFG), [(11 << 4) | 8]),
             (E(0, CfgAddr.OFF_CONST_CFG), [0x02]),

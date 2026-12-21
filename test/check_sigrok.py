@@ -17,7 +17,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def main():
     if not shutil.which("sigrok-cli"):
-        print("sigrok-cli not installed; skipping (CI installs it)")
+        if os.environ.get("REQUIRE_SIGROK"):
+            print("sigrok-cli not installed, and REQUIRE_SIGROK is set")
+            return 1
+        print("sigrok-cli not installed; skipping (CI installs it and sets REQUIRE_SIGROK)")
         return 0
     caps = sorted(glob.glob(os.path.join(HERE, "sigrok_captures", "*.json")))
     if not caps:

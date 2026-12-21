@@ -124,7 +124,7 @@ How the pins behave:
 
 Rules are loaded through a single 72-bit (9-byte) staging shift register, then committed to one rule slot with a one-hot write strobe. This avoids two expensive alternatives: a 48 × 69-bit parallel write and readback bus, and a 3,312-bit chip-wide scan chain. The scan chain would slow gate-level simulation, add hold buffers, and make live reconfiguration impossible. Each rule takes 12 SPI bytes (a 10-byte `WRITE_STAGING` and a 2-byte `COMMIT_RULE`), so loading a 5-rule protocol takes 60 bytes, roughly 3,840 system clocks at `clk/8` or 4,800 at `clk/10`.
 
-The staging register packs a rule like this (bits 71:69 are ignored):
+Bytes shift in at the bottom of the register, so send the 9 bytes of a rule most significant first: the first byte ends up in bits 71:64. The staging register packs a rule like this (bits 71:69 are ignored):
 
 | Bits | Field |
 | :---: | :--- |
@@ -133,7 +133,7 @@ The staging register packs a rule like this (bits 71:69 are ignored):
 | 40 | `valid` |
 | 68:41 | `action` |
 
-There's no rule readback. Rule images are checked against the Scala model and the verified JSON bitstreams instead. The `WhoAmI` register (`0xA5`) confirms the SPI link works.
+There's no rule readback. Rule images are checked against the Scala model and the verified JSON bitstreams instead. The `WhoAmI` register (`0xA5`) confirms the SPI link works. MISO drives 0 while CS is high rather than floating, so MatchWire can't share an SPI bus with other devices.
 
 ### Commands
 
@@ -144,7 +144,7 @@ There's no rule readback. Rule images are checked against the Scala model and th
 | `0x03` | `WRITE_CFG` | address, then data bytes | Writes configuration registers. The address auto-increments. |
 | `0x04` | `READ_STATUS` | address, then one byte back | Reads a status register |
 | `0x05` | `PUSH_TX` | engine id, then data bytes | Pushes bytes into an engine's TX FIFO |
-| `0x06` | `POP_RX` | engine id, then continue bytes | Pops one byte from an engine's RX FIFO. Each following byte with `mosi[0] = 1` pops another while CS stays low. |
+| `0x06` | `POP_RX` | engine id, then continue bytes | Pops one byte from an engine's RX FIFO when the engine id completes, and returns it on MISO during the *next* byte. Each following byte with `mosi[0] = 1` pops another, returned during the byte after it. So a frame of 2 + n bytes returns n bytes: send n − 1 continue bytes with bit 0 set and a last byte with bit 0 clear. A last byte with bit 0 set pops one more byte that is never returned, and no flag shows it. |
 
 ### Global configuration registers
 
@@ -152,13 +152,13 @@ There's no rule readback. Rule images are checked against the Scala model and th
 | :---: | :--- | :--- |
 | `0x00` | `RunMerge` | `[3:0]` run bits for E0–E3, `[4]` `merge_01`, `[5]` `merge_23`, `[6]` `merge_all`. Protected by the merge write-lock (Section 7). |
 | `0x01` | `OdMask` | `[7:0]` open-drain enforcement per `uio` pin |
-| `0x02`–`0x03` | `CrcPolyLo/Hi` | 16-bit CRC polynomial, shared by all engines |
+| `0x02`–`0x03` | `CrcPolyLo/Hi` | 16-bit CRC polynomial, shared by all engines. Resets to `0x1021`. |
 | `0x04` | `CrcCtrl` | `[0]` init to all ones, `[1]` invert output, `[2]` reflect (LSB first), `[3]` CRC-32 mode (E0 only) |
-| `0x05` | `IrqEn` | `[0]` any RX FIFO not empty, `[1]` engine interrupts, `[2]` watchdog faults |
-| `0x06` | `ClearSticky` | Any write clears the sticky fault, overflow and underflow flags. It doesn't clear engine interrupts. |
+| `0x05` | `IrqEn` | `[0]` any RX FIFO not empty, `[1]` engine interrupts, `[2]` watchdog faults. Resets to `0x07`, so `host_irq` rises as soon as any RX FIFO has data. |
+| `0x06` | `ClearSticky` | Any write clears the watchdog faults (releasing every engine its watchdog stopped), all FIFO overflow and underflow flags and `write_locked_err`, for all engines at once. It doesn't clear engine interrupts. |
 | `0x07` | `ClearIrq` | Write 1 to clear: `[3:0]` sticky engine interrupt bits |
 | `0x08` | `FlushFifo` | `[3:0]` empty TX FIFOs, `[7:4]` empty RX FIFOs (one-cycle pulse) |
-| `0x09` | `EvCntCtrl` | `[2:0]` event-bus channel, `[3]` enable, `[7]` clear the counter |
+| `0x09` | `EvCntCtrl` | `[2:0]` event-bus channel, `[3]` enable, `[7]` clear the counter. Channel 2e is engine e's event 0 and channel 2e + 1 its event 1. |
 | `0x10`–`0x17` | `UioOutSel` | Source select for `uio[0..7]` |
 | `0x18`–`0x1D` | `UoOutSel` | Source select for `uo_out[2..7]` |
 | `0x40`–`0x7B` | per engine | See below |
@@ -173,8 +173,8 @@ Engine *e* starts at `0x40 + 0x10·e`. So E0 is at `0x40`, E1 at `0x50`, E2 at `
 | `0x02`–`0x03` | `T1Lo/Hi` | 16-bit secondary timer reload |
 | `0x04` | `CntAuxCfg` | `[3:0]` bit-counter reload `N_cfg`, `[7:4]` aux-counter reload `AUX_cfg` |
 | `0x05` | `ConstCfg` | `[7:0]` constant byte: an address to match, a start or end marker, a fallback byte |
-| `0x06` | `InMux` | `[3:0]` `inA` select, `[7:4]` `inB` select |
-| `0x07` | `CtrlEv` | `[2:0]` event input 0 bus channel, `[5:3]` event input 1 bus channel, `[6]` timestamp capture mode, `[7]` shift MSB first |
+| `0x06` | `InMux` | `[3:0]` `inA` select, `[7:4]` `inB` select. Resets to `0xDD` (both constant 0). |
+| `0x07` | `CtrlEv` | `[2:0]` event input 0 bus channel, `[5:3]` event input 1 bus channel (channel 2e = engine e's event 0, 2e + 1 = its event 1; both default to channel 0), `[6]` timestamp capture mode, `[7]` shift MSB first |
 | `0x08`–`0x09` | `WdogLo/Hi` | 16-bit watchdog limit (0 disables it) |
 | `0x0A` | `MatchMode` | `[0]` byte compare on key bit 14, `[1]` compare only the top 7 bits, `[2]` NRZI receive, `[3]` phase flag on key bit 16 |
 | `0x0B` | `EvPinSel` | `[3:0]` source for event input 0, `[7:4]` source for event input 1. 0–12 is an external pin (same numbering as the input select); 13–15 uses the event bus as set in `CtrlEv`. Resets to `0xDD`. New in v1.4. |
@@ -283,7 +283,7 @@ The RTL and the Scala reference model both follow these rules:
 4. **CRC.** "Step with the outgoing bit" uses the new value's outgoing bit. Shifts go left normally and right when reflected, and E0 uses the 32-bit polynomial in CRC-32 mode. Reset loads all ones or zero depending on `CrcCtrl[0]`. Loading a CRC byte applies the output inversion if `CrcCtrl[1]` is set. On E0 in CRC-32 mode with the CRC holding, loading the low byte also shifts the CRC right by 8.
 5. **Last sampled bit.** It updates to `inA` on every shift, and also on an aux reload when NRZI mode is on.
 6. **Timer pause.** Pausing holds the timer exactly. That makes two-byte timestamp reads consistent and supports I²C clock stretching.
-7. **Reset.** The synchronous reset clears every register, rule valid bit and run bit, and sets the three zero flags to 1. It also forces `uio_oe` low, so the pins start safe and nothing starts out unknown in gate-level simulation.
+7. **Reset.** The synchronous reset clears every register, rule valid bit and run bit, and sets the three zero flags to 1, except for a few registers with other reset values: `IrqEn` = `0x07`, `CrcPoly` = `0x1021`, `InMux` = `0xDD`, the output selects = `0xE` (undriven) and `EvPinSel` = `0xDD`. It also forces `uio_oe` low, so the pins start safe and nothing starts out unknown in gate-level simulation.
 
 ## 7. Safety
 
@@ -292,6 +292,8 @@ These are enforced in hardware at the pins and the config interface. No rule pro
 **Open-drain mask.** If `OdMask[p]` is set, `uio[p]` can only pull low or float. Any attempt to drive it high turns into `uio_oe = 0`. This prevents bus fights on I²C, 1-Wire and CAN.
 
 **Watchdog.** Each engine counts consecutive cycles spent outside state 0. If the count exceeds its `Wdog` limit, the engine is forced back to state 0 with its outputs released, its sticky `wdog_fault` bit is set, and `host_irq` is raised if `IrqEn[2]` is on. Time spent in state 0 doesn't count, even if the engine is driving pins there.
+
+A tripped engine then stays stopped: it executes no rules and moves no FIFO data until the host writes `ClearSticky`. Halting and restarting it doesn't clear the fault. `ClearSticky` is global, so it also releases any other faulted engine whose run bit is set and clears every FIFO error flag and `write_locked_err`. To recover one engine: clear its run bit, write `ClearSticky`, then start it again. Halting resets the state, timer, counters and outputs, but not the shift register, CRC, FIFOs or the last-sampled bit.
 
 **Rule write lock.** `COMMIT_RULE` is ignored, and `write_locked_err` set, if the target bank belongs to a running engine or the slot is above 11.
 
@@ -318,7 +320,7 @@ Before a rule program is turned into a bitstream, [MatchWireVerifier.scala](../c
 
 All 41 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match the keys in [host/verified_bitstreams.json](../host/verified_bitstreams.json).
 
-Each entry in that file also has a `setup` block with the engine settings the program expects: `n_cfg`, `aux_cfg`, `msb_first`, `const_cfg`, `crc_poly`, `crc_ctrl` and `ts_capture`. A `null` means the program doesn't use the setting or the value is up to you (an I²C address, a byte count), and `notes` explains which. The CRC settings are global, so they apply to every engine. `MatchWireHost.apply_verified_setup()` writes the block and the match mode. Pass `T0` and `T1` for the bit rate you want; if you leave them out it uses the values the verifier checked, or 0.
+Each entry in that file also has a `setup` block with the engine settings the program expects: `n_cfg`, `aux_cfg`, `msb_first`, `const_cfg`, `crc_poly`, `crc_ctrl` and `ts_capture`. A `null` means the program doesn't use the setting or the value is up to you (an I²C address, a byte count), and `notes` explains which. The CRC settings are global, so they apply to every engine. `MatchWireHost.apply_verified_setup()` writes the block and the match mode. Pass `T0` and `T1` for the bit rate you want; if you leave them out it uses the values the verifier checked, and raises an error if the program reloads a timer the bundle leaves open.
 
 | Program ID | Layout | Rules | States | Notes |
 | :--- | :---: | :---: | :---: | :--- |
@@ -329,7 +331,7 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `i2c_master_tx` | 2×24 | 14/24 | 12 | Open-drain, clock stretching, ACK capture |
 | `i2c_master_bidir_1x48` | 1×48 | 36/48 | 26 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
-| `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for 120 ns, 120 ns later |
+| `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for T1+1 cycles, T0+1 cycles after the trigger (the trigger lands 120 ns after the matching byte; with the test's T0 = 1 the glitch starts at 160 ns) |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |
 | `manchester_tx` / `manchester_rx` | 1×12 | 6 / 8 | 3 / 4 | IEEE 802.3 Manchester; RX recovers the clock from edges |
 | `eth_10baset_tx` / `eth_10baset_nlp` / `eth_10baset_sfd_rx` | 1×12 | 8 / 4 / 12 | 4 / 3 / 5 | 2 + 3 cycle half-bits (exactly 10 Mbit/s at 50 MHz), link pulses every 15.73 ms, `0xD5` start-of-frame detect |
@@ -338,7 +340,7 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `onewire_master_tx` | 1×12 | 12/12 | 7 | Long reset via the aux counter, Hi-Z release, presence detect, recovery slots |
 | `ps2_rx` | 1×12 | 6/12 | 4 | Samples on the device's falling clock edge, checks the stop bit, raises an IRQ on error |
 | `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | 2×24 | 16 / 14 | 9 / 6 | NRZI with toggle / NRZI receive mode, six-ones bit stuffing across bytes |
-| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 16 | 8 / 9 | Edge-resynchronized receive at 33.33 cycles per bit, end-of-packet detect, ACK out in 4–6 cycles |
+| `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 16 | 8 / 9 | Edge-resynchronized receive at 33.33 cycles per bit (keyed on D- alone, so D+/D- skew is harmless), end-of-packet detect; the ACK starts 4–6 cycles after EOP, sooner than USB's 2-bit-time turnaround |
 | `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 11 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx` |
 | `can_20a_tx_arb` | 1×48 | 31/48 | 16 | Waits for 12 recessive bits before each start of frame, bit stuffing, arbitration; on loss it drains the TX FIFO and raises an IRQ |
 | `swd_master_1x48` | 1×48 | 48/48 | 27 | ADIv5 timing (samples SWDIO just before the SWCLK rise). Checks the ACK; WAIT or FAULT pushes the ACK to RX and raises an IRQ. The read/write bit is kept in `outC` with the phase flag, so SWDIO is never driven during turnaround. Reads count their 4 bytes with `aux`; parity comes from the CRC unit (polynomial `0x0001`). `0x00` sends a line reset. OK writes push nothing to RX. |
@@ -347,7 +349,30 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `i2s_stereo_tx` / `i2s_stereo_rx` | 1×12 | 10 / 8 | 5 / 4 | Left-justified (MSB at the LRCLK edge); RX takes LRCLK on an event pin |
 | `dmx512_tx` / `nec_ir_rx` | 1×12 | 10 / 12 | 6 / 6 | 250 kbit/s lighting frames with break; NEC IR pulse-distance decode |
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence strobe, 20 ns ΔT timestamps, SPI DAC driven from the event bus |
-| `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 7 + 2 | 5 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps with no dead time |
+| `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 7 + 2 | 5 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps. E1 (the B side) has no dead time; E0 ignores new A edges for about T0+2 cycles after each A, and its strobe fires only when B follows A |
+
+### Known program limits
+
+A deep review in December 2026 checked every program against its protocol's spec. These are the
+limits it found that the programs still have (the bugs it found that could be fixed without more
+rules are fixed, each with a regression test in `test/test_review.py`):
+
+- **`i2c_master_bidir_1x48`**: tSU;STA and tSU;STO (repeated START and STOP setup) are T1+1 cycles, about 3 cycles after a stretch longer than T1, and tHD;STA is T0+1. If the next transfer is already queued when STOP ends, the next START follows after one cycle (tBUF). Reads of more than 4 bytes need the host to pop the RX FIFO while they run.
+- **`i2c_master_tx`** (the 12-rule one): every byte is its own START…STOP transaction, so register writes are impossible; use `i2c_master_bidir_1x48`. Its STOP doesn't wait for a stretched SCL.
+- **`i2c_target_slave`**: NACKs a read when its TX FIFO is empty, and ACKs writes even when its RX FIFO is full (the byte is lost and only the sticky overflow flag shows it).
+- **`spi_master_mode0`–`3`**: every byte is its own CS frame, with CS high for a single cycle between bytes, so multi-byte commands are impossible. Modes 1 and 3 sample MISO T0−2 cycles after the edge that launches it, so a slow slave needs a larger T0.
+- **`spi_slave_mode0`** (no CS): only receives while a reply byte is queued; use `spi_slave_cs_mode0`.
+- **`onewire_master_tx`**: doesn't meet 1-Wire timing (T1 is both the write-1 low time and the presence-sample delay, and reset and recovery are shorter than 480 µs), sends a reset before every byte and can't read. Treat it as a demo of open-drain timing, not a working 1-Wire master.
+- **`nec_ir_rx`**: repeat codes (9 ms + 2.25 ms) and cut-off frames knock it out of step, and nothing after the leader has a timeout.
+- **`ps2_rx`**: doesn't check parity and has no timeout, so a glitch or a lost clock edge corrupts bytes without an error.
+- **`manchester_rx`**: the first bit of every burst must be 1. **`i2s_stereo_tx`**: 8-bit words; after a TX underrun the next word always goes out as Left.
+- **`usb_ls_diff_tx`**: starts the handshake 4–6 cycles after EOP (USB requires at least 2 bit times) and drives J while idle, so it can't share the lines with a host. **`usb_ls_data_crc16_tx`**: SYNC and PID bits are one cycle shorter than the rest (about 4% fast at 50 MHz). **`usb_nrzi_unstuff_rx`**: pushes one extra byte (0xFC or 0xFD) after every packet. **`usb_ls_dpll_rx`**: doesn't flag bit-stuff errors.
+- **10BASE-T**: frames are limited by host SPI bandwidth to about the FIFO depth plus what the host can stream (well short of 64 bytes), and a frame cut short by an empty FIFO still gets a valid FCS. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns, a little under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
+- **`can_20a_tx_arb`**: no stuff bit is sent after the last data bit when the last five bits are equal.
+- **`swd_master_1x48`**: queue a write's 4 data bytes before the engine reaches the data phase. Bytes that arrive late are sent as the wrong word or run as line resets.
+- **`modbus_crc16_tx`**: 8N1 framing; Modbus RTU specifies 8E1 (or 8N2 without parity).
+- **`jtag_tap_master`**: with `n_cfg` below 7, the captured TDO bits land in the top bits of the RX byte.
+- **Photonic**: the coincidence window is T0+1 cycles and the strobe T1+1.
 
 ## 10. Results and verification
 

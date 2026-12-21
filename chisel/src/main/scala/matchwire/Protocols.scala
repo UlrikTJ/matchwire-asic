@@ -214,8 +214,8 @@ object Protocols {
 
   /**
    * Photonic Coincidence Detector + 1-Cycle Feed-Forward Strobe.
-   * Detects arrival of edges on inA and inB within window T0 (or simultaneous),
-   * fires outA strobe for T1 cycles + Ev0 trigger + increments aux coincidence counter.
+   * Detects arrival of edges on inA and inB within T0 + 1 cycles of each other (or simultaneous),
+   * fires outA strobe for T1 + 1 cycles + Ev0 trigger + increments aux coincidence counter.
    */
   def photonicCoincidenceRules(): Seq[Rule] = {
     val IDLE   = 0
@@ -416,8 +416,8 @@ object Protocols {
 
   /**
    * Photonic Coincidence + Atomic 16-bit Timestamp Capture (tsCaptureMode = 1).
-   * Pushes t_A[7:0], t_A[15:8] on Detector A arrival; if Detector B arrives within T0 cycles,
-   * fires switch strobe (T1) + Ev0 + aux++ and pushes t_B[7:0], t_B[15:8] with zero rollover tearing.
+   * Pushes t_A[7:0], t_A[15:8] on Detector A arrival; if Detector B arrives within T0 + 1 cycles,
+   * fires switch strobe (T1 + 1 cycles) + Ev0 + aux++ and pushes t_B[7:0], t_B[15:8] with zero rollover tearing.
    */
   def photonicTimestampRules(): Seq[Rule] = {
     val IDLE           = 0
@@ -1002,9 +1002,10 @@ object Protocols {
   }
 
   /**
-   * 10-Rule DMX512 Stage-Lighting TX (fits in 1x12 bank, LSB-first, 8N2).
-   * T0 = 1 bit cell (4 us nominal), T1 = 2 bit cells (MAB + 2 stop bits),
-   * auxCfg = BREAK repeats minus 1, constCfg = DMX Start Code (0x00).
+   * 11-Rule DMX512 Stage-Lighting TX (fits in 1x12 bank, LSB-first, 8N2).
+   * T0 = 1 bit cell (4 us nominal), T1 = 2 bit cells (2 stop bits), constCfg = DMX Start Code (0x00).
+   * BREAK = (auxCfg + 1) x (T1 + 1) cycles: auxCfg = 11 gives 96 us (E1.11: at least 92 us from a
+   * transmitter). MAB = (T1 + 1) + (T0 + 1) = 3 cells = 12 us (E1.11 transmitter minimum).
    */
   def dmx512TxRules(): Seq[Rule] = {
     val IDLE      = 0
@@ -1013,20 +1014,24 @@ object Protocols {
     val START_BIT = 3
     val DATA      = 4
     val STOP2     = 5
+    val MAB2      = 6
     Seq(
       Rule(Key(state = Some(IDLE), txValid = Some(1)),
-           Act(BREAK, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           Act(BREAK, outA = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
            name = "dmx_break_start"),
       Rule(Key(state = Some(IDLE)),
            Act(IDLE, outA = OutOp.Drive1),
            name = "dmx_idle"),
       Rule(Key(state = Some(BREAK), timerZero = Some(1), auxZero = Some(0)),
-           Act(BREAK, outA = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           Act(BREAK, outA = OutOp.Drive0, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
            name = "dmx_break_hold"),
       Rule(Key(state = Some(BREAK), timerZero = Some(1), auxZero = Some(1)),
            Act(MAB, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadConst, cnt = CntOp.LoadNCfg),
            name = "dmx_mab"),
       Rule(Key(state = Some(MAB), timerZero = Some(1)),
+           Act(MAB2, timer = TimerOp.LoadT0),
+           name = "dmx_mab_extend"),
+      Rule(Key(state = Some(MAB2), timerZero = Some(1)),
            Act(START_BIT, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "dmx_start_code"),
       Rule(Key(state = Some(START_BIT), timerZero = Some(1)),
@@ -1112,11 +1117,11 @@ object Protocols {
     val SCLK_HI = 2
     val CS_HOLD = 3
     Seq(
-      Rule(Key(state = Some(IDLE), evIn = Some(1), txValid = Some(1)),
+      Rule(Key(state = Some(IDLE), evIn = Some(1), evInMask = Some(1), txValid = Some(1)),
            Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
                timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadTx, fifo = FifoOp.PopTx),
            name = "evspi_start_fifo"),
-      Rule(Key(state = Some(IDLE), evIn = Some(1)),
+      Rule(Key(state = Some(IDLE), evIn = Some(1), evInMask = Some(1)),
            Act(SCLK_LO, outA = OutOp.DriveSrBit, outB = OutOp.Drive0, outC = OutCOp.Drive0,
                timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.LoadConst),
            name = "evspi_start_const"),
@@ -1297,7 +1302,7 @@ object Protocols {
     val ARMED  = 1
     val GLITCH = 2
     Seq(
-      Rule(Key(state = Some(IDLE), evIn = Some(1)),
+      Rule(Key(state = Some(IDLE), evIn = Some(1), evInMask = Some(1)),
            Act(ARMED, outA = OutOp.HiZ, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
            name = "inj_arm_trigger"),
       Rule(Key(state = Some(IDLE)),
@@ -1415,8 +1420,10 @@ object Protocols {
    * 24-Rule USB-LS Differential DPLL-Resynced NRZI + Bit-Unstuffing RX (fits in 2x24 ganged banks).
    * inA = D- (idle 1 = J), inB = D+ (idle 0 = J). Requires msbFirst=0, srEqMode=1, nrziRxMode=1
    * (OffMatchMode=0x05), constCfg=0x80 (USB SYNC), nCfg=7, auxCfg=5, T0 = bit_cell - 1 (32 @ 50 MHz),
-   * T1 = (bit_cell / 2) - 2 (15 @ 50 MHz). Any J/K line transition while waiting reloads T1 to phase-lock
-   * across fractional 33.33 clocks/bit, detects SE0 (inA=0, inB=0) -> J, and pulses Ev0.
+   * T1 = (bit_cell / 2) - 2 (15 @ 50 MHz). Any D- transition while waiting reloads T1 to phase-lock
+   * across fractional 33.33 clocks/bit, detects SE0 (inA=0, inB=0) -> J, and pulses Ev0. Edges are keyed
+   * on D- alone: during a low-speed transition both lines may sit low for up to 210 ns, which must not
+   * count as SE0 or break the edge match; SE0 is only checked at the sample point.
    */
   def usbLsDpllRx2x24Rules(): Seq[Rule] = {
     val IDLE         = 0
@@ -1428,17 +1435,17 @@ object Protocols {
     val UNSTUFF_DROP = 6
     val EOP_WAIT_J   = 7
     Seq(
-      Rule(Key(state = Some(IDLE), inAFall = Some(1), inB = Some(1)),
+      Rule(Key(state = Some(IDLE), inAFall = Some(1)),
            Act(SYNC_WAIT, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg),
            name = "urxd_sync_start"),
       Rule(Key(state = Some(IDLE), inA = Some(1), inB = Some(0)),
            Act(IDLE, timer = TimerOp.Pause, aux = AuxOp.LoadAuxCfg),
            name = "urxd_idle_j"),
 
-      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inARise = Some(1)),
            Act(SYNC_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_sync_resync_j"),
-      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+      Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(0), inAFall = Some(1)),
            Act(SYNC_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_sync_resync_k"),
       Rule(Key(state = Some(SYNC_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
@@ -1454,10 +1461,10 @@ object Protocols {
            Act(SYNC_WAIT),
            name = "urxd_sync_cont"),
 
-      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inARise = Some(1)),
            Act(DATA_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_dpll_j"),
-      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+      Rule(Key(state = Some(DATA_WAIT), timerZero = Some(0), inAFall = Some(1)),
            Act(DATA_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_dpll_k"),
       Rule(Key(state = Some(DATA_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
@@ -1486,10 +1493,10 @@ object Protocols {
            Act(UNSTUFF_WAIT, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
            name = "urxd_sixth_push"),
 
-      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inARise = Some(1), inB = Some(0)),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inARise = Some(1)),
            Act(UNSTUFF_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_unstuff_dpll_j"),
-      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inAFall = Some(1), inB = Some(1)),
+      Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(0), inAFall = Some(1)),
            Act(UNSTUFF_WAIT, timer = TimerOp.LoadT1),
            name = "urxd_unstuff_dpll_k"),
       Rule(Key(state = Some(UNSTUFF_WAIT), timerZero = Some(1), inA = Some(0), inB = Some(0)),
@@ -1523,7 +1530,7 @@ object Protocols {
     val LAST_STUFF_WAIT = 7
     val EOP_WAIT        = 8
     Seq(
-      Rule(Key(state = Some(IDLE), evIn = Some(1), txValid = Some(1)),
+      Rule(Key(state = Some(IDLE), evIn = Some(1), evInMask = Some(1), txValid = Some(1)),
            Act(PREP_BIT, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.Pause,
                sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg),
            name = "utxd_start"),
@@ -1578,7 +1585,7 @@ object Protocols {
   /**
    * 8-Rule 10BASE-T Ethernet Differential Manchester TX (fits in 1x12 bank, LSB-first).
    * outA = TD+, outB = TD-. At 50 MHz: T0 = 1 (2 cyc = 40 ns), T1 = 2 (3 cyc = 60 ns) -> exact 100.00 ns
-   * (10.000 Mbps, 0 ppm) per bit, followed by IEEE 802.3i TP_IDL pulse ((auxCfg+2)*(T1+1) = 300 ns for auxCfg=3).
+   * (10.000 Mbps, 0 ppm) per bit, followed by IEEE 802.3i TP_IDL pulse of (auxCfg+1)*(T1+1) cycles (300 ns for auxCfg=4).
    */
   def eth10BaseTTxRules(): Seq[Rule] = {
     val IDLE   = 0
@@ -1645,6 +1652,8 @@ object Protocols {
    * Requires msbFirst=0, srEqMode=1, constCfg=0xD5, nCfg=7, T0=2 (3-cycle lockout rejecting 60 ns
    * boundary transitions while capturing 100 ns mid-bit transitions @ 50 MHz), T1=4 (TP_IDL EOF).
    * Pulses Ev0 on exact 0xD5 SFD recognition, then streams payload bytes into RX FIFO + Host IRQ.
+   * Both ways back to IDLE clear the shift register (LoadTimerLo with the timer at 0), so the tail of
+   * one frame (e.g. ...0xAB) can't combine with the next preamble's first edge into a false 0xD5.
    */
   def eth10BaseTSfdRxRules(): Seq[Rule] = {
     val IDLE         = 0
@@ -1669,7 +1678,7 @@ object Protocols {
            Act(LOCKOUT_HUNT, timer = TimerOp.LoadT0, sr = SrOp.Shift),
            name = "ethrx_hunt_zero"),
       Rule(Key(state = Some(HUNT_EDGE), timerZero = Some(1), inARise = Some(0), inAFall = Some(0)),
-           Act(IDLE),
+           Act(IDLE, sr = SrOp.LoadTimerLo),
            name = "ethrx_hunt_timeout"),
       Rule(Key(state = Some(LOCKOUT_DATA), timerZero = Some(1)),
            Act(WAIT_EDGE, timer = TimerOp.LoadT1),
@@ -1687,7 +1696,7 @@ object Protocols {
            Act(LOCKOUT_DATA, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, sr = SrOp.Shift, fifo = FifoOp.PushRx),
            name = "ethrx_zero_push"),
       Rule(Key(state = Some(WAIT_EDGE), timerZero = Some(1), inARise = Some(0), inAFall = Some(0)),
-           Act(IDLE, evOut = EvOutOp.FireHostIrq),
+           Act(IDLE, sr = SrOp.LoadTimerLo, evOut = EvOutOp.FireHostIrq),
            name = "ethrx_eof")
     )
   }
@@ -1997,8 +2006,11 @@ object Protocols {
       Rule(Key(state = Some(WRPAR_LO), timerZero = Some(1)),
            Act(WRPAR_HI, outB = OutOp.Drive1, timer = TimerOp.LoadT0),
            name = "swd_wrpar_rise"),
+      // After a write there's no turnaround: the target samples SWDIO on the next rising edge as
+      // the first bit of a new packet, so the extra END clock must see an idle 0, not a released
+      // (pulled-up) line that reads as a start bit.
       Rule(Key(state = Some(WRPAR_HI), timerZero = Some(1)),
-           Act(END_LO, outA = OutOp.HiZ, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
+           Act(END_LO, outA = OutOp.Drive0, outB = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "swd_wrpar_done"),
 
       Rule(Key(state = Some(END_LO), timerZero = Some(1)),
@@ -2106,7 +2118,8 @@ object Protocols {
   /**
    * 15-Rule 10BASE-T Ethernet (2+3 10.000 Mbps TX) with E0 Hardware IEEE 802.3 FCS-32 (fits in 2x24).
    * Requires E0 crc32Mode=1, crcInitOnes=1, crcXorout=1 (CrcCtrl=0x0B), constCfg=0xD5 (SFD),
-   * msbFirst=0, nCfg=7, auxCfg=3 (4 FCS bytes + 300 ns TP_IDL), T0=1 (40 ns), T1=2 (60 ns).
+   * msbFirst=0, nCfg=7, auxCfg=3 (4 FCS bytes; the same count makes TP_IDL (3+1)*(T1+1) = 240 ns, a little under the
+   * 250 ns minimum), T0=1 (40 ns), T1=2 (60 ns).
    * Sends [0xD5 SFD] + [TX FIFO bytes...] + [4-byte FCS-32 via auto-shifting LoadCrcLo] + [TP_IDL].
    */
   def eth10BaseTFcs32Tx2x24Rules(): Seq[Rule] = {

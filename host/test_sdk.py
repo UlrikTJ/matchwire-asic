@@ -315,7 +315,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "i2s_stereo_rx": 8,
         "spi_slave_mode0": 7,
         "spi_slave_cs_mode0": 12,
-        "dmx512_tx": 10,
+        "dmx512_tx": 11,
         "nec_ir_rx": 12,
         "event_spi_dac_tx": 7,
         "i2c_target_slave": 24,
@@ -392,7 +392,7 @@ def test_bundle_setup_matches_tested_engine_config():
         "i2s_stereo_rx": (0x06, True),
         "onewire_master_tx": (0x17, False),
         "usb_nrzi_unstuff_rx": (0x57, False),
-        "dmx512_tx": (0x37, False),
+        "dmx512_tx": (0xB7, False),   # test_review.review_dmx512_real_timing
         "can_20a_tx_arb": (0x37, True),
         "swd_master_1x48": (0x37, False),
         "eth_10baset_fcs32_tx": (0x37, False),
@@ -456,8 +456,14 @@ def test_apply_verified_setup_writes_engine_match_mode_and_crc():
 
     # Timestamp capture sets CtrlEv[6]
     frames.clear()
-    host.apply_verified_setup(2, protocols["photonic_dt_primary"])
+    host.apply_verified_setup(2, protocols["photonic_dt_primary"], t0=20, t1=4)
     assert frames[0][9] == 0x40
+
+    # a program that reloads a timer the bundle leaves open needs an explicit value
+    with pytest.raises(ValueError, match="T0"):
+        host.apply_verified_setup(2, protocols["photonic_dt_primary"])
+    with pytest.raises(ValueError, match="T1"):
+        host.apply_verified_setup(0, protocols["dmx512_tx"], t0=199)
 
     with pytest.raises(ValueError):
         host.apply_verified_setup(0, {"rules_hex": []})
@@ -508,6 +514,8 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
             self._resp_bytes = []
             self._bit_pos = 0
             self._cur_miso = 0
+            self._miso_reg = 0
+            self._miso_hold = False
 
             self.uo_out = _PinVal(0)
             self.ui_in = _PinVal(0xA8 | 0x02, on_write=self._on_ui_in)
@@ -536,50 +544,49 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
                 self._tx_bits = []
                 self._bit_pos = 0
                 self._cur_miso = 0
+                self._miso_reg = 0
+                self._miso_hold = False
                 self.uo_out.value = 0
             else:
                 if self._prev_cs_n == 1:
                     self._tx_bits = []
                     self._bit_pos = 0
                     self._resp_bytes = []
+                # MISO the way HostSpiSlave drives it: a response byte is loaded on the rising edge
+                # that completes the address / engine byte (and each POP_RX continue byte whose
+                # last bit is 1), shows its MSB at once, is held through the next falling edge,
+                # and then shifts out on falling edges.
                 if sclk == 1 and self._prev_sclk == 0:
                     self._tx_bits.append(mosi)
-                    if len(self._tx_bits) == 16:
+                    n = len(self._tx_bits)
+                    load = None
+                    if n % 8 == 0 and n >= 16:
                         cmd = 0
-                        addr = 0
                         for bit in self._tx_bits[0:8]:
                             cmd = (cmd << 1) | bit
+                        addr = 0
                         for bit in self._tx_bits[8:16]:
                             addr = (addr << 1) | bit
-                        if cmd == SpiCmd.READ_STATUS:
+                        if n == 16 and cmd == SpiCmd.READ_STATUS:
                             if addr == StatusIdx.WHOAMI:
-                                resp = WHOAMI_MAGIC
-                            elif addr == StatusIdx.STICKY_ERR:
-                                resp = 0x00
-                            elif addr == StatusIdx.RUN_WDOG:
-                                resp = 0x00
+                                load = WHOAMI_MAGIC
                             elif addr == StatusIdx.TIMESTAMP_LO:
-                                resp = 0x10 + len(self.transactions)
-                            elif addr == StatusIdx.TIMESTAMP_HI:
-                                resp = 0x00
+                                load = 0x10 + len(self.transactions)
                             elif addr == StatusIdx.FIFO_FLAGS:
-                                resp = 0x11  # rx_valid[0]=1, tx_ready[0]=1
+                                load = 0x11  # rx_valid[0]=1, tx_ready[0]=1
                             else:
-                                resp = 0x00
-                            self._resp_bytes = [0, 0, resp]
-                        elif cmd == SpiCmd.POP_RX:
-                            resp = self._rx_queue.pop(0) if self._rx_queue else 0x5A
-                            self._resp_bytes = [0, 0, resp]
-                        else:
-                            self._resp_bytes = [0, 0, 0]
-                if sclk == 0 and self._prev_sclk == 1:
-                    self._bit_pos += 1
-                byte_i = self._bit_pos // 8
-                bit_i = 7 - (self._bit_pos % 8)
-                if byte_i < len(self._resp_bytes):
-                    self._cur_miso = (self._resp_bytes[byte_i] >> bit_i) & 1
-                else:
-                    self._cur_miso = 0
+                                load = 0x00
+                        elif cmd == SpiCmd.POP_RX and (n == 16 or mosi == 1):
+                            load = self._rx_queue.pop(0) if self._rx_queue else 0x5A
+                    if load is not None:
+                        self._miso_reg = load
+                        self._miso_hold = True
+                elif sclk == 0 and self._prev_sclk == 1:
+                    if self._miso_hold:
+                        self._miso_hold = False
+                    else:
+                        self._miso_reg = (self._miso_reg << 1) & 0xFF
+                self._cur_miso = (self._miso_reg >> 7) & 1
                 self.uo_out.value = self._cur_miso
 
             self._prev_sclk = sclk
@@ -597,6 +604,10 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     assert [SpiCmd.PUSH_TX, 0x00, ord("O")] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, ord("K")] in tt.transactions
 
+    # burst pops: each byte arrives during the next SPI byte, so MISO must be sampled before SCLK rises
+    tt._rx_queue = [0x01, 0x00, 0xFE, 0x80]
+    assert host.pop_rx_burst(0, 4) == [0x01, 0x00, 0xFE, 0x80]
+
     tt._rx_queue = [0xDE, 0xAD]
     got = demo_i2c_bidir_read(host, dev_addr_7bit=0x50, reg_addr=0x0A, read_len=2, clock_hz=10_000_000)
     assert got == [0xDE, 0xAD]
@@ -604,6 +615,9 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x08] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x71] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, 0xA0, 0x0A] in tt.transactions
+    # the register pointer must be queued before the engine starts (it decides at the address ACK)
+    assert tt.transactions.index([SpiCmd.PUSH_TX, 0x00, 0xA0, 0x0A]) < tt.transactions.index(
+        [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x71])
     assert len(set(tt.upper_history)) == 1 and tt.upper_history[0] == 0xA8
 
     # Also test DemoBoardSpiTransport on photonic_coincidence with minimal bundle

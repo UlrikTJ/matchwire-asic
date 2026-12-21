@@ -65,7 +65,9 @@ head = """// CRC unit of the engines, as taped out (src/MatchWireTop.v). Generat
 // since the last CRC reset}, so LoadCrcLo reads back the parity bit.
 //
 // Exposed internals (Yosys `expose`): crc (the register under test), crcBitIn (the bit fed to
-// the LFSR, only free for StepSrBit), engDoExec (rule execution), sr (for the readback check).
+// the LFSR), engDoExec (rule execution), sr (for the readback and StepSrBit checks). crcBitIn is
+// pinned on both paths: io_inA for StepInA, and for StepSrBit the outgoing bit of the shift
+// register that same cycle produces (checked one cycle later against sr).
 `default_nettype none
 
 module crc_formal (
@@ -127,6 +129,14 @@ L.append("""
     e_sr <= (srOp == 3'd6) ? eff[7:0] : eff[15:8];
   end
 
+  // the bit StepSrBit feeds in must be the shift register's outgoing bit after that cycle's SR op
+  reg p_step2 = 1'b0, p_bit = 1'b0, p_msb = 1'b0;
+  always @(posedge clock) begin
+    p_step2 <= !reset && engDoExec && crcOp == 2'd2;
+    p_bit   <= crcBitIn;
+    p_msb   <= io_msbFirst;
+  end
+
   // SWD parity theorem bookkeeping
   reg par = 1'b0, par_ok = 1'b1;
   always @(posedge clock) begin
@@ -149,6 +159,7 @@ L.append("""
     if (engDoExec) assert (io_runEn && io_hit && !io_wdogFault);
     if (io_runEn && io_hit && !io_wdogFault && io_wdogLimit == 16'd0) assert (engDoExec);
     if (engDoExec && crcOp == 2'd1) assert (crcBitIn == io_inA);
+    if (p_step2) assert (p_bit == (p_msb ? sr[7] : sr[0]));
     if (e_rb) assert (sr == e_sr);
     if (par_ok) assert (crc == {{(CW-1){1'b0}}, par});
   end

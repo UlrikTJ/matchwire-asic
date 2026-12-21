@@ -114,7 +114,7 @@ jobs:
         run: |
           cd test
           sigrok-cli --version | head -n 3
-          python check_sigrok.py
+          REQUIRE_SIGROK=1 python check_sigrok.py
 
       - name: Test Summary
         uses: test-summary/action@v2.6

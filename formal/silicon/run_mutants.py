@@ -85,6 +85,7 @@ MUTANTS = [
     ("crc.sby", "e1_prove", "EngineDatapath_1", "wire [15:0] crcEffective = {16{io_crcXorout}} ^ crc;", "wire [15:0] crcEffective = crc;", "xorout ignored on readback"),
     ("crc.sby", "e1_prove", "EngineDatapath_1", "wire        crcBitIn = _crcBitIn_T ? io_inA : srNextOutBit;", "wire        crcBitIn = _crcBitIn_T ? io_inB : srNextOutBit;", "StepInA reads the wrong pin"),
     ("crc.sby", "e1_prove", "EngineDatapath_1", "wire        _GEN_22 = ~io_runEn | _GEN_21;", "wire        _GEN_22 = _GEN_21;", "CRC steps while halted"),
+    ("crc.sby", "e1_prove", "EngineDatapath_1", "wire        crcBitIn = _crcBitIn_T ? io_inA : srNextOutBit;", "wire        crcBitIn = _crcBitIn_T ? io_inA : ~srNextOutBit;", "StepSrBit feeds the inverted bit"),
     ("crc.sby", "e0_prove", "EngineDatapath", "32'hEDB88320", "32'hEDB88321", "wrong CRC-32 polynomial"),
     ("crc.sby", "e0_prove", "EngineDatapath", "io_action[25:24] == 2'h0 & io_crc32Mode & io_action[19:17] == 3'h6", "io_action[25:24] == 2'h0 & io_crc32Mode & io_action[19:17] == 3'h7", "CRC-32 readout shifts on the wrong op"),
     ("crc.sby", "e0_prove", "EngineDatapath", "casez_tmp_4 = io_crc32Mode ? {32{io_crcInitOnes}} : {16'h0, {16{io_crcInitOnes}}};", "casez_tmp_4 = {32{io_crcInitOnes}};", "CRC-16 reset sets upper bits"),

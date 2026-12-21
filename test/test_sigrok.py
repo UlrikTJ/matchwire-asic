@@ -46,6 +46,51 @@ def write_capture(name, signals, decoder, annotations, expected, ignore=()):
                    "ignore": list(ignore)}, fh, indent=1)
 
 
+def _runs(levels):
+    out, cur, n = [], levels[0], 0
+    for v in levels:
+        if v == cur:
+            n += 1
+        else:
+            out.append((cur, n))
+            cur, n = v, 1
+    out.append((cur, n))
+    return out
+
+
+def _uart_decode(levels, bit):
+    """8N1 bytes from a per-cycle line trace, sampled mid-bit (our own check, next to sigrok's)."""
+    out, t = [], 1
+    while t < len(levels) - 10 * bit:
+        if levels[t - 1] == 1 and levels[t] == 0:
+            cells = [levels[t + bit * k + bit // 2] for k in range(10)]
+            assert cells[0] == 0 and cells[9] == 1, f"bad UART frame at cycle {t}: {cells}"
+            out.append(sum(b << i for i, b in enumerate(cells[1:9])))
+            t += 10 * bit - bit // 2
+        else:
+            t += 1
+    return out
+
+
+def _spi_decode(sig, mode):
+    """MOSI bytes (MSB first) sampled on the edge the SPI mode says, while CS is low."""
+    cpol, cpha = mode >> 1, mode & 1
+    out, cur, n = [], 0, 0
+    for t in range(1, len(sig["clk"])):
+        if sig["cs"][t]:
+            cur = n = 0
+            continue
+        prev, now = sig["clk"][t - 1], sig["clk"][t]
+        leading = prev == cpol and now != cpol
+        trailing = prev != cpol and now == cpol
+        if (leading and not cpha) or (trailing and cpha):
+            cur, n = (cur << 1) | sig["mosi"][t - 1], n + 1
+            if n == 8:
+                out.append(cur)
+                cur = n = 0
+    return out
+
+
 async def record(dut, cycles, probes):
     """Sample callables once per clock for `cycles` cycles."""
     out = {k: [] for k in probes}
@@ -74,6 +119,7 @@ async def sigrok_uart_tx(dut):
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[i:i + 8])
         await ClockCycles(dut.clk, 8 * 10 * bit)
     sig = await rec
+    assert _uart_decode(sig["tx"], bit) == data
     write_capture("uart_tx", sig, f"uart:rx=tx:baudrate={round(50e6 / bit)}", "uart=rx-data",
                   [f"{b:02X}" for b in data])
 
@@ -97,6 +143,7 @@ async def sigrok_spi_master(dut):
         rec = cocotb.start_soon(record(dut, 3000, {"mosi": uo(2), "clk": uo(3), "cs": uo(4)}))
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data)
         sig = await rec
+        assert _spi_decode(sig, mode) == data, f"mode {mode}: {_spi_decode(sig, mode)}"
         write_capture(f"spi_master_mode{mode}", sig,
                       f"spi:clk=clk:mosi=mosi:cs=cs:cpol={mode >> 1}:cpha={mode & 1}", "spi=mosi-data",
                       [f"{b:02X}" for b in data])
@@ -165,5 +212,9 @@ async def sigrok_ws2812b(dut):
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[8:])
     sig = await rec
+    highs = [n for v, n in _runs(sig["din"]) if v == 1]
+    assert all(n in (20, 40) for n in highs), sorted(set(highs))
+    bits = [1 if n == 40 else 0 for n in highs]
+    assert [int("".join(map(str, bits[k:k + 8])), 2) for k in range(0, len(bits), 8)] == data
     write_capture("ws2812b", sig, "rgb_led_ws281x:din=din", "rgb_led_ws281x=rgb",
                   [f"#{r:02x}{g:02x}{b:02x}" for g, r, b in leds])

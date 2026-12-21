@@ -229,9 +229,15 @@ def pack_action(
     crc=CrcOp.HOLD,
     ev_out=EvOutOp.NONE,
 ):
-    """Return 28-bit integer action vector matching MatchWireDsl.Act.encode."""
+    """Return 28-bit integer action vector matching MatchWireDsl.Act.encode (which rejects out-of-range
+    fields, so this does too instead of silently truncating them)."""
     if not (0 <= next_state < 32):
         raise ValueError("next_state must be 0..31")
+    for name, val, width in (("out_a", out_a, 3), ("out_b", out_b, 3), ("out_c", out_c, 2), ("timer", timer, 2),
+                             ("cnt", cnt, 2), ("sr", sr, 3), ("fifo", fifo, 2), ("aux", aux, 2), ("crc", crc, 2),
+                             ("ev_out", ev_out, 2)):
+        if not (0 <= val < (1 << width)):
+            raise ValueError(f"{name} value {val} out of range for {width} bits")
     return (
         (next_state & 0x1F)
         | ((out_a & 0x7) << 5)
@@ -515,8 +521,8 @@ class MatchWireHost:
 
         `meta` is the metadata dict returned by extract_protocol_rules / load_verified_protocol.
         Arguments left as None fall back to the bundle: t0/t1 to the timer values the verifier checked
-        (0 if it left them open; pass your own for a real bit rate), the rest to the setup block
-        (0 / False if it leaves them open).
+        (a ValueError if the program reloads that timer and the bundle leaves it open; pass your own
+        for a real bit rate), the rest to the setup block (0 / False if it leaves them open).
         Values the bundle marks as the user's choice (see setup["notes"]) should be passed in.
         Writes all ten engine config bytes, MATCH_MODE, and the global CRC registers when the
         program uses the CRC unit (write_crc=False skips that, since the CRC is shared by all engines).
@@ -532,6 +538,13 @@ class MatchWireHost:
             value = setup.get(key)
             return 0 if value is None else value
 
+        # A program that reloads a timer needs a real T0/T1: the bundle only has them when the
+        # verifier checked fixed values, and writing 0 silently breaks timed programs.
+        loads = {(int(h, 16) >> (41 + 13)) & 0x3 for h in meta.get("rules_hex", [])} if "rules_hex" in meta else set()
+        for name, arg, key, op in (("t0", t0, "t0", 1), ("t1", t1, "t1", 2)):
+            if arg is None and meta.get(key) is None and op in loads:
+                raise ValueError(f"this program reloads {name.upper()} but the bundle has no value for it: "
+                                 f"pass {name}= (see setup['notes'] for what it sets)")
         self.configure_engine(
             engine_idx,
             t0=t0 if t0 is not None else (meta.get("t0") or 0),

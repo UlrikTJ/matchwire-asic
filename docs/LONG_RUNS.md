@@ -81,7 +81,7 @@ done
 ```sh
 cd formal/silicon
 sby -f host_spi.sby cover_deep     # three-byte SPI frames, about 11 minutes
-python3 run_mutants.py -j 8        # 47 planted bugs (CI runs this too); slow with only z3
+python3 run_mutants.py -j 8        # 48 planted bugs (CI runs this too); slow with only z3
 ```
 
 ## 4. Gate-level simulation against the frozen netlist

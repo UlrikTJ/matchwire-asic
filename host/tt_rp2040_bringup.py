@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 """
-MatchWire v1.3 Tiny Tapeout RP2040 / RP2350 MicroPython Bring-Up Script.
+MatchWire v1.4 Tiny Tapeout RP2040 / RP2350 MicroPython Bring-Up Script.
 
 Compatible with both MicroPython (Tiny Tapeout DemoBoard REPL) and standard
 CPython unit tests.
@@ -16,13 +16,15 @@ Host SPI pinout on tt_um_matchwire:
 
 try:
     from host.matchwire_sdk import (
+        CfgAddr,
         MatchWireHost,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
         uart_tx_rules,
     )
-except ImportError:
+except ImportError:  # flat layout on the demo board: matchwire_sdk.py next to this file
     from matchwire_sdk import (
+        CfgAddr,
         MatchWireHost,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
@@ -60,8 +62,10 @@ class DemoBoardSpiTransport:
             for bit in range(7, -1, -1):
                 mosi = (val >> bit) & 1
                 self._write_spi(0, 0, mosi)
-                self._write_spi(1, 0, mosi)
+                # Sample before raising SCLK: the chip loads the next POP_RX byte on the rising
+                # edge that ends a byte, so reading after the edge would see that byte's MSB.
                 rx = (rx << 1) | self.read_miso()
+                self._write_spi(1, 0, mosi)
                 self._write_spi(0, 0, mosi)
             rx_bytes.append(rx)
         self._write_spi(0, 1, 0)
@@ -175,7 +179,7 @@ def demo_i2c_bidir_read(
     bundle=None,
     max_polls=5000,
 ):
-    """Load 34-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
+    """Load the 36-rule 1x48 I2C Master onto uio[0]=SDA, uio[1]=SCL and execute Write->RStart->Read."""
     if not (1 <= read_len <= 15):
         raise ValueError("read_len must be 1..15 (4-bit aux_cfg)")
     host.set_run_merge(run_mask=0)
@@ -200,8 +204,10 @@ def demo_i2c_bidir_read(
         msb_first=True,
     )
     host.set_match_mode(0, phase_key_mode=True)
-    host.set_run_merge(run_mask=0x01, merge_01=True, merge_23=True, merge_all=True)  # 0x71 -> 1x48
+    # Queue the whole write while halted: a bit-banged host is far slower than one I2C byte, and
+    # the engine decides "write more or repeated START" at the address ACK.
     host.push_tx(0, [(dev_addr_7bit & 0x7F) << 1, reg_addr & 0xFF])
+    host.set_run_merge(run_mask=0x01, merge_01=True, merge_23=True, merge_all=True)  # 0x71 -> 1x48
 
     rx_bytes = []
     polls = 0
@@ -279,7 +285,6 @@ def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA (TD+)
     host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)
     # Write only CRC_CTRL so the shared 16-bit CRC polynomial (E1..E3) is not overwritten
-    from host.matchwire_sdk import CfgAddr
     host.write_cfg(CfgAddr.CRC_CTRL, 0x0B)
     host.configure_engine(0, t0=1, t1=2, n_cfg=7, aux_cfg=3, const_cfg=pid & 0xFF, msb_first=False)
     host.push_tx(0, list(payload))

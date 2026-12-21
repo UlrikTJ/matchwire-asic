@@ -28,7 +28,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(false),
-      notes = "T0 is one bit period; T1 is the half-bit delay to the middle of the start bit."
+      notes = "One bit lasts T0 + 1 cycles (T0 = cycles per bit - 1). The start bit is sampled T1 + 1 cycles after its falling edge, so T1 = cycles per bit / 2 - 1."
     ),
     "spi_master_mode0" -> EngineSetup(
       nCfg = Some(7),
@@ -67,12 +67,13 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "T0 and T1 set the two pulse widths; the bit period is T0 + T1."
+      notes = "A 1 is high for T0 + 1 cycles, a 0 for T1 + 1; every bit lasts T0 + T1 + 2 cycles, plus one low cycle between bytes (T0 = 39, T1 = 19 at 50 MHz). The program doesn't time the latch: stop queuing bytes for at least 50 us (280 us for newer parts)."
     ),
     "manchester_tx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
-      msbFirst = Some(true)
+      msbFirst = Some(true),
+      notes = "Each half bit lasts T0 + 1 cycles."
     ),
     "onewire_master_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -112,7 +113,8 @@ object ProtocolSetup {
     "i2s_stereo_tx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
-      msbFirst = Some(true)
+      msbFirst = Some(true),
+      notes = "Half a BCLK period is T0 + 1 cycles; words are 8 bits, MSB first, left-justified. Keep the TX FIFO fed: after an underrun the next word always goes out as Left."
     ),
     "i2s_stereo_rx" -> EngineSetup(
       nCfg = Some(6),
@@ -134,22 +136,22 @@ object ProtocolSetup {
     ),
     "dmx512_tx" -> EngineSetup(
       nCfg = Some(7),
-      auxCfg = Some(3),
+      auxCfg = Some(11),
       msbFirst = Some(false),
       constCfg = Some(0x00),
-      notes = "aux_cfg sets the break length (repeats - 1); const_cfg is the start code."
+      notes = "T0 + 1 = one bit cell (4 us: T0 = 199 at 50 MHz), T1 + 1 = two cells (T1 = 399). Break = (aux_cfg + 1) x (T1 + 1) cycles: aux_cfg = 11 gives 96 us. Mark-after-break = T1 + T0 + 2 cycles (12 us). const_cfg is the start code."
     ),
     "nec_ir_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(3),
       msbFirst = Some(false),
-      notes = "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC)."
+      notes = "aux_cfg = bytes per frame - 1 (3 for 32-bit NEC). T0 + 1 cycles is the shortest leader low accepted (a glitch filter; the 16-bit timer can't check the whole 9 ms). T1 + 1 cycles separates a 0 space (562 us) from a 1 space (1687 us): about 1.1 ms, T1 = 56249 at 50 MHz. Repeat codes (9 ms low, 2.25 ms high) aren't recognized and knock the receiver out of step."
     ),
     "event_spi_dac_tx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "const_cfg is sent when the TX FIFO is empty. The trigger arrives on an event input; set its channel in CtrlEv."
+      notes = "const_cfg is sent when the TX FIFO is empty. The trigger is event input 0 (set its channel in CtrlEv); event input 1 is ignored. CS setup and hold are T0 + 1 cycles. Each update also pushes a byte to the RX FIFO: pop it, or the FIFO overflows after 4 updates."
     ),
     "i2c_target_slave" -> EngineSetup(
       nCfg = Some(7),
@@ -161,51 +163,52 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "const_cfg is the byte that fires the trigger event."
+      notes = "const_cfg is the byte that fires the trigger event. T0 + 1 cycles is the idle timeout that realigns to a byte boundary: make it longer than the longest SCLK high or low phase and shorter than the gap between frames."
     ),
     "fault_injector" -> EngineSetup(
-      notes = "Fires on an event input from the snooper; set its channel in CtrlEv. Needs the open-drain mask on the target pin."
+      notes = "Fires on event input 0 from the snooper (set its channel in CtrlEv); event input 1 is ignored. The glitch starts T0 + 1 cycles after the trigger and lasts T1 + 1 cycles. Needs the open-drain mask on the target pin."
     ),
     "manchester_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
-      msbFirst = Some(true)
+      msbFirst = Some(true),
+      notes = "With h cycles per half bit: T0 = 1.5 x h - 1 (locks out the edges between bits), T1 = 2.5 x h (end of frame). The first bit of every burst must be 1: send a preamble that starts with a 1."
     ),
     "usb_nrzi_unstuff_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(5),
       msbFirst = Some(false),
       constCfg = Some(0x80),
-      notes = "const_cfg = 0x80 matches the USB SYNC byte."
+      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. The end of packet is seen as a seventh 1, which pushes one extra byte (0xFC or 0xFD) after every packet: drop the last byte."
     ),
     "usb_ls_dpll_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(5),
       msbFirst = Some(false),
       constCfg = Some(0x80),
-      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1 (32 at 50 MHz)."
+      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1 (32 at 50 MHz), T1 = bit cell / 2 - 2 (15). Bit-stuff errors (seven 1s) aren't flagged: check the CRC."
     ),
     "usb_ls_diff_tx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(5),
       msbFirst = Some(false),
-      notes = "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered from the event bus; set the channel in CtrlEv."
+      notes = "T0 = bit cell - 2, T1 = 2 x bit cell - 1 for the end of packet. Triggered by event input 0 (set its channel in CtrlEv); event input 1 is ignored."
     ),
     "eth_10baset_tx" -> EngineSetup(
       nCfg = Some(7),
-      auxCfg = Some(3),
+      auxCfg = Some(4),
       msbFirst = Some(false),
-      notes = "aux_cfg = 3 gives the 300 ns TP_IDL at the end of a frame."
+      notes = "T0 = 1, T1 = 2 at 50 MHz (2 + 3 cycle half bits). The TP_IDL pulse at the end of a frame lasts (aux_cfg + 1) x (T1 + 1) cycles: aux_cfg = 4 gives 300 ns."
     ),
     "eth_10baset_nlp" -> EngineSetup(
-      notes = "T0 and aux_cfg set the pulse period: T0 = 65535 with aux_cfg = 11 gives 15.73 ms at 50 MHz."
+      notes = "T0 and aux_cfg set the pulse period: T0 = 65535 with aux_cfg = 11 gives 15.73 ms at 50 MHz. T1 = 4 gives the 100 ns pulse."
     ),
     "eth_10baset_sfd_rx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(false),
       constCfg = Some(0xd5),
-      notes = "const_cfg = 0xD5 is the start-of-frame delimiter. T0 = 2."
+      notes = "const_cfg = 0xD5 is the start-of-frame delimiter. T0 = 2, T1 = 4 at 50 MHz. The RX FIFO holds 4 bytes, so pop while the frame arrives."
     ),
     "can_20a_tx_arb" -> EngineSetup(
       nCfg = Some(7),
@@ -248,7 +251,7 @@ object ProtocolSetup {
       constCfg = Some(0xc3),
       crcPoly = Some(0xa001),
       crcCtrl = Some(0x07),
-      notes = "const_cfg is the PID (0xC3 = DATA0)."
+      notes = "const_cfg is the PID (0xC3 = DATA0). T0 = 31, T1 = 65 at 50 MHz. SYNC and PID bits last T0 + 1 cycles and the rest T0 + 2, so SYNC and PID run about 4% fast at 50 MHz."
     ),
     "photonic_dt_primary" -> EngineSetup(
       tsCapture = true,

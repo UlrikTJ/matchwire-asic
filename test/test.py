@@ -893,11 +893,15 @@ async def test_i2c_target_with_cocotbext_master(dut):
         assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0
 
         # 2. Matching Write [0xDE, 0xAD], STOP, then Read [0xCA, 0xFE]
-        await i2c_master.write(0x42, b"\xde\xad")
+        await i2c_master.send_start()          # byte by byte: cocotbext's write() only logs a NACK
+        acks = [await i2c_master.send_byte(0x42 << 1)] + [await i2c_master.send_byte(x) for x in b"\xde\xad"]
         await i2c_master.send_stop()
+        assert not any(acks), f"target NACKed its own address or data: {acks}"
         await ClockCycles(dut.clk, 20)
 
-        got = await i2c_master.read(0x42, 2)
+        await i2c_master.send_start()
+        assert not await i2c_master.send_byte((0x42 << 1) | 1), "target NACKed its read address"
+        got = bytes([await i2c_master.recv_byte(False), await i2c_master.recv_byte(True)])
         await i2c_master.send_stop()
         assert bytes(got) == b"\xca\xfe", f"Expected I2C Target TX [0xCA, 0xFE], got {got!r}"
 
@@ -2063,9 +2067,14 @@ async def test_i2s_rx_and_swd_master(dut):
                     wr_par = swdio_o
                     obs_ops.append(("WR", hdr, wr_word, wr_par))
                     op_idx += 1
-                    phase = "END"
+                    phase = "END_WR"
                 elif phase == "END":
                     assert swdio_e == 0
+                    phase = "WAIT_START"
+                elif phase == "END_WR":
+                    # no turnaround after a write: this edge is an idle cycle and must read 0,
+                    # or the target takes it as the start bit of the next packet
+                    assert swdio_e == 1 and swdio_o == 0, "SWDIO not driven low on the idle cycle after a write"
                     phase = "WAIT_START"
 
         t = cocotb.start_soon(swd_target())

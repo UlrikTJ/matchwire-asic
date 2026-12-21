@@ -15,7 +15,7 @@ There are 48 rules in four banks of 12, feeding four engines. Every clock cycle,
 
 Rule programs are loaded over a 5-pin SPI host port. The repository includes 41 verified programs, among them UART, SPI master and slave, I2C master and target, 1-Wire, CAN arbitration, JTAG, USB low-speed with CRC-16, 10BASE-T with FCS-32, WS2812B, DMX512 and I2S.
 
-Every output pin chooses its own source, so engines can't fight over a pin. All inputs are synchronized. An open-drain mask stops engines from driving shared buses high, and a per-engine watchdog resets a stuck engine and interrupts the host.
+Every output pin chooses its own source, so engines can't fight over a pin. All inputs are synchronized. An open-drain mask stops engines from driving shared buses high, and a per-engine watchdog stops a stuck engine, releases its pins and interrupts the host.
 
 The design runs at 50 MHz. It signs off at 54.45 MHz in the slow corner and 86.25 MHz typical. The full register map and rule format are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
