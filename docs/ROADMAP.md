@@ -65,14 +65,13 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - the host SPI decoder against a model of all six commands
 - every crossbar pin and engine input, all four engines
 - the CRC unit for every polynomial, plus the SWD parity theorem
-- control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation and the tear-free timestamp and event-counter latches
+- control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation, the tear-free timestamp and event-counter latches, `FlushFifo` and `OffEvPinSel` (`smtbmc yices`)
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
+- full engine datapath (`engine_core.sby`): halt/watchdog safe-idle, zero flags, live match key assembly across all match modes, counters, `srNext` forwarding, pin outputs, events, timestamp capture, and watchdog
 
-48 planted bugs (`run_mutants.py`, run in CI). An outside review found that nothing asserted the rule against absorbing a running engine (setting `merge_01` while E1 runs, and so on); `control.sby` now does, with three mutants for it. A later review found the CRC proof didn't check which bit StepSrBit feeds in; it does now, with one more mutant. The first review also pointed out that the script counted any proof that didn't pass as a catch. Now a catch needs a failing trace from reset, which 46 of the 48 have; the other two need 256 cycles or 65,535 events to show, and for those the unbounded proof fails.
+59 planted bugs (`run_mutants.py`, run in CI): **57/59** give a failing trace from reset, and **2/59** are documented `DEEP_ONLY` (256 cycles or 65,535 events), where the unbounded proof fails. `host_spi.sby cover_deep` also passed (7/7 traces through step 51, `17m36s`).
 
-Still open from that phase: proving the full engine datapath (timer, bit counter, aux, shift register, match modes) against a spec. The existing `engine_datapath.sby` covers the zero flags and the watchdog.
-
-### Fuzzing (done in CI; long campaigns pending)
+### Fuzzing (done)
 
 `test/test_fuzz.py` adds 16 randomized fuzzers. Fifteen drive a program from the bundle against a model of the far end of the wire, and one throws random host traffic at the control plane through the real SPI port. Every failure prints a seed that reproduces it. CI runs one seed of each; `test/run_fuzz_campaign.py` runs many seeds in parallel. `MW_FUZZ_SCALE` and `MW_FUZZ_SEED` now scale the Scala differential fuzzing the same way.
 
@@ -81,7 +80,7 @@ What the fuzzers found so far:
 - **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the TX FIFO before STOP, which also drops any transfer queued behind the failed one.
 - **Active-low chip select on `uo_out`** (documented). Halted engines drive `uo_out` low, so a chip select there is asserted until the program starts. Start the engine before queuing bytes.
 
-Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of fuzz seeds, long Scala differential fuzzing, the deep SPI cover, and a gate-level rerun of the current tests against the frozen netlist.
+All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed on December 21, 2026 with **0 failures** (see below): 5,180/5,180 randomized cocotb fuzzer runs, 50,000,000 cycles of Scala `GoldenModel` fuzzing, `host_spi.sby cover_deep`, and 59/59 post-freeze gate-level simulation against the frozen `49941230664` netlist.
 
 ### Demos, tooling and the blind challenge (done)
 
@@ -91,7 +90,19 @@ Still to run, on a bigger machine ([LONG_RUNS.md](LONG_RUNS.md)): thousands of f
 - **Timing helper** (`host/matchwire_timing.py`). Picks T0/T1 for UART, SPI, I²C and WS2812B and checks them against datasheet limits. It found that after a long clock stretch the I²C master holds SCL high for only T0+3 cycles; the fuzzer now asserts that bound.
 - **Rule minimizer** (`matchwire_compiler.py minimize`). Merges same-action rules on adjacent key cubes without changing first-match order, and checks all 2^20 keys against the original. The shipped bundle has three such pairs; they're left as they are, since the bundle must match the Scala emitter.
 
-Not done: a waveform annotator that prints engine states next to `uio`/`uo_out` traces, a USB low-speed TOKEN/DATA0/ACK loopback demo, and an end-to-end run of [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) against the simulator.
+Done (December 21, 2026):
+- **Full engine datapath proof** (`formal/silicon/engine_core.sby`, `gen_engine_core_formal.py`): unbounded k-induction proof of `EngineDatapath` and `EngineDatapath_1` directly on `src/MatchWireTop.v` (cutting `txFifo`/`rxFifo` and exposing `crc`).
+- **`control.sby` extended** with `FlushFifo` (`0x08`) and `OffEvPinSel` (`0x4B/5B/6B/7B`) routing proofs (switched to `smtbmc yices`, closing in 3 s).
+- **Mutants expanded** from 48 to **59** (`57/59` caught from reset + `2/59` documented `DEEP_ONLY`, `0` missed).
+- **`host_spi.sby cover_deep`** verified (`7/7` cover traces through step 51, `17m36s`).
+- **Waveform annotator** ([host/matchwire_wave.py](../host/matchwire_wave.py)): pure-stdlib VCD parser, ASCII timing diagram and edge listing, with optional `matplotlib` SVG/PNG export.
+- **End-to-end RP2040 bring-up test** ([test/test_bringup.py](../test/test_bringup.py)): drives the unmodified synchronous MicroPython [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) helpers directly against `MatchWireTop` (Verilator, Icarus 13.0 and gate level). Caught and fixed a stale RX FIFO read in `demo_i2c_bidir_read()`, added `VERSION == 0x14` check and UM10204 `matchwire_timing` timer selection.
+- **Long fuzz campaigns & post-freeze GLS** (run on a 12-thread Ubuntu server, zero `sudo`):
+  - **59/59** cocotb tests passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) against the frozen `49941230664` routed netlist (13 parallel shards, `1h7m18s`, 0 failures; `review_can_final_stuff_bit` incl. `0x03` SOF stuffing re-verified at gate level).
+  - **5,180/5,180** randomized cocotb fuzzer runs passed with 0 failures (Campaign 1: 200 seeds × scale 3 × 16 fuzzers on Verilator; Campaign 2: 300 seeds × scale 10 × 5 hard fuzzers on Verilator; Campaign 3: 30 seeds × scale 2 × 16 fuzzers on Icarus 13.0) after fixing ISO 11898-1 SOF bit stuffing in `test/test_fuzz.py` and `test/test_review.py` (test-model bug; `can_20a_tx_arb` was right).
+  - **50/50 seeds × `MW_FUZZ_SCALE=10` (50,000,000 randomized cycles)** of Scala `GoldenModel` differential fuzzing passed with 0 failures.
+
+Still open from Phase 4: an optional USB low-speed TOKEN/DATA0/ACK loopback demo.
 
 ### Deep review (December 2026)
 

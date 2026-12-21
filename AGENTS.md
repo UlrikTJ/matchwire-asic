@@ -4,7 +4,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 ## Current status
 
-- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests).
+- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 59/59 post-freeze cocotb tests subsequently passed at gate level against the same frozen netlist).
 - **The RTL is done.** Don't change `chisel/src/main` hardware, `src/MatchWireTop.v` or `src/config.json`. Changes to rule programs, tests, the host toolchain and docs are fine.
 - **v1.4 is deliberately not tagged.** Don't push `tapeout-*` or `gds-*` tags. They start a GDS run, and cancelling it leaves a red or grey run on the board.
 - Earlier tags stay as fallbacks:
@@ -94,12 +94,12 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 **Formal:**
 - Expose formal-only internal wires through wrapper subclasses emitted by `EmitFormal` (for example `EngineDatapathProbe`), so the production RTL stays untouched.
-- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules. They need no sbt. After changing one, run `python3 run_mutants.py` there (CI's `mutants` job also does) to check that the proofs still catch the planted bugs. A catch is a failing trace from reset in a bounded check, not just an induction step that stops closing; the two deep exceptions are listed in `DEEP_ONLY` with the reason.
+- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules (`fifo`, `host_spi`, `crossbar`, `crc`, `control` on `yices`, `tcam`, `engine_core`, plus `tcam_equiv.ys`). They need no sbt. After changing one, run `python3 run_mutants.py` there (CI's `mutants` job also does) to check that the proofs still catch all 59 planted bugs (57 from reset, 2 `DEEP_ONLY`). A catch is a failing trace from reset in a bounded check, not just an induction step that stops closing; the two deep exceptions are listed in `DEEP_ONLY` with the reason.
 - Don't unroll 48-rule SPI loading in SMT. Use the two-step Yosys flow in `formal/equiv_proofs.ys` (`equiv_struct`, `equiv_simple`, `equiv_induct`). It proves `TcamBank` (862/862 cells, all 2^828 12-rule tables) and `BankGangingCluster` (3,530/3,530 cells, banks as cut points).
 - When writing about it, say clearly which results are unbounded `prove`, which are bounded `bmc` (and to what depth), and what the compositional assumptions are.
 
 **Fuzzing:**
-- `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`).
+- `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`). The December 21, 2026 campaigns ran 5,180 randomized fuzzer runs (Verilator + Icarus 13.0) with 0 failures after fixing ISO 11898-1 SOF stuffing in `fuzz_can_arbitration` and `review_can_final_stuff_bit`.
 - When a fuzzer fails, decide whether the model or the program is wrong before changing either. Fix programs in `Protocols.scala`, the bundle and, for `i2c_master_bidir_1x48`, the Python copy in `host/matchwire_sdk.py`.
 
 **Third-party decoding and the blind challenge:**

@@ -11,7 +11,8 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and seven test modules). It
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
 | [test_review.py](test_review.py) | 10 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. Each one fails on the bundle from before its fix |
 | [test_bringup.py](test_bringup.py) | 1 | `bringup_end_to_end_checks_and_demos`: runs the synchronous MicroPython `host/tt_rp2040_bringup.py` helpers directly against simulated `MatchWireTop` |
- The last gate-level run, on the final routed netlist at the RTL freeze, passed the 20 tests that existed then.
+
+All 59 tests pass at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on the frozen `49941230664` routed netlist (December 21, 2026; 13 parallel shards, 0 failures; `review_can_final_stuff_bit` including `0x03` SOF stuffing also re-verified at gate level).
 
 ## Running
 
