@@ -87,7 +87,7 @@ python3 random_mutants.py -n 100   # 800 random bugs, about an hour on two cores
 
 ## 4. Gate-level simulation against the frozen netlist
 
-All 59 cocotb tests of commit `34cc8aa` passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on December 21, 2026 against the routed netlist from GDS run 49941230664. The test and rule changes made since then have only run at RTL. To run the current tests the same way:
+All 61 post-freeze cocotb tests passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on December 22, 2026 against the routed netlist from GDS run 49941230664 (13 parallel shards, `1h32m33s`, 0 failures, 15/15 gate-level `sigrok-cli` decodes; supersedes the earlier December 21 59/59 run on `34cc8aa`). To reproduce:
 
 1. Download the netlist artifact (needs `gh auth login` with access to the repo):
    ```sh

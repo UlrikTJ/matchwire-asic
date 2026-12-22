@@ -4,7 +4,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 ## Current status
 
-- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 59/59 cocotb tests of commit `34cc8aa` later passed at gate level against the same frozen netlist; changes since then have only run at RTL).
+- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 61/61 post-freeze cocotb tests and 15/15 `sigrok-cli` decodes later passed at gate level on December 22, 2026 against the same frozen netlist).
 - **The RTL is done.** Don't change `chisel/src/main` hardware, `src/MatchWireTop.v` or `src/config.json`. Changes to rule programs, tests, the host toolchain and docs are fine.
 - **v1.4 is deliberately not tagged.** Don't push `tapeout-*` or `gds-*` tags. They start a GDS run, and cancelling it leaves a red or grey run on the board.
 - Earlier tags stay as fallbacks:

@@ -175,8 +175,8 @@ MCS-48 doesn't fit: it moves eight data bits in parallel, and the four engines c
 | Setup slack at 50 MHz, slow corner | +1.63 ns | +1.22 ns |
 | Hold | +0.0041 ns worst (fast corner, 0 violations) | +0.060 ns worst (fast corner) |
 | Routed wire length | 2,373,372 µm | 2,237,991 µm |
-| Power (typical) | 19.6 mW | 19.4 mW |
-| Gate-level simulation | 20 / 20 at the freeze (59 / 59 of the tests at `34cc8aa`) | 15 / 15 |
+| Power (typical) | 19.7 mW | 19.4 mW |
+| Gate-level simulation | 20 / 20 at the freeze (61 / 61 post-freeze) | 15 / 15 |
 
 The hold figure needs some context. LibreLane signs off with 0.25 ns of clock uncertainty and a 5% timing derate, so the +4.1 ps is what's left after that guard band, not the distance to a failure. It is still well short of the +0.03 ns we were aiming for, and it means there's no room for further RTL changes.
 
@@ -208,12 +208,12 @@ The v1.3 RTL (`f6f5147`) also maps onto a Lattice ECP5-25F FPGA (37% of LUTs, 19
    - the wiring between all of these: every input of every submodule and every chip output matches the register map in ARCHITECTURE.md, including reset values, the status registers, bank merging and event routing (`wiring.sby`). Its generator stops if any connection has no spec.
 
    To check that the proofs can fail, 83 deliberate bugs are planted in copies of the Verilog, one at a time, on every push. For 81 of them a bounded check from reset finds a trace where the harness's assertions fail. The other two only show after 256 cycles or 65,535 events, too deep for a bounded check, and for those the unbounded proof fails.
-5. **Gate level.** All 20 cocotb tests that existed at the freeze passed in Tiny Tapeout's `gl_test` job on run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664), with clean precheck, DRC, LVS and antenna checks. On December 21, 2026, all **59/59** cocotb tests of commit `34cc8aa` (rule rewrites, 16 fuzzers, live hot-swap demo, sigrok captures, blind-challenge protocols, 10 deep-review regressions and `test_bringup.py`) also passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) against that exact frozen routed netlist. Changes since then (the `photonic_dt_primary` rules, two new tests and stricter checks in the others) have only run at RTL.
+5. **Gate level.** All 20 cocotb tests that existed at the freeze passed in Tiny Tapeout's `gl_test` job on run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664), with clean precheck, DRC, LVS and antenna checks. On December 22, 2026, all **61/61** post-freeze cocotb tests (rule rewrites, 16 fuzzers, live hot-swap demo, all 6 sigrok captures including whole CAN frames and USB-LS DATA packets, 6 blind-challenge protocols, 10 deep-review regressions and `test_bringup.py`) also passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0, 13 parallel shards, `1h32m33s`, 0 failures) against that exact frozen routed netlist, and **15/15** gate-level captures decoded cleanly with `sigrok-cli` (`libsigrokdecode` 0.5.3). The host modules (`matchwire_sdk.py`, `matchwire_timing.py`, `tt_rp2040_bringup.py`) also pass under real MicroPython 1.22.1 (both with and without `matchwire_timing.py`), after fixing implicitly concatenated adjacent f-strings that MicroPython rejected.
 
 ## Known limitations
 
 - **Program size.** 48 rules is the whole budget, and the biggest programs (I²C bidirectional, CAN, SWD) use 37–48 of them.
-- **CAN is transmit only, and the host does part of the work.** The program handles bus idle, start of frame, bit stuffing and arbitration. The host computes the CRC-15 and has to change one setting during the last byte, or some frames get a wrong end of frame. The program doesn't look at the ACK slot. The steps are in [ARCHITECTURE.md](docs/ARCHITECTURE.md#known-program-limits).
+- **CAN is transmit only, and the host does part of the work.** The program handles bus idle, start of frame, bit stuffing and arbitration. The host computes the CRC-15 and has to change one setting during the last byte, or the trailing padding bits trigger a spurious stuff bit or false arbitration loss on the ACK slot. The program doesn't look at the ACK slot. The steps are in [ARCHITECTURE.md](docs/ARCHITECTURE.md#known-program-limits).
 - **SWD needs the host to keep up.** E0's RX FIFO holds 4 bytes, which is one read. Pop each read before the next one finishes, or the FIFO overflows and sets `StickyErr`. Writes put nothing in the FIFO, so they can be queued back to back.
 - **No built-in JTAG-to-SWD switch.** The SWD program uses all 48 rules, so the select sequence (`0xE79E`) doesn't fit. Send it with `spi_master_mode0` set to LSB first, then load the SWD program. The test suite does exactly this.
 - **SPI slave with chip select.** A reply byte already loaded for the next frame survives `FlushFifo`; halt the engine to drop it. With the watchdog on, waiting between frames with a reply loaded counts as busy, so a long gap will trip it.

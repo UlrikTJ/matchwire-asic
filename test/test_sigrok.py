@@ -244,9 +244,10 @@ async def sigrok_can_frame(dut):
 
     The program sends SOF by itself, so the host pushes the bits after it, CRC-15 included. That is
     always 8k + 1 bits, so the last byte carries one bit. The host drops n_cfg to 0 while the byte
-    before it is on the wire; otherwise the seven padding ones are sent as frame bits and a CRC that
-    ends in ones gets a stuff bit in the middle of the end-of-frame field. Both frames here have a
-    CRC that ends in four ones, so they fail without that step."""
+    before it is on the wire; otherwise the seven padding ones are sent as frame bits (triggering false
+    arbitration loss on ACK or a spurious stuff bit in EOF, and even earlier in the ACK slot when the
+    CRC ends in four ones). Both frames here have a CRC that ends in four ones, so they fail without
+    that step."""
     BIT = 200
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)

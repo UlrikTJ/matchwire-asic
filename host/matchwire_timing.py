@@ -212,19 +212,22 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.protocol == "uart":
         r = uart(a.clock, a.baud)
-        print(f"T0={r['T0']} T1={r['T1']}: {r['actual_baud']:.1f} baud ({r['error_ppm']:+.0f} ppm); "
-              f"the receiver tolerates about +/-{100 * r['rx_drift_tolerance']:.1f}% baud error")
+        print(
+            f"T0={r['T0']} T1={r['T1']}: {r['actual_baud']:.1f} baud ({r['error_ppm']:+.0f} ppm); the receiver tolerates about +/-{100 * r['rx_drift_tolerance']:.1f}% baud error"
+        )
     elif a.protocol == "spi":
         r = spi_master(a.clock, a.sclk)
         print(f"T0={r['T0']}: SCLK {r['sclk_hz'] / 1e6:.3f} MHz")
     elif a.protocol == "i2c":
         r = i2c_master(a.clock, a.mode, stretching=not a.no_stretch)
-        print(f"T0={r['T0']} T1={r['T1']}: SCL {r['scl_hz'] / 1e3:.1f} kHz, tLOW {r['tlow_s'] * 1e6:.2f} us, "
-              f"tHIGH {r['thigh_s'] * 1e6:.2f} us ({r['thigh_stretched_s'] * 1e6:.2f} us after a stretch)")
+        print(
+            f"T0={r['T0']} T1={r['T1']}: SCL {r['scl_hz'] / 1e3:.1f} kHz, tLOW {r['tlow_s'] * 1e6:.2f} us, tHIGH {r['thigh_s'] * 1e6:.2f} us ({r['thigh_stretched_s'] * 1e6:.2f} us after a stretch)"
+        )
     else:
         r = ws2812b(a.clock)
-        print(f"T0={r['T0']} T1={r['T1']}: T1H {r['t1h_s'] * 1e6:.2f} us, T0H {r['t0h_s'] * 1e6:.2f} us, "
-              f"period {r['period_s'] * 1e6:.2f} us, {'within' if r['ok'] else 'OUTSIDE'} the datasheet")
+        print(
+            f"T0={r['T0']} T1={r['T1']}: T1H {r['t1h_s'] * 1e6:.2f} us, T0H {r['t0h_s'] * 1e6:.2f} us, period {r['period_s'] * 1e6:.2f} us, {'within' if r['ok'] else 'OUTSIDE'} the datasheet"
+        )
     return 0
 
 

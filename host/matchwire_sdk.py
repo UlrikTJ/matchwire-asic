@@ -584,8 +584,9 @@ class MatchWireHost:
         } if "rules_hex" in meta else set()
         for name, arg, key, op in (("t0", t0, "t0", 1), ("t1", t1, "t1", 2)):
             if arg is None and meta.get(key) is None and op in loads:
-                raise ValueError(f"this program reloads {name.upper()} but the bundle has no value for it: "
-                                 f"pass {name}= (see setup['notes'] for what it sets)")
+                raise ValueError(
+                    f"this program reloads {name.upper()} but the bundle has no value for it: pass {name}= (see setup['notes'] for what it sets)"
+                )
         wdog = wdog_limit if wdog_limit is not None else int(meta.get("wdog_limit") or 0)
         self.configure_engine(
             engine_idx,

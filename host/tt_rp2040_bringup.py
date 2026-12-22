@@ -140,7 +140,7 @@ class MachineSpiTransport:
         self._cs.value(1)
 
     def __call__(self, tx_bytes):
-        tx = bytearray(b & 0xFF for b in tx_bytes)
+        tx = bytearray([b & 0xFF for b in tx_bytes])
         rx = bytearray(len(tx))
         self._cs.value(0)
         try:

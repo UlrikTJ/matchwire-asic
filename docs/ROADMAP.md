@@ -81,7 +81,7 @@ What the fuzzers found so far:
 - **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the TX FIFO before STOP, which also drops any transfer queued behind the failed one.
 - **Active-low chip select on `uo_out`** (documented). Halted engines drive `uo_out` low, so a chip select there is asserted until the program starts. Start the engine before queuing bytes.
 
-All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed on December 21, 2026 with **0 failures** (see below): 5,180/5,180 randomized cocotb fuzzer runs, 50,000,000 cycles of Scala `GoldenModel` fuzzing, `host_spi.sby cover_deep`, and 59/59 gate-level tests against the frozen `49941230664` netlist. They ran on the tests and programs of commit `34cc8aa`; the third review below changed some of both, and those changes have only run at RTL.
+All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed with **0 failures** (see below): 5,180/5,180 randomized cocotb fuzzer runs and 50,000,000 cycles of Scala `GoldenModel` fuzzing (December 21, 2026, at `34cc8aa`), `host_spi.sby cover_deep`, and **61/61** post-freeze gate-level tests against the frozen `49941230664` netlist (re-run December 22, 2026 after the third review).
 
 ### Demos, tooling and the blind challenge (done)
 
@@ -99,7 +99,7 @@ Done (December 21, 2026):
 - **Waveform annotator** ([host/matchwire_wave.py](../host/matchwire_wave.py)): pure-stdlib VCD parser, ASCII timing diagram and edge listing, with optional `matplotlib` SVG/PNG export.
 - **End-to-end RP2040 bring-up test** ([test/test_bringup.py](../test/test_bringup.py)): drives the unmodified synchronous MicroPython [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) helpers directly against `MatchWireTop` (Verilator, Icarus 13.0 and gate level). Caught and fixed a stale RX FIFO read in `demo_i2c_bidir_read()`, added `VERSION == 0x14` check and UM10204 `matchwire_timing` timer selection.
 - **Long fuzz campaigns & post-freeze GLS** (run on a 12-thread Ubuntu server, zero `sudo`):
-  - **59/59** cocotb tests passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) against the frozen `49941230664` routed netlist (13 parallel shards, `1h7m18s`, 0 failures; `review_can_final_stuff_bit` incl. `0x03` SOF stuffing re-verified at gate level).
+  - **61/61** cocotb tests passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) against the frozen `49941230664` routed netlist (December 22, 2026: 13 parallel shards, `1h32m33s`, 0 failures, **15/15** gate-level `sigrok-cli` decodes; supersedes the earlier December 21 59/59 run on `34cc8aa`).
   - **5,180/5,180** randomized cocotb fuzzer runs passed with 0 failures (Campaign 1: 200 seeds × scale 3 × 16 fuzzers on Verilator; Campaign 2: 300 seeds × scale 10 × 5 hard fuzzers on Verilator; Campaign 3: 30 seeds × scale 2 × 16 fuzzers on Icarus 13.0) after fixing ISO 11898-1 SOF bit stuffing in `test/test_fuzz.py` and `test/test_review.py` (test-model bug; `can_20a_tx_arb` was right).
   - **50/50 seeds × `MW_FUZZ_SCALE=10` (50,000,000 randomized cycles)** of Scala `GoldenModel` differential fuzzing passed with 0 failures.
 
@@ -191,7 +191,9 @@ two rounds. The silicon is unaffected. Fixed:
 - **Tests.** Many checks are stricter, and sigrok now also decodes whole CAN frames and USB low-speed DATA
   packets with their CRC-16.
 
-Two limits came out of it, both now under "Known program limits": some CAN frames need the host to
+- **MicroPython 1.22.1 check.** Running `host/matchwire_sdk.py`, `host/matchwire_timing.py`, and `host/tt_rp2040_bringup.py` under real MicroPython 1.22.1 (both with and without `matchwire_timing.py`) caught implicitly concatenated adjacent f-strings in `matchwire_sdk.py` and `matchwire_timing.py`, which are now single f-strings; `MachineSpiTransport` also uses `bytearray([...])` for older MicroPython builds. All checks pass with 0 failures.
+
+Two limits came out of it, both now under "Known program limits": CAN frames need the host to
 change `n_cfg` during the last byte, and the single-line USB receiver only handles the one-bit end of
 packet that its own transmitter sends.
 
