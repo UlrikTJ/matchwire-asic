@@ -61,6 +61,15 @@ jobs:
           make SIM=verilator
           python -m cocotb_tools.check_results results.xml
 
+      - name: Upload Verilator test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verilator-results
+          path: |
+            test/results.xml
+            test/tb.fst
+
   cocotb-icarus:
     runs-on: ubuntu-26.04
     steps:
@@ -132,4 +141,4 @@ jobs:
             src/MatchWireTop.v
             host/verified_bitstreams.json
             test/results.xml
-            test/output/*
+            test/sigrok_captures/*

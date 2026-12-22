@@ -8,7 +8,6 @@ from host.matchwire_compiler import (
     VerifyConfig,
     cycles_for_baud,
     cycles_for_ns,
-    disassemble_program,
     main as compiler_main,
     to_mermaid,
     unpack_rule,
@@ -239,12 +238,13 @@ def test_disassemble_and_verify_all_41_verified_bitstreams(capsys, tmp_path):
 
 
 def test_minimize_rules_merges_adjacent_cubes_and_keeps_behaviour():
+    import pytest
+    pytest.importorskip("numpy")
     from host.matchwire_compiler import minimize_rules, rules_equivalent
     from host.matchwire_sdk import pack_key, pack_rule
 
     base = uart_tx_rules()
     # split rule 1 into two rules that differ only in in_a: same behaviour, one more rule
-    kv, km = pack_key(state=0)
     act_rule = base[1]
     split = list(base)
     packed = int.from_bytes(bytes(act_rule), "big")
@@ -265,6 +265,23 @@ def test_minimize_rules_merges_adjacent_cubes_and_keeps_behaviour():
     out, saved = minimize_rules(split)
     assert saved >= 1 and len(out) <= len(base)
     assert rules_equivalent(out, base)
+
+    # Intervening rule overlaps r2 -> must NOT merge r0 and r2
+    r0 = pack_rule(*pack_key(state=0, in_a=0, in_b=0), next_state=1)
+    r1 = pack_rule(*pack_key(state=0, in_b=0), next_state=2)
+    r2 = pack_rule(*pack_key(state=0, in_a=1, in_b=0), next_state=1)
+    m_out, m_saved = minimize_rules([r0, r1, r2])
+    assert rules_equivalent(m_out, [r0, r1, r2])
+    assert m_saved == 1  # r2 is subsumed by r1, NOT merged with r0
+    assert len(m_out) == 2
+
+    # Post-merge subsumption pruning removes newly shadowed rule r2
+    p0 = pack_rule(*pack_key(state=0, in_a=0, in_b=0), next_state=1)
+    p1 = pack_rule(*pack_key(state=0, in_a=1, in_b=0), next_state=1)
+    p2 = pack_rule(*pack_key(state=0, in_b=0), next_state=2)
+    p_out, p_saved = minimize_rules([p0, p1, p2])
+    assert len(p_out) == 1 and p_saved == 2
+    assert rules_equivalent(p_out, [p0, p1, p2])
 
 
 def test_challenge_programs_verify_and_fit_at_50mhz():
@@ -303,39 +320,109 @@ def test_verifier_ignores_value_bits_outside_the_mask_and_pack_action_checks_ran
     assert pack_action(0, out_c=OutCOp.DRIVE_1) == (2 << 11)
 
 
-def test_matchwire_wave_parses_vcd_and_renders_ascii(tmp_path):
-    from host.matchwire_wave import format_transitions, parse_vcd, render_ascii
+def test_matchwire_wave_parses_vcd_and_renders_ascii(tmp_path, capsys):
+    import json
+    import pytest
+    from host.matchwire_wave import format_transitions, main as wave_main, parse_vcd, render_ascii
 
     vcd_path = tmp_path / "sample.vcd"
     vcd_path.write_text(
         "\n".join([
-            "$timescale 1ns $end",
+            "$comment contains $enddefinitions inside comment $end",
+            "$timescale 100ps $end",
             "$scope module top $end",
             "$var wire 1 ! tx $end",
             "$var wire 1 \" sclk $end",
+            "$var wire 1 \" sclk_alias $end",
+            "$var wire 1 # bus [0] $end",
+            "$var wire 1 $ bus [1] $end",
             "$upscope $end",
             "$enddefinitions $end",
             "$dumpvars",
             "1!",
             "0\"",
+            "0#",
+            "1$",
             "$end",
-            "#100",
+            "#2",
             "0!",
-            "#200",
+            "#5",
             "1\"",
-            "#300",
-            "1!",
-            "0\"",
-            "#400",
+            "1#",
+            "#10",
         ]),
         encoding="utf-8",
     )
+    (tmp_path / "sample.json").write_text(
+        json.dumps({"decoder": "uart", "expected": ["a", "b"]}),
+        encoding="utf-8",
+    )
     parsed = parse_vcd(str(vcd_path))
-    assert parsed["timescale_ns"] == 1.0
-    assert parsed["end_ns"] == 400.0
-    assert [s["name"] for s in parsed["signals"]] == ["top.tx", "top.sclk"]
+    assert abs(parsed["timescale_ns"] - 0.1) < 1e-12
+    assert abs(parsed["end_ns"] - 1.0) < 1e-12
+    names = [s["name"] for s in parsed["signals"]]
+    assert names == ["top.tx", "top.sclk", "top.sclk_alias", "top.bus[0]", "top.bus[1]"]
+    assert any(n == "top.sclk_alias" and v == "1" for _, n, v in parsed["events"])
     ascii_out = render_ascii(parsed, width=40)
-    assert "top.tx" in ascii_out and "top.sclk" in ascii_out
-    edges = format_transitions(parsed, window=(50.0, 350.0), limit=10)
+    assert "top.tx" in ascii_out and "ps" in ascii_out
+    edges = format_transitions(parsed, window=(0.1, 0.9), limit=10)
     assert "top.tx = 0" in edges and "top.sclk = 1" in edges
+
+    with pytest.raises(ValueError):
+        render_ascii(parsed, width=0)
+    assert wave_main([str(vcd_path), "--ascii", "--width", "20"]) == 0
+    assert "Expected lines: 2" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        wave_main([str(vcd_path), "--window", "5:1"])
+
+
+def test_compiler_guards_formatting_and_bidir_hazards():
+    import pytest
+    from host.matchwire_compiler import (
+        ProtocolBuilder,
+        VerifyConfig,
+        _format_state,
+        to_mermaid,
+        verify_rules,
+    )
+    from host.matchwire_sdk import AuxOp, OutOp, pack_key, pack_rule
+
+    assert _format_state(0, 0x1D) == "0x00&0x1D{0,2}"
+
+    # Shadowed rule must not appear in to_mermaid output
+    r0 = pack_rule(*pack_key(state=0), next_state=0)
+    r1 = pack_rule(*pack_key(in_a_rise=1), next_state=5)
+    mm = to_mermaid([r0, r1], reachable_states={0})
+    assert "S5" not in mm
+
+    # Builder rejects duplicate on_any and >32 states
+    b_dup = ProtocolBuilder("dup")
+    with pytest.raises(ValueError):
+        b_dup.on_any(["IDLE", "IDLE"])
+    with pytest.raises(ValueError):
+        b_dup.on("IDLE", state_mask=0x1E)
+    b_big = ProtocolBuilder("big")
+    for i in range(33):
+        b_big.on(f"S{i}").goto("IDLE")
+    with pytest.raises(ValueError):
+        b_big.compile(strict=False)
+
+    # Multi-hop, sameBit, and nrziRxMode LoadAuxCfg 2-FF hazard checks
+    mh = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.HI_Z),
+        pack_rule(*pack_key(state=1), next_state=2),
+        pack_rule(*pack_key(state=2, in_a=1), next_state=0),
+    ]
+    assert any("2-FF self-readback hazard" in w for w in verify_rules(mh, VerifyConfig(bidir_pin_a=True)).warnings)
+    sb = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.HI_Z),
+        pack_rule(*pack_key(state=1, same_bit=1), next_state=0),
+    ]
+    assert any("2-FF self-readback hazard" in w for w in verify_rules(sb, VerifyConfig(bidir_pin_a=True, phase_key_mode=False)).warnings)
+    assert not any("2-FF self-readback hazard" in w for w in verify_rules(sb, VerifyConfig(bidir_pin_a=True, phase_key_mode=True)).warnings)
+    nz = [
+        pack_rule(*pack_key(state=0, tx_valid=1), next_state=1, out_a=OutOp.HI_Z),
+        pack_rule(*pack_key(state=1), next_state=0, aux=AuxOp.LOAD_AUX_CFG),
+    ]
+    assert any("2-FF self-readback hazard" in w for w in verify_rules(nz, VerifyConfig(bidir_pin_a=True, nrzi_rx_mode=True)).warnings)
 

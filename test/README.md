@@ -7,16 +7,16 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and seven test modules). It
 | [test.py](test.py) | 21 | The original suite: every protocol family, ganging, safety, hot swap |
 | [test_fuzz.py](test_fuzz.py) | 16 | Randomized fuzzers (below) |
 | [test_demo.py](test_demo.py) | 1 | `demo_live_hot_swap`: E0 streams UART with no gap while E2 and E3 are reprogrammed three times, including a live merge of banks 2+3 |
-| [test_sigrok.py](test_sigrok.py) | 4 | Pin captures of UART, SPI (all modes), I²C with stretching and WS2812B for sigrok's decoders |
+| [test_sigrok.py](test_sigrok.py) | 6 | Pin captures of UART, SPI (all modes), I²C with stretching, WS2812B, whole CAN frames and USB low-speed DATA packets for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
 | [test_review.py](test_review.py) | 10 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. Each one fails on the bundle from before its fix |
 | [test_bringup.py](test_bringup.py) | 1 | `bringup_end_to_end_checks_and_demos`: runs the synchronous MicroPython `host/tt_rp2040_bringup.py` helpers directly against simulated `MatchWireTop` |
 
-All 59 tests pass at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on the frozen `49941230664` routed netlist (December 21, 2026; 13 parallel shards, 0 failures; `review_can_final_stuff_bit` including `0x03` SOF stuffing also re-verified at gate level).
+The 59 tests of commit `34cc8aa` passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on the frozen `49941230664` routed netlist on December 21, 2026. The changes since then (two new sigrok tests, stricter checks, and the `photonic_dt_primary` rules) have only run at RTL.
 
 ## Running
 
-Generate fresh Verilog from the Chisel source first (needs JDK 21 and sbt):
+The checked-in `src/MatchWireTop.v` is ready to simulate directly (no `sbt` needed). To regenerate it from Chisel (requires JDK 21 and sbt):
 
 ```sh
 cd ../chisel && sbt --batch "runMain matchwire.EmitVerilog" && cd ../test
@@ -44,11 +44,11 @@ To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run s
 | `fuzz_spi_slave_cs` | `spi_slave_cs_mode0` | cocotbext-spi master: random frame lengths, queued replies, 0x55 fallback, MISO Hi-Z while deselected |
 | `fuzz_i2c_master` | `i2c_master_bidir_1x48` | cocotbext-i2c EEPROM with random clock stretching; writes, repeated-start reads, NACKs; bus monitor for START/STOP and SDA timing |
 | `fuzz_i2c_target` | `i2c_target_slave` | cocotbext-i2c master: random own address, writes, reads, traffic to other addresses |
-| `fuzz_modbus_crc16_tx` | `modbus_crc16_tx` | 8N1 decoder plus an independent CRC-16/MODBUS |
+| `fuzz_modbus_crc16_tx` | `modbus_crc16_tx` | 8N1/8N2 decoder plus an independent CRC-16/MODBUS |
 | `fuzz_framed_crc16_tx` | `framed_crc16_tx` | SPI sniffer plus an independent CRC-16/CCITT-FALSE |
 | `fuzz_eth_fcs32_tx` | `eth_10baset_fcs32_tx` | Cycle-exact Manchester check plus `zlib.crc32` |
 | `fuzz_swd_master` | `swd_master_1x48` | ADIv5 target answering OK, WAIT, FAULT or bad parity |
-| `fuzz_ps2_rx` | `ps2_rx` | PS/2 device with an irregular clock and bad stop bits |
+| `fuzz_ps2_rx` | `ps2_rx` | PS/2 device with an irregular clock, bad stop bits, bad odd parity, and cut-off frame timeouts |
 | `fuzz_ws2812b_tx` | `ws2812b_tx` | Pulse-width checker |
 | `fuzz_manchester_loopback` | `manchester_tx` → `manchester_rx` | Independent Manchester decode of the wire, plus the receiver's output |
 | `fuzz_usb_ls_dpll_rx` | `usb_ls_dpll_rx` | Low-speed USB host: NRZI, bit stuffing, EOP, bit rate off by up to ±1.5% |
@@ -87,7 +87,8 @@ Programs timed for slow protocols are simulated with smaller timer values, and t
 - Formal proofs directly on the taped-out `src/MatchWireTop.v` (no sbt needed):
   ```sh
   cd ../formal/silicon
-  for f in fifo host_spi crossbar crc control tcam engine_core; do sby -f $f.sby; done
+  for f in fifo crossbar crc control tcam engine_core wiring; do sby -f $f.sby; done
+  sby -f host_spi.sby prove cover
   yosys -q -s tcam_equiv.ys
   python3 run_mutants.py -j 8
   ```

@@ -33,10 +33,8 @@ from host.matchwire_sdk import (
     OutOp,
     SrOp,
     TimerOp,
-    decode_rule_hex,
     extract_protocol_rules,
     load_bitstream_bundle,
-    pack_action,
     pack_key,
     pack_rule,
 )
@@ -121,6 +119,8 @@ class VerifyConfig:
     open_drain_a: bool = False
     open_drain_b: bool = False
     od_mask_enabled: bool = False
+    phase_key_mode: bool = False
+    nrzi_rx_mode: bool = False
 
 
 @dataclass
@@ -384,46 +384,78 @@ def verify_rules(rules_bytes, cfg=None, rule_names=None):
             )
 
     def reads_in_a_datapath(af):
+        shift_reads_in_a = af["sr"] == SrOp.SHIFT and (
+            (af["out_a"] not in (OutOp.DRIVE_SR_BIT, OutOp.DRIVE_INV_SR))
+            or af["fifo"] in (FifoOp.PUSH_RX, FifoOp.POP_AND_PUSH)
+        )
         return (
-            af["sr"] == SrOp.SHIFT
+            shift_reads_in_a
             or af["crc"] == CrcOp.STEP_IN_A
             or af["out_a"] == OutOp.DRIVE_IN_A
             or af["out_b"] == OutOp.DRIVE_IN_A
+            or (cfg.nrzi_rx_mode and af["aux"] == AuxOp.LOAD_AUX_CFG)
         )
 
-    def check_bidir_channel(ch_name, out_key, lvl_bit, rise_bit, fall_bit, dp_reads):
-        ch_mask = (1 << lvl_bit) | (1 << rise_bit) | (1 << fall_bit)
+    def timer_cycles_for(timer_op):
+        if timer_op == TimerOp.LOAD_T0 and cfg.t0 is not None:
+            return cfg.t0 + 1
+        if timer_op == TimerOp.LOAD_T1 and cfg.t1 is not None:
+            return cfg.t1 + 1
+        return None
+
+    def check_bidir_channel(ch_name, out_key, lvl_bit, rise_bit, fall_bit, check_same_bit, dp_reads):
+        ch_mask = (1 << lvl_bit) | (1 << rise_bit) | (1 << fall_bit) | ((1 << 16) if check_same_bit else 0)
         for p_idx, _kv, _km, _pcube, _pa, p_af in parsed:
-            ns = p_af["next_state"]
-            if ns not in reachable or p_af[out_key] == OutOp.HOLD:
+            start_state = p_af["next_state"]
+            if start_state not in reachable or p_af[out_key] == OutOp.HOLD:
                 continue
-            reloaded_timer = p_af["timer"] in (TimerOp.LOAD_T0, TimerOp.LOAD_T1)
-            timer_wait = None
-            if p_af["timer"] == TimerOp.LOAD_T0 and cfg.t0 is not None:
-                timer_wait = cfg.t0 + 1
-            elif p_af["timer"] == TimerOp.LOAD_T1 and cfg.t1 is not None:
-                timer_wait = cfg.t1 + 1
-            for n_idx, _nkv, _nkm, n_cube, _na, n_af in parsed:
-                if n_cube is None or not _cube_matches_state(n_cube, ns):
-                    continue
-                nv, nm = n_cube
-                if (nm & ch_mask) != 0 or dp_reads(n_af):
+            init_loaded = p_af["timer"] in (TimerOp.LOAD_T0, TimerOp.LOAD_T1)
+            init_total = timer_cycles_for(p_af["timer"])
+            q = deque([(start_state, 1, init_loaded, init_total)])
+            seen = {(start_state, init_loaded, init_total): 1}
+            while q:
+                cur_state, elapsed, timer_loaded, timer_total = q.popleft()
+                for n_idx, _nkv, _nkm, n_cube, _na, n_af in parsed:
+                    if n_cube is None or not _cube_matches_state(n_cube, cur_state):
+                        continue
+                    nv, nm = n_cube
                     gated = ((nm >> 11) & 1) != 0 and ((nv >> 11) & 1) == 1
-                    if not gated or not reloaded_timer:
-                        warnings.append(
-                            f"Bidirectional 2-FF self-readback hazard on {ch_name}: {label(p_idx)} modifies "
-                            f"{ch_name} and enters state {ns} where {label(n_idx)} reads {ch_name} without reloading timer and waiting on timerZero=1."
-                        )
-                    elif timer_wait is not None and timer_wait < 4:
-                        warnings.append(
-                            f"Short setup delay ({timer_wait} cycles < 4) after modifying {ch_name} in "
-                            f"{label(p_idx)} before {label(n_idx)} reads {ch_name}."
-                        )
+                    eff_elapsed = (
+                        (max(elapsed, timer_total) if timer_total is not None else None)
+                        if (gated and timer_loaded)
+                        else elapsed
+                    )
+                    if (nm & ch_mask) != 0 or dp_reads(n_af):
+                        if not gated or not timer_loaded:
+                            if elapsed < 4:
+                                warnings.append(
+                                    f"Bidirectional 2-FF self-readback hazard on {ch_name}: {label(p_idx)} modifies "
+                                    f"{ch_name} and enters state {cur_state} where {label(n_idx)} reads {ch_name} without reloading timer and waiting on timerZero=1."
+                                )
+                        elif eff_elapsed is not None and eff_elapsed < 4:
+                            warnings.append(
+                                f"Short setup delay ({eff_elapsed} cycles < 4) after modifying {ch_name} in "
+                                f"{label(p_idx)} before {label(n_idx)} reads {ch_name}."
+                            )
+                    if n_af[out_key] == OutOp.HOLD and eff_elapsed is not None:
+                        step_elapsed = eff_elapsed + 1
+                        if step_elapsed < 4:
+                            nr_reloads = n_af["timer"] in (TimerOp.LOAD_T0, TimerOp.LOAD_T1)
+                            next_loaded = nr_reloads or (timer_loaded and not gated)
+                            next_total = (
+                                timer_cycles_for(n_af["timer"])
+                                if nr_reloads
+                                else (timer_total if (timer_loaded and not gated) else None)
+                            )
+                            nxt_key = (n_af["next_state"], next_loaded, next_total)
+                            if seen.get(nxt_key, 999999) > step_elapsed:
+                                seen[nxt_key] = step_elapsed
+                                q.append((n_af["next_state"], step_elapsed, next_loaded, next_total))
 
     if cfg.bidir_pin_a:
-        check_bidir_channel("outA/inA", "out_a", _BIT_IN_A, _BIT_IN_A_RISE, _BIT_IN_A_FALL, reads_in_a_datapath)
+        check_bidir_channel("outA/inA", "out_a", _BIT_IN_A, _BIT_IN_A_RISE, _BIT_IN_A_FALL, not cfg.phase_key_mode, reads_in_a_datapath)
     if cfg.bidir_pin_b:
-        check_bidir_channel("outB/inB", "out_b", _BIT_IN_B, _BIT_IN_B_RISE, _BIT_IN_B_FALL, lambda _af: False)
+        check_bidir_channel("outB/inB", "out_b", _BIT_IN_B, _BIT_IN_B_RISE, _BIT_IN_B_FALL, False, lambda _af: False)
 
     def check_open_drain(ch_name, out_key):
         if not cfg.od_mask_enabled:
@@ -468,7 +500,11 @@ def _format_state(st, mask, state_names=None):
     matched = [s for s in range(32) if ((s ^ st) & mask) == 0]
     if state_names and all(s in state_names for s in matched):
         return "{" + ",".join(state_names[s] for s in matched) + f"}}(0x{mask:02X})"
-    return f"0x{st:02X}&0x{mask:02X}{{{matched[0]}..{matched[-1]}}}" if len(matched) > 1 else str(st)
+    if len(matched) <= 1:
+        return str(st)
+    if matched == list(range(matched[0], matched[-1] + 1)):
+        return f"0x{st:02X}&0x{mask:02X}{{{matched[0]}..{matched[-1]}}}"
+    return f"0x{st:02X}&0x{mask:02X}{{" + ",".join(str(s) for s in matched) + "}"
 
 
 def _format_preds(u, state_names=None, sr_eq_mode=False, phase_key_mode=False):
@@ -566,9 +602,13 @@ def to_mermaid(
         reachable = set(reachable_states)
 
     edges = {}
+    higher_in_state = {s: [] for s in reachable}
     for i, rb in enumerate(rules_bytes):
         u = unpack_rule(rb)
         if not u["valid"]:
+            continue
+        cube = _propagate_physics(u["key_val"] & u["key_mask"], u["key_mask"])
+        if cube is None:
             continue
         kf = u["key_fields"]
         if "state" in kf:
@@ -583,6 +623,10 @@ def to_mermaid(
         rn = f"{rule_names[i]}: " if (rule_names and i < len(rule_names) and rule_names[i]) else f"r{i}: "
         lbl = f"{rn}{preds} / {acts}".replace('"', "'")
         for s in src_states:
+            sc = _cube_intersect(cube, (s & 0x1F, 0x1F))
+            if sc is None or _is_covered(sc, higher_in_state[s]):
+                continue
+            higher_in_state[s].append(sc)
             edges.setdefault((s, ns), []).append(lbl)
     seen_nodes = set()
     for (s, ns), lbls in edges.items():
@@ -645,14 +689,15 @@ def minimize_rules(rules_bytes):
     overlaps rule j. Invalid (blank) rules and rules shadowed entirely by one earlier rule are
     dropped. Repeats until nothing changes, then checks all 2^20 keys against the input and
     raises if anything differs. Returns (rules, number_of_rules_removed)."""
+    def _prune_subsumed(rules):
+        keep = []
+        for r in rules:
+            if not any((r[2] & k[2]) == k[2] and (r[1] & k[2]) == k[1] for k in keep):
+                keep.append(r)
+        return keep
+
     rs = [list(_raw(r)) for r in rules_bytes]
-    rs = [r for r in rs if r[0]]
-    # drop rules fully covered by a single earlier rule
-    keep = []
-    for r in rs:
-        if not any((r[2] & k[2]) == k[2] and (r[1] & k[2]) == k[1] for k in keep):
-            keep.append(r)
-    rs = keep
+    rs = _prune_subsumed([r for r in rs if r[0]])
     changed = True
     while changed:
         changed = False
@@ -669,6 +714,7 @@ def minimize_rules(rules_bytes):
                     continue
                 rs[i] = [True, kvi & ~diff, kmi & ~diff, ai]
                 del rs[j]
+                rs = _prune_subsumed(rs)
                 changed = True
                 break
             if changed:
@@ -757,21 +803,29 @@ class ProtocolBuilder:
             self._states_order.append(state_name)
 
     def on(self, state_name, **key_preds):
+        if "state" in key_preds or "state_mask" in key_preds:
+            raise ValueError("Do not pass state or state_mask to on(); use on_any() for multi-state rules")
         self._register_state(state_name)
         return _ActionBuilder(self, _RuleDraft((state_name,), dict(key_preds)))
 
     def on_any(self, state_names, **key_preds):
+        if "state" in key_preds or "state_mask" in key_preds:
+            raise ValueError("Do not pass state or state_mask to on_any()")
         names = tuple(state_names)
         if not names:
             raise ValueError("on_any requires at least one state name")
+        if len(set(names)) != len(names):
+            raise ValueError(f"Duplicate state name in on_any: {names}")
         for sn in names:
             self._register_state(sn)
         n = len(names)
-        if n > 1 and (n & (n - 1)) == 0 and len(set(names)) == n:
+        if n > 1 and (n & (n - 1)) == 0:
             self._aligned_groups.append(names)
         return _ActionBuilder(self, _RuleDraft(names, dict(key_preds)))
 
     def _allocate_states(self):
+        if len(self._states_order) > 32:
+            raise ValueError(f"Protocol '{self.name}' exceeds 32 FSM states ({len(self._states_order)})")
         state_map = {"IDLE": 0}
         used = {0}
         # Allocate disjoint aligned power-of-2 blocks (supporting IDLE at base 0 and continuing on failure)
@@ -780,6 +834,8 @@ class ProtocolBuilder:
             if any(sn in allocated_in_groups for sn in grp):
                 continue
             size = len(grp)
+            if size > 32:
+                continue
             placed = False
             if "IDLE" in grp:
                 rest = [sn for sn in grp if sn != "IDLE"]
@@ -871,6 +927,8 @@ def _infer_verify_config(meta):
         open_drain_a=od_a,
         open_drain_b=od_b,
         od_mask_enabled=bool(meta.get("od_mask_enabled", False)),
+        phase_key_mode=bool(meta.get("phase_key_mode", False)),
+        nrzi_rx_mode=bool(meta.get("nrzi_rx_mode", False)),
     )
 
 

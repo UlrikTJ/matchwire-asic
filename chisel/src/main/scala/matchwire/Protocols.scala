@@ -565,21 +565,28 @@ object Protocols {
   }
 
   /**
-   * 7-Rule Primary Engine (E0) for 2-Engine Zero-Deadtime Photonic dT Timestamping (1x12).
+   * 11-Rule Primary Engine (E0, 6 states) for 2-Engine Zero-Deadtime Photonic dT Timestamping (1x12).
    * Pairs with photonicDtSecondaryRules() on E1 for signed 1-clock (20 ns @ 50 MHz) dT across 0/1/2-cycle gaps.
    * Requires tsCaptureMode=1 (OffCtrlEv[6]). inA=detA, inB=detB, outA=coincidence strobe.
+   * Fires outA strobe (width T1+1 cycles) and Ev0 for every pair with |dT| <= T0 (including -k, 0, +1, +k).
    */
   def photonicDtPrimaryRules(): Seq[Rule] = Seq(
     Rule(Key(state = Some(0), inARise = Some(1), inBRise = Some(1)),
          Act(1, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, evOut = EvOutOp.FireEv0),
          name = "pdt0_simul_lo"),
-    Rule(Key(state = Some(0), inARise = Some(1)),
+    Rule(Key(state = Some(0), inARise = Some(1), inBRise = Some(0)),
          Act(2, timer = TimerOp.LoadT0, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx),
          name = "pdt0_a_lo"),
+    Rule(Key(state = Some(0), inARise = Some(0), inBRise = Some(1)),
+         Act(5, timer = TimerOp.LoadT0),
+         name = "pdt0_b_first"),
     Rule(Key(state = Some(1)),
          Act(4, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx),
          name = "pdt0_simul_hi"),
-    Rule(Key(state = Some(2)),
+    Rule(Key(state = Some(2), inBRise = Some(1)),
+         Act(4, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx, evOut = EvOutOp.FireEv0),
+         name = "pdt0_a_hi_coinc_b"),
+    Rule(Key(state = Some(2), inBRise = Some(0)),
          Act(3, sr = SrOp.LoadTimerHi, fifo = FifoOp.PushRx),
          name = "pdt0_a_hi"),
     Rule(Key(state = Some(3), inBRise = Some(1)),
@@ -590,7 +597,13 @@ object Protocols {
          name = "pdt0_timeout"),
     Rule(Key(state = Some(4), timerZero = Some(1)),
          Act(0, outA = OutOp.Drive0),
-         name = "pdt0_strobe_end")
+         name = "pdt0_strobe_end"),
+    Rule(Key(state = Some(5), inARise = Some(1)),
+         Act(1, outA = OutOp.Drive1, timer = TimerOp.LoadT1, sr = SrOp.LoadTimerLo, fifo = FifoOp.PushRx, evOut = EvOutOp.FireEv0),
+         name = "pdt0_coinc_a_lo"),
+    Rule(Key(state = Some(5), timerZero = Some(1), inARise = Some(0)),
+         Act(0),
+         name = "pdt0_b_timeout")
   )
 
   /**
@@ -1525,10 +1538,12 @@ object Protocols {
    * 16-Rule USB-LS NRZI Decode + 6-Ones Bit-Unstuffing RX (fits in 2x24 ganged banks).
    * Requires msbFirst=0, srEqMode=1, nrziRxMode=1 (OffMatchMode=0x05), constCfg=0x80 (SYNC), nCfg=7, auxCfg=5,
    * T0 = cell_cycles - 1 (bit spacing), T1 = (cell_cycles / 2) - 1 (half-cell initial lock).
-   * It only sees one line, so the end of packet shows up as a seventh 1 in a row. The EOP and the idle J
-   * after it always decode as two bits and then six 1s, which fill exactly one byte after the last real
-   * one. So a byte that ends on a sixth 1 is held back until the next bit: a stuffed 0 means it was data
-   * and it's pushed; a seventh 1 means it was the end of packet and it's dropped.
+   * It only sees one line, so the end of packet shows up as a seventh 1 in a row. The 1-bit EOP that
+   * usbNrziStuffTxRules sends and the idle J after it always decode as two bits and then six 1s, which
+   * fill exactly one byte after the last real one. So a byte that ends on a sixth 1 is held back until
+   * the next bit: a stuffed 0 means it was data and it's pushed; a seventh 1 means it was the end of
+   * packet and it's dropped. Standard USB has a 2-bit EOP, which decodes as one more bit and usually
+   * leaves a stray byte; use usbLsDpllRx2x24Rules for that.
    */
   def usbNrziUnstuffRx2x24Rules(): Seq[Rule] = {
     val IDLE         = 0
@@ -1964,7 +1979,7 @@ object Protocols {
            Act(BIT_CHECK, timer = TimerOp.LoadT1),
            name = "can_dom_ok"),
       Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
-           Act(ARB_DRAIN, outA = OutOp.HiZ, evOut = EvOutOp.FireEv0),
+           Act(ARB_DRAIN, evOut = EvOutOp.FireEv0),
            name = "can_rec_arb_lost"),
       Rule(Key(state = Some(BIT_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
            Act(BIT_CHECK, timer = TimerOp.LoadT1),
@@ -2002,7 +2017,7 @@ object Protocols {
            Act(STUFF_DOM_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "can_stuff_dom"),
       Rule(Key(state = Some(STUFF_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
-           Act(ARB_DRAIN, outA = OutOp.HiZ, evOut = EvOutOp.FireEv0),
+           Act(ARB_DRAIN, evOut = EvOutOp.FireEv0),
            name = "can_stuff_rec_err"),
       Rule(Key(state = Some(STUFF_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
            Act(SEG2_NEXT, timer = TimerOp.LoadT1, aux = AuxOp.LoadAuxCfg),
@@ -2019,7 +2034,7 @@ object Protocols {
            Act(FINAL_DOM_SAMPLE, outA = OutOp.Drive0, timer = TimerOp.LoadT0),
            name = "can_final_stuff_dom"),
       Rule(Key(state = Some(FINAL_REC_SAMPLE), timerZero = Some(1), inA = Some(0)),
-           Act(ARB_DRAIN, outA = OutOp.HiZ, evOut = EvOutOp.FireEv0),
+           Act(ARB_DRAIN, evOut = EvOutOp.FireEv0),
            name = "can_final_stuff_err"),
       Rule(Key(state = Some(FINAL_REC_SAMPLE), timerZero = Some(1), inA = Some(1)),
            Act(EOF_WAIT, timer = TimerOp.LoadT1),
@@ -2036,11 +2051,12 @@ object Protocols {
            name = "can_eof_done"),
 
       // Drain remaining aborted TX frame cleanly without driving the bus
+      // (every entry into ARB_DRAIN already released outA = HiZ at least T0+1 cycles earlier)
       Rule(Key(state = Some(ARB_DRAIN), txValid = Some(1)),
-           Act(ARB_DRAIN, outA = OutOp.HiZ, fifo = FifoOp.PopTx),
+           Act(ARB_DRAIN, fifo = FifoOp.PopTx),
            name = "can_arb_drain_pop"),
       Rule(Key(state = Some(ARB_DRAIN), txValid = Some(0)),
-           Act(IDLE, outA = OutOp.HiZ, evOut = EvOutOp.FireHostIrq),
+           Act(IDLE, evOut = EvOutOp.FireHostIrq),
            name = "can_arb_drain_done")
     )
   }
@@ -2507,7 +2523,6 @@ object Protocols {
                timer = TimerOp.LoadT1, sr = SrOp.Shift, cnt = CntOp.Dec, aux = AuxOp.Dec),
            name = "udtx_pid_one"),
       // Last PID bit: on to DATA_W with cnt = 0, whose end-of-byte rules load the first payload byte
-      // (or go straight to the CRC for a zero-length packet)
       Rule(Key(state = Some(PID_W), timerZero = Some(1), srBit = Some(0), cntZero = Some(1)),
            Act(DATA_W, outA = OutOp.Toggle, outB = OutOp.Toggle, outC = OutCOp.Drive0,
                timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),

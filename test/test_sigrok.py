@@ -15,7 +15,7 @@ import cocotb
 from cocotb.triggers import ClockCycles, RisingEdge
 
 import test as mw
-from test_fuzz import _StretchingI2cMemory
+from test_fuzz import _StretchingI2cMemory, can_stuff
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sigrok_captures")
 
@@ -120,6 +120,7 @@ async def sigrok_uart_tx(dut):
         await ClockCycles(dut.clk, 8 * 10 * bit)
     sig = await rec
     assert _uart_decode(sig["tx"], bit) == data
+    assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
     write_capture("uart_tx", sig, f"uart:rx=tx:baudrate={round(50e6 / bit)}", "uart=rx-data",
                   [f"{b:02X}" for b in data])
 
@@ -144,6 +145,7 @@ async def sigrok_spi_master(dut):
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data)
         sig = await rec
         assert _spi_decode(sig, mode) == data, f"mode {mode}: {_spi_decode(sig, mode)}"
+        assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
         write_capture(f"spi_master_mode{mode}", sig,
                       f"spi:clk=clk:mosi=mosi:cs=cs:cpol={mode >> 1}:cpha={mode & 1}", "spi=mosi-data",
                       [f"{b:02X}" for b in data])
@@ -184,6 +186,7 @@ async def sigrok_i2c_master(dut):
         r = await rec
         got = await mw.pop_rx_burst(spi, 0, len(payload))
         assert got == payload, f"read back {got}, wrote {payload}"
+        assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
     finally:
         dut.i2c_bus_en.value = 0
     sig = {k: w[k] + r[k] for k in probes}
@@ -216,5 +219,143 @@ async def sigrok_ws2812b(dut):
     assert all(n in (20, 40) for n in highs), sorted(set(highs))
     bits = [1 if n == 40 else 0 for n in highs]
     assert [int("".join(map(str, bits[k:k + 8])), 2) for k in range(0, len(bits), 8)] == data
+    assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
     write_capture("ws2812b", sig, "rgb_led_ws281x:din=din", "rgb_led_ws281x=rgb",
                   [f"#{r:02x}{g:02x}{b:02x}" for g, r, b in leds])
+
+
+def _can_frame(ident, data):
+    """Bits of a CAN 2.0A data frame from SOF to the last CRC bit, before stuffing."""
+    bits = [0] + [(ident >> k) & 1 for k in range(10, -1, -1)] + [0, 0, 0]      # SOF, ID, RTR, IDE, r0
+    bits += [(len(data) >> k) & 1 for k in range(3, -1, -1)]
+    bits += [(b >> k) & 1 for b in data for k in range(7, -1, -1)]
+    crc = 0
+    for b in bits:
+        top = b ^ (crc >> 14)
+        crc = (crc << 1) & 0x7FFF
+        if top:
+            crc ^= 0x4599
+    return bits + [(crc >> k) & 1 for k in range(14, -1, -1)]
+
+
+@cocotb.test()
+async def sigrok_can_frame(dut):
+    """Two whole CAN 2.0A frames at 250 kbit/s, one acknowledged by another node and one not.
+
+    The program sends SOF by itself, so the host pushes the bits after it, CRC-15 included. That is
+    always 8k + 1 bits, so the last byte carries one bit. The host drops n_cfg to 0 while the byte
+    before it is on the wire; otherwise the seven padding ones are sent as frame bits and a CRC that
+    ends in ones gets a stuff bit in the middle of the end-of-frame field. Both frames here have a
+    CRC that ends in four ones, so they fail without that step."""
+    BIT = 200
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+    await mw.write_cfg(spi, mw.CFG_OD_MASK, 0x01)
+    await mw.write_cfg(spi, mw.CFG_UIO_OUT_SEL0, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 149, 0, 49, 0)      # sampled at 75% of the bit
+    await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x04)
+    await mw.load_program(spi, mw.load_verified_rules("can_20a_tx_arb"))
+    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_scl_slave_o.value = 1
+    dut.i2c_bus_en.value = 1
+    trace, expected = [1] * 400, []
+    try:
+        for ident, data, ack in ((0x5AA, [0x20], True), (0x5E0, [0x9E], False)):
+            frame = _can_frame(ident, data)
+            wire = can_stuff(frame)
+            assert frame[-4:] == [1] * 4
+            tail = frame[1:] + [1] * 7
+            payload = [int("".join(map(str, tail[k:k + 8])), 2) for k in range(0, len(tail), 8)]
+            await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
+            await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x37)
+            await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + payload)
+            events = await mw.read_status(spi, mw.STAT_EV_CNT_LO)
+            log = []
+
+            async def bus():
+                sof = None
+                while True:
+                    await RisingEdge(dut.clk)
+                    log.append(int(dut.i2c_sda_bus.value))
+                    if sof is None and log[-1] == 0:
+                        sof = len(log)
+                    # the other node acknowledges in the slot after the CRC delimiter
+                    in_ack = sof is not None and (len(log) - sof) // BIT == len(wire) + 1
+                    dut.i2c_sda_slave_o.value = 0 if ack and in_ack else 1
+
+            task = cocotb.start_soon(bus())
+            await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
+            while (await mw.read_status(spi, mw.STAT_ENG0_STATE)) & 0x1F in (0, 12, 13, 14, 15):
+                pass                                                # waiting for an idle bus
+            # wait until one bit into the second-to-last byte, stuff bits included
+            n_before = len(can_stuff(frame[:1 + 8 * (len(payload) - 2) + 1]))
+            await ClockCycles(dut.clk, n_before * BIT)
+            await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x30)
+            await ClockCycles(dut.clk, (len(wire) - n_before + 20) * BIT)
+            task.cancel()
+            dut.i2c_sda_slave_o.value = 1
+            ctx = f"id={ident:#x} data={data} ack={ack}"
+            assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 1, f"{ctx}: no end-of-frame IRQ"
+            assert await mw.read_status(spi, mw.STAT_EV_CNT_LO) == events, f"{ctx}: reported lost arbitration"
+            assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, ctx
+            await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+            sof = log.index(0)
+            seen = [log[sof + BIT * k + BIT // 2] for k in range(len(wire) + 10)]
+            # CRC delimiter, ACK slot, ACK delimiter, seven end-of-frame bits
+            assert seen == wire + [1, 0 if ack else 1, 1] + [1] * 7, f"{ctx}: wire {seen}"
+            trace += log
+            crc = int("".join(map(str, frame[-15:])), 2)
+            expected += [f"Identifier: {ident} ({ident:#x})", f"Data length code: {len(data)}"]
+            expected += [f"Data byte {k}: {b:#04x}" for k, b in enumerate(data)]
+            expected += [f"CRC-15 sequence: {crc:#06x}", f"ACK slot: {'ACK' if ack else 'NACK'}", "End of frame"]
+    finally:
+        dut.i2c_bus_en.value = 0
+    write_capture("can_frame", {"can_rx": trace}, "can:can_rx=can_rx:nominal_bitrate=250000:sample_point=75",
+                  "can=id:dlc:data:crc-sequence:ack-slot:eof", expected)
+
+
+def _crc16_usb(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xA001 if crc & 1 else 0)
+    return crc ^ 0xFFFF
+
+
+@cocotb.test()
+async def sigrok_usb_ls_data(dut):
+    """A DATA0 and a DATA1 packet with the hardware CRC-16, full of runs that need stuff bits. The
+    decoder checks the bit rate, NRZI, stuffing, PID, CRC-16 and end of packet."""
+    rng = random.Random(0x51A6)
+    spi = await mw.setup_dut(dut)
+    await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x01)                # D- on uo[2], D+ on uo[3]
+    await mw.write_cfg(spi, mw.CFG_CRC_POLY_LO, 0x01, 0xA0, 0x07)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 31, 0, 32, 0)               # 33 cycles per bit
+    await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
+    await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
+    await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)
+    await mw.load_program(spi, mw.load_verified_rules("usb_ls_data_crc16_tx"))
+    uo = lambda k: (lambda: (int(dut.uo_out.value) >> k) & 1)
+    sig, expected = {"dm": [], "dp": []}, []
+    for name, pid in (("DATA0", 0xC3), ("DATA1", 0x4B)):
+        data = [rng.choice((0x7F, 0xFE, 0xFF, rng.randrange(256))) for _ in range(8)]
+        await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, pid)
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data)
+        rec = cocotb.start_soon(record(dut, 33 * 150, {"dm": uo(2), "dp": uo(3)}))
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x11)
+        part = await rec
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)
+        assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
+        # start each packet from the idle line (J: D- high)
+        first = next(t for t in range(len(part["dm"])) if (part["dm"][t], part["dp"][t]) == (0, 1))
+        for k in sig:
+            sig[k] += [1 if k == "dm" else 0] * 400 + part[k][first:]
+        expected += ["SYNC: 00000001", f"PID: {name}"] + [f"Databyte: {b:02X}" for b in data]
+        expected += [f"CRC16: 0x{_crc16_usb(data):04X}", f"{name} [ " + " ".join(f"{b:02X}" for b in data) + " ]"]
+    write_capture("usb_ls_data", sig,
+                  "usb_signalling:dp=dp:dm=dm:signalling=low-speed,usb_packet:signalling=low-speed",
+                  "usb_packet=sync-ok:sync-err:pid:data:crc16-ok:crc16-err:packet-data0:packet-data1:packet-invalid",
+                  expected)

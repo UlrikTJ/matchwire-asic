@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: © 2026 Ulrik
 # SPDX-License-Identifier: Apache-2.0
 """
-MatchWire v1.3 Python / MicroPython Host SDK.
+MatchWire v1.4 Python / MicroPython Host SDK.
 
 Provides dependency-free bit-exact rule packing, verified JSON bitstream
 loading, SPI host command helpers, and reference protocol rule tables matching
@@ -53,6 +53,8 @@ class CfgAddr:
     def eng(engine_idx, offset):
         if not (0 <= engine_idx < 4):
             raise ValueError("engine_idx must be 0..3")
+        if not (0 <= offset < 16):
+            raise ValueError("engine register offset must be 0..15")
         return CfgAddr.ENG_BASE + engine_idx * CfgAddr.ENG_STRIDE + offset
 
 
@@ -266,16 +268,23 @@ def pack_rule(key_val=0, key_mask=0, valid=True, **action_kwargs):
     return [(packed >> (b * 8)) & 0xFF for b in range(8, -1, -1)]
 
 
+_HEX_CHARS = "0123456789abcdefABCDEF"
+
+
 def decode_rule_hex(hex_str):
     """Decode an 18-hex-char rule string into 9 big-endian Host SPI staging bytes."""
-    if not isinstance(hex_str, str) or len(hex_str) != 18:
-        raise ValueError("Rule hex string must be exactly 18 characters (9 bytes)")
+    if not isinstance(hex_str, str) or len(hex_str) != 18 or any(ch not in _HEX_CHARS for ch in hex_str):
+        raise ValueError("Rule hex string must be exactly 18 hex characters (9 bytes)")
     return [int(hex_str[i : i + 2], 16) for i in range(0, 18, 2)]
 
 
 def load_bitstream_bundle(path="host/verified_bitstreams.json"):
     """Load and validate a verified bitstream bundle emitted by EmitBitstreams."""
-    with open(path, "r") as fh:
+    try:
+        fh = open(path, "r", encoding="utf-8")
+    except TypeError:
+        fh = open(path, "r")
+    with fh:
         bundle = json.load(fh)
     if bundle.get("schema_version") != 1 or "protocols" not in bundle:
         raise ValueError("Unsupported or malformed MatchWire bitstream bundle")
@@ -434,18 +443,24 @@ class MatchWireHost:
         self.write_cfg(CfgAddr.RUN_MERGE, val)
 
     def commit_rule(self, rule_idx, rule_bytes):
+        if not (0 <= rule_idx <= 0x3F):
+            raise ValueError("rule_idx must be 0..63")
         if len(rule_bytes) != 9:
             raise ValueError("rule_bytes must be 9 bytes")
         self._xfer([SpiCmd.WRITE_STAGING] + list(rule_bytes))
-        self._xfer([SpiCmd.COMMIT_RULE, rule_idx & 0x3F])
+        self._xfer([SpiCmd.COMMIT_RULE, rule_idx])
 
-    def load_program(self, bank, rules, rules_per_bank=12):
-        if rules_per_bank <= 0:
-            raise ValueError("rules_per_bank must be > 0")
+    def load_program(self, bank, rules, rules_per_bank=12, min_banks=None):
+        if not (1 <= rules_per_bank <= 16):
+            raise ValueError("rules_per_bank must be 1..16")
+        if min_banks not in (None, 1, 2, 4):
+            raise ValueError("min_banks must be None, 1, 2, or 4")
         if len(rules) > 4 * rules_per_bank:
             raise ValueError(f"Program has {len(rules)} rules, exceeding max chip capacity {4 * rules_per_bank}")
         raw_banks = (max(1, len(rules)) + rules_per_bank - 1) // rules_per_bank
         num_banks = 4 if raw_banks == 3 else raw_banks
+        if min_banks is not None and min_banks > num_banks:
+            num_banks = min_banks
         if num_banks == 1 and bank not in (0, 1, 2, 3):
             raise ValueError("1-bank program requires starting bank in {0, 1, 2, 3}")
         if num_banks == 2 and bank not in (0, 2):
@@ -466,13 +481,15 @@ class MatchWireHost:
         """Load a strict-verified protocol bitstream with bank-ganging alignment checks."""
         rules, meta = extract_protocol_rules(bundle, protocol_id)
         banks_req = meta["banks_required"]
+        if banks_req not in (1, 2, 4):
+            raise ValueError(f"Invalid banks_required={banks_req} for protocol '{protocol_id}'")
         if banks_req == 1 and bank not in (0, 1, 2, 3):
             raise ValueError("1-bank protocol requires starting bank in {0, 1, 2, 3}")
         if banks_req == 2 and bank not in (0, 2):
             raise ValueError("2-bank ganged protocol requires starting bank 0 or 2")
         if banks_req == 4 and bank != 0:
             raise ValueError("4-bank ganged protocol requires starting bank 0")
-        self.load_program(bank, rules, rules_per_bank=rules_per_bank)
+        self.load_program(bank, rules, rules_per_bank=rules_per_bank, min_banks=banks_req)
         return meta
 
     def configure_engine(
@@ -492,6 +509,12 @@ class MatchWireHost:
         wdog_limit=0,
     ):
         """Burst-write all 10 configuration bytes for an engine (OFF_T0_LO..OFF_WDOG_HI)."""
+        if not (0 <= t0 <= 0xFFFF):
+            raise ValueError("t0 must be 0..65535")
+        if not (0 <= t1 <= 0xFFFF):
+            raise ValueError("t1 must be 0..65535")
+        if not (0 <= wdog_limit <= 0xFFFF):
+            raise ValueError("wdog_limit must be 0..65535")
         payload = [
             t0 & 0xFF,
             (t0 >> 8) & 0xFF,
@@ -523,7 +546,7 @@ class MatchWireHost:
         in_b_sel=13,
         ev_in0=0,
         ev_in1=0,
-        wdog_limit=0,
+        wdog_limit=None,
         write_crc=True,
     ):
         """Write the engine registers a bundle program expects, from its "setup" block.
@@ -541,6 +564,10 @@ class MatchWireHost:
         if setup is None:
             raise ValueError("Bundle entry has no 'setup' block (emitted by an older EmitBitstreams)")
 
+        crc_ctrl = setup.get("crc_ctrl")
+        if crc_ctrl is not None and (crc_ctrl & 0x08) and engine_idx != 0:
+            raise ValueError("CRC-32 mode (crc_ctrl bit 3) is only implemented on Engine 0")
+
         def pick(arg, key):
             if arg is not None:
                 return arg
@@ -549,11 +576,17 @@ class MatchWireHost:
 
         # A program that reloads a timer needs a real T0/T1: the bundle only has them when the
         # verifier checked fixed values, and writing 0 silently breaks timed programs.
-        loads = {(int(h, 16) >> (41 + 13)) & 0x3 for h in meta.get("rules_hex", [])} if "rules_hex" in meta else set()
+        loads = {
+            (val >> (41 + 13)) & 0x3
+            for h in meta.get("rules_hex", [])
+            for val in (int(h, 16),)
+            if ((val >> 40) & 1) == 1
+        } if "rules_hex" in meta else set()
         for name, arg, key, op in (("t0", t0, "t0", 1), ("t1", t1, "t1", 2)):
             if arg is None and meta.get(key) is None and op in loads:
                 raise ValueError(f"this program reloads {name.upper()} but the bundle has no value for it: "
                                  f"pass {name}= (see setup['notes'] for what it sets)")
+        wdog = wdog_limit if wdog_limit is not None else int(meta.get("wdog_limit") or 0)
         self.configure_engine(
             engine_idx,
             t0=t0 if t0 is not None else (meta.get("t0") or 0),
@@ -567,7 +600,7 @@ class MatchWireHost:
             ev_in1=ev_in1,
             ts_capture=bool(setup.get("ts_capture", False)),
             msb_first=bool(pick(msb_first, "msb_first")),
-            wdog_limit=wdog_limit,
+            wdog_limit=wdog,
         )
         self.set_match_mode(
             engine_idx,
@@ -599,12 +632,16 @@ class MatchWireHost:
     def route_uio_out(self, pin_idx, src_sel):
         if not (0 <= pin_idx < 8):
             raise ValueError("uio pin_idx must be 0..7")
-        self.write_cfg(CfgAddr.UIO_OUT_SEL0 + pin_idx, src_sel & 0x0F)
+        if not (0 <= src_sel <= 15):
+            raise ValueError("uio src_sel must be 0..15")
+        self.write_cfg(CfgAddr.UIO_OUT_SEL0 + pin_idx, src_sel)
 
     def route_uo_out(self, pin_idx, src_sel):
         if not (0 <= pin_idx < 6):
             raise ValueError("uo_out pin_idx must be 0..5 (physical uo_out[2..7])")
-        self.write_cfg(CfgAddr.UO_OUT_SEL0 + pin_idx, src_sel & 0x0F)
+        if not (0 <= src_sel <= 15):
+            raise ValueError("uo_out src_sel must be 0..15")
+        self.write_cfg(CfgAddr.UO_OUT_SEL0 + pin_idx, src_sel)
 
     def set_open_drain_mask(self, mask):
         self.write_cfg(CfgAddr.OD_MASK, mask & 0xFF)
@@ -633,18 +670,24 @@ class MatchWireHost:
         return self.read_status(StatusIdx.RUN_WDOG)
 
     def push_tx(self, engine_idx, payload):
-        self._xfer([SpiCmd.PUSH_TX, engine_idx & 0x03] + [b & 0xFF for b in payload])
+        if not (0 <= engine_idx < 4):
+            raise ValueError("engine_idx must be 0..3")
+        self._xfer([SpiCmd.PUSH_TX, engine_idx] + [b & 0xFF for b in payload])
 
     def pop_rx(self, engine_idx):
-        return self._xfer([SpiCmd.POP_RX, engine_idx & 0x03, 0x00])[-1]
+        if not (0 <= engine_idx < 4):
+            raise ValueError("engine_idx must be 0..3")
+        return self._xfer([SpiCmd.POP_RX, engine_idx, 0x00])[-1]
 
     def pop_rx_burst(self, engine_idx, count):
         """Pop `count` bytes in one streaming SPI POP_RX transaction (cs_n held low)."""
+        if not (0 <= engine_idx < 4):
+            raise ValueError("engine_idx must be 0..3")
         if count <= 0:
             return []
         if count == 1:
             return [self.pop_rx(engine_idx)]
-        cmd = [SpiCmd.POP_RX, engine_idx & 0x03] + [0x01] * (count - 1) + [0x00]
+        cmd = [SpiCmd.POP_RX, engine_idx] + [0x01] * (count - 1) + [0x00]
         return list(self._xfer(cmd)[2:])
 
     def version(self):
@@ -664,9 +707,11 @@ class MatchWireHost:
 
     def set_ev_pin_sel(self, engine_idx, ev0_pin=13, ev1_pin=13):
         """Route external syncPins (0..12) or evBus (13..15) onto ev_in[1:0] (v1.4)."""
+        if not (0 <= ev0_pin <= 15) or not (0 <= ev1_pin <= 15):
+            raise ValueError("ev_pin_sel values must be 0..15")
         self.write_cfg(
             CfgAddr.eng(engine_idx, CfgAddr.OFF_EV_PIN_SEL),
-            (ev0_pin & 0x0F) | ((ev1_pin & 0x0F) << 4),
+            ev0_pin | (ev1_pin << 4),
         )
 
     def configure_ev_counter(self, ev_ch=0, enable=True, clear=False):

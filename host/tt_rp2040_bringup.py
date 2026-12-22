@@ -20,6 +20,7 @@ try:
     from host.matchwire_sdk import (
         CfgAddr,
         MatchWireHost,
+        StatusIdx,
         VERSION_V14,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
@@ -29,6 +30,7 @@ except ImportError:  # flat layout on the demo board: matchwire_sdk.py next to t
     from matchwire_sdk import (
         CfgAddr,
         MatchWireHost,
+        StatusIdx,
         VERSION_V14,
         WHOAMI_MAGIC,
         i2c_master_bidir_1x48_rules,
@@ -42,6 +44,12 @@ except ImportError:
         from matchwire_timing import i2c_master as _i2c_master_timing
     except ImportError:
         _i2c_master_timing = None
+
+
+def _release_uio_outputs(host, pins=range(8)):
+    """Route uio[pins] to Hi-Z (14) before changing OD_MASK so open-drain lines never glitch HIGH."""
+    for p in pins:
+        host.route_uio_out(p, 14)
 
 
 def _pick_i2c_timers(clock_hz, i2c_hz, stretching=True):
@@ -62,7 +70,7 @@ def _pick_i2c_timers(clock_hz, i2c_hz, stretching=True):
         tlow_min, thigh_min = 0.5e-6, 0.26e-6
 
     if _i2c_master_timing is not None:
-        r = _i2c_master_timing(clock_hz, mode=mode, stretching=stretching)
+        r = _i2c_master_timing(clock_hz, mode=mode, stretching=stretching, max_scl_hz=i2c_hz)
         t0, t1 = r["T0"], r["T1"]
         if t0 < 3:
             t0 = 3
@@ -76,6 +84,8 @@ def _pick_i2c_timers(clock_hz, i2c_hz, stretching=True):
     min_period = int(math.ceil(float(clock_hz) / float(i2c_hz)))
     if 3 * (t0 + 1) + (t1 + 1) < min_period:
         t1 = min_period - 3 * (t0 + 1) - 1
+    if not (0 <= t0 <= 0xFFFF and 0 <= t1 <= 0xFFFF):
+        raise ValueError(f"I2C timers out of 16-bit range: T0={t0}, T1={t1}")
     return t0, t1
 
 
@@ -103,19 +113,21 @@ class DemoBoardSpiTransport:
     def __call__(self, tx_bytes):
         rx_bytes = []
         self._write_spi(0, 0, 0)
-        for byte in tx_bytes:
-            val = byte & 0xFF
-            rx = 0
-            for bit in range(7, -1, -1):
-                mosi = (val >> bit) & 1
-                self._write_spi(0, 0, mosi)
-                # Sample before raising SCLK: the chip loads the next POP_RX byte on the rising
-                # edge that ends a byte, so reading after the edge would see that byte's MSB.
-                rx = (rx << 1) | self.read_miso()
-                self._write_spi(1, 0, mosi)
-                self._write_spi(0, 0, mosi)
-            rx_bytes.append(rx)
-        self._write_spi(0, 1, 0)
+        try:
+            for byte in tx_bytes:
+                val = byte & 0xFF
+                rx = 0
+                for bit in range(7, -1, -1):
+                    mosi = (val >> bit) & 1
+                    self._write_spi(0, 0, mosi)
+                    # Sample before raising SCLK: the chip loads the next POP_RX byte on the rising
+                    # edge that ends a byte, so reading after the edge would see that byte's MSB.
+                    rx = (rx << 1) | self.read_miso()
+                    self._write_spi(1, 0, mosi)
+                    self._write_spi(0, 0, mosi)
+                rx_bytes.append(rx)
+        finally:
+            self._write_spi(0, 1, 0)
         return rx_bytes
 
 
@@ -188,14 +200,17 @@ def bringup_check(
 
 def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_000, bundle=None, max_polls=1000):
     """Load 8N1 UART TX onto Engine 0 -> uo_out[2] and stream message."""
+    t0 = max(1, int(round(clock_hz / baud)) - 1)
+    if t0 > 0xFFFF:
+        raise ValueError(f"UART timer reload T0={t0} exceeds 16-bit limit (65535)")
     host.set_run_merge(run_mask=0)
     host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
+    host.set_match_mode(0)
     if bundle is not None:
         host.load_verified_protocol(0, bundle, "uart_tx")
     else:
         host.load_program(0, uart_tx_rules(), rules_per_bank=12)
 
-    t0 = max(1, int(round(clock_hz / baud)) - 1)
     host.configure_engine(0, t0=t0, n_cfg=7)
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA
     host.set_run_merge(run_mask=0x01)
@@ -218,8 +233,12 @@ def demo_uart_tx(host, message=b"MatchWire!\r\n", baud=115200, clock_hz=10_000_0
 def demo_photonic_coincidence(
     host, bundle, in_a_sel=8, in_b_sel=9, window_cycles=10, strobe_cycles=6
 ):
-    """Configure Engine 0 as a single-cycle coincidence trigger on ui_in[3] & ui_in[4] -> uo_out[2]."""
+    """Configure Engine 0 as a coincidence trigger on ui_in[3] & ui_in[4] -> uo_out[2].
+
+    window_cycles and strobe_cycles are T0/T1 timer reload values (hardware waits value + 1 cycles).
+    """
     host.set_run_merge(run_mask=0)
+    host.set_match_mode(0)
     host.load_verified_protocol(0, bundle, "photonic_coincidence")
     host.configure_engine(0, t0=window_cycles, t1=strobe_cycles, in_a_sel=in_a_sel, in_b_sel=in_b_sel)
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA
@@ -262,6 +281,7 @@ def demo_i2c_bidir_read(
         msb_first=True,
     )
     host.set_match_mode(0, phase_key_mode=True)
+    host.clear_irq(0x01)
     # Queue the whole write while halted: a bit-banged host is far slower than one I2C byte, and
     # the engine decides "write more or repeated START" at the address ACK.
     host.push_tx(0, [(dev_addr_7bit & 0x7F) << 1, reg_addr & 0xFF])
@@ -274,6 +294,8 @@ def demo_i2c_bidir_read(
         if rx_valid & 0x01:
             rx_bytes.append(host.pop_rx(0))
         else:
+            if (host.read_irq_sticky() & 0x01) and host.read_status(StatusIdx.ENG0_STATE) == 0:
+                raise RuntimeError("I2C NACK from target during read transaction")
             polls += 1
             if polls >= max_polls:
                 raise RuntimeError("Timed out waiting for I2C RX data from Engine 0")
@@ -283,6 +305,8 @@ def demo_i2c_bidir_read(
 def demo_i2c_target_slave(host, bundle, dev_addr_7bit=0x42, t0_wait=5, sda_pin=0, scl_pin=1):
     """Configure Engine 0+1 (2x24) as a live I2C Target/Slave with hardware 7-bit address filtering."""
     host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
+    _release_uio_outputs(host, [p for p in range(8) if p not in (sda_pin, scl_pin)])
     host.load_verified_protocol(0, bundle, "i2c_target_slave")
     host.set_open_drain_mask((1 << sda_pin) | (1 << scl_pin))
     host.route_uio_out(sda_pin, 0)  # E0.outA
@@ -312,8 +336,13 @@ def demo_spi_snoop_fault(
     glitch_pin=2,
     trigger_uo_pin=None,
 ):
-    """Arm E0 as an SPI opcode snooper firing ev_bus[0] into E1 open-drain glitch injector."""
+    """Arm E0 as an SPI opcode snooper firing ev_bus[0] into E1 open-drain glitch injector.
+
+    trigger_cycles, glitch_cycles, and snoop_timeout are T0/T1 reload values (hardware waits value + 1 cycles).
+    """
     host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x03, rx_mask=0x03)
+    _release_uio_outputs(host, [p for p in range(8) if p != glitch_pin])
     host.load_verified_protocol(0, bundle, "spi_snoop_trigger")
     host.load_verified_protocol(1, bundle, "fault_injector")
     host.set_open_drain_mask(1 << glitch_pin)
@@ -330,6 +359,7 @@ def demo_spi_snoop_fault(
         msb_first=True,
     )
     host.set_match_mode(0, sr_eq_mode=True)
+    host.set_ev_pin_sel(1, 13, 13)  # E1 ev_in[1:0] <- evBus
     host.configure_engine(1, t0=trigger_cycles, t1=glitch_cycles, ev_in0=0, ev_in1=1)
     host.set_run_merge(run_mask=0x03)
 
@@ -339,6 +369,9 @@ def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
     if len(payload) > 8:
         raise ValueError("Burst payload exceeds E0 8-byte TX FIFO depth")
     host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
+    _release_uio_outputs(host)
+    host.set_match_mode(0)
     host.load_verified_protocol(0, bundle, "eth_10baset_fcs32_tx")
     host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA (TD+)
     host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)

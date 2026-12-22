@@ -80,23 +80,23 @@ done
 
 ```sh
 cd formal/silicon
-sby -f host_spi.sby cover_deep     # three-byte SPI frames, about 11 minutes
-python3 run_mutants.py -j 8        # 48 planted bugs (CI runs this too); slow with only z3
+sby -f host_spi.sby cover_deep     # three-byte SPI frames, about 17.5 minutes
+python3 run_mutants.py -j 8        # 83 planted bugs (CI runs this too); slow with only z3
+python3 random_mutants.py -n 100   # 800 random bugs, about an hour on two cores
 ```
 
 ## 4. Gate-level simulation against the frozen netlist
 
-The last gate-level run happened at the freeze (20 tests). The rule changes, the newer tests and
-the fuzzers have only run at RTL. To rerun them on the routed netlist from GDS run 49941230664:
+All 59 cocotb tests of commit `34cc8aa` passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on December 21, 2026 against the routed netlist from GDS run 49941230664. The test and rule changes made since then have only run at RTL. To run the current tests the same way:
 
 1. Download the netlist artifact (needs `gh auth login` with access to the repo):
    ```sh
    gh run download 49941230664 -n tt_submission -D /tmp/tt
-   cp /tmp/tt/*.v test/gate_level_netlist.v
+   cp /tmp/tt/tt_submission/tt_um_matchwire.v test/gate_level_netlist.v
    ```
 2. Install the IHP PDK version that the GDS run used, with `pip install ciel` and
    `ciel enable --pdk-family ihp-sg13cmos5l <version>`. The Tiny Tapeout action reads the
-   version from `pdk.json`; if that file isn't in the artifact, the version is in the `gds` job
+   version from `tt_submission/pdk.json`; if that file isn't in the artifact, the version is in the `gds` job
    log of run 49941230664.
 3. Run the suite at gate level (`test/gate_level_netlist.v` is gitignored):
    ```sh
@@ -105,5 +105,4 @@ the fuzzers have only run at RTL. To rerun them on the routed netlist from GDS r
    The fuzzers run a quarter of their cases at gate level. Expect this to take an hour or more
    with Icarus.
 
-A clean gate-level pass of the current tests is worth recording in the README's verification
-section, with the date and the run's commit.
+The December 21, 2026 gate-level pass is recorded in the README's verification section.

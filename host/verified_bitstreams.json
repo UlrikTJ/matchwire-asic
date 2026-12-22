@@ -112,7 +112,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+        "notes": "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
       },
       "rules_hex": [
         "002A53030201F02000",
@@ -152,7 +152,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+        "notes": "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
       },
       "rules_hex": [
         "002A52030201F02000",
@@ -192,7 +192,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+        "notes": "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
       },
       "rules_hex": [
         "002A55030201F02000",
@@ -232,7 +232,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+        "notes": "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
       },
       "rules_hex": [
         "002A54030201F02000",
@@ -1073,7 +1073,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = own 7-bit address << 1. Needs the open-drain mask on SDA."
+        "notes": "const_cfg = own 7-bit address << 1. Set t0 = 4 (SCL hold/release wait). Needs the open-drain mask on SDA. The RX FIFO holds 4 bytes, so pop promptly during multi-byte writes."
       },
       "rules_hex": [
         "0102C0030039F00180",
@@ -1239,7 +1239,7 @@
       "bidir_pin_b": false,
       "t0": null,
       "t1": null,
-      "sr_eq_mode": false,
+      "sr_eq_mode": true,
       "sr_eq_7bit": false,
       "nrzi_rx_mode": true,
       "phase_key_mode": false,
@@ -1251,7 +1251,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. It watches one line, so the end of packet shows up as a seventh 1; the bits it decodes from the EOP are dropped, not pushed."
+        "notes": "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. Matches the 1-bit EOP from usb_nrzi_stuff_tx; for standard differential USB with a 2-bit SE0 EOP, use usb_ls_dpll_rx."
       },
       "rules_hex": [
         "000280030009F00080",
@@ -1288,7 +1288,7 @@
       "bidir_pin_b": false,
       "t0": null,
       "t1": null,
-      "sr_eq_mode": false,
+      "sr_eq_mode": true,
       "sr_eq_7bit": false,
       "nrzi_rx_mode": true,
       "phase_key_mode": false,
@@ -1443,7 +1443,7 @@
       "phase_key_mode": false,
       "setup": {
         "n_cfg": null,
-        "aux_cfg": null,
+        "aux_cfg": 11,
         "msb_first": null,
         "const_cfg": null,
         "crc_poly": null,
@@ -1531,7 +1531,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "aux_cfg = 3 stuffs after five equal bits. Needs the open-drain mask on the bus pin."
+        "notes": "aux_cfg = 3 stuffs after five equal bits. One bit lasts T0 + T1 + 2 cycles (Seg1 = T0 + 1 >= 4, Seg2 = T1 + 1 >= 4). Needs the open-drain mask on the bus pin."
       },
       "rules_hex": [
         "000240190201F02000",
@@ -1547,7 +1547,7 @@
         "000040470881F00802",
         "000040C90881F08802",
         "0000800B0081F00803",
-        "080000D50083F00804",
+        "080000150083F00804",
         "0000800B0083F00824",
         "010500051101F00005",
         "012A00051301F03005",
@@ -1559,18 +1559,18 @@
         "000000130301F01005",
         "000040CF0083F00806",
         "000040510083F00826",
-        "080000D50083F00807",
+        "080000150083F00807",
         "010080050083F00827",
         "010080050081F00808",
         "000040E30083F00810",
         "000040650083F00830",
-        "080000D50083F00811",
+        "080000150083F00811",
         "000080130083F00831",
         "000080130081F00812",
         "000080D70081F00809",
         "180000010081F0080B",
-        "002000D50201F0200A",
-        "180000C10201F0000A"
+        "002000150201F0200A",
+        "180000010201F0000A"
       ]
     },
     "swd_master_1x48": {
@@ -1682,7 +1682,7 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": false,
-        "notes": "Set per scan: n_cfg = bits per scan byte - 1; const_cfg and aux_cfg give the TMS path from Run-Test/Idle (Shift-DR: 0x01 and 2, Shift-IR: 0x03 and 3)."
+        "notes": "Use T0 >= 3 and T1 >= 1. Set per scan: n_cfg = bits per scan byte - 1; const_cfg and aux_cfg give the TMS path from Run-Test/Idle (Shift-DR: 0x01 and 2, Shift-IR: 0x03 and 3)."
       },
       "rules_hex": [
         "010C53030201F02000",
@@ -1731,7 +1731,7 @@
         "crc_poly": null,
         "crc_ctrl": 11,
         "ts_capture": false,
-        "notes": "Uses the CRC-32 that only E0 has, so run it on E0. T0 = 1, T1 = 2."
+        "notes": "Uses the CRC-32 that only E0 has, so run it on E0. T0 = 1, T1 = 2. Sends SFD (0xD5) directly without a 7-byte 0x55 preamble; aux_cfg = 3 gives a 240 ns TP_IDL."
       },
       "rules_hex": [
         "060E49430201F02000",
@@ -1857,8 +1857,8 @@
       "name": "Photonic Zero-Deadtime dT Primary (E0)",
       "banks_required": 1,
       "bank_capacity": 12,
-      "rule_count": 7,
-      "reachable_states": 5,
+      "rule_count": 11,
+      "reachable_states": 6,
       "max_latency_cycles": 3,
       "verified_strict": true,
       "open_drain_a": false,
@@ -1881,16 +1881,20 @@
         "crc_poly": null,
         "crc_ctrl": null,
         "ts_capture": true,
-        "notes": "Run on E0 with photonic_dt_secondary on E1."
+        "notes": "Run on E0 with photonic_dt_secondary on E1. T0 sets the coincidence window (cycles), T1 sets the outA strobe width (T1 + 1 cycles); fires outA and Ev0 for every pair with |dT| <= T0."
       },
       "rules_hex": [
         "085080830025F00240",
-        "005040050005F00040",
+        "005040050025F00040",
+        "0000400B0025F00200",
         "005400090001F00001",
-        "005400070001F00002",
+        "085480890021F00202",
+        "005400070021F00002",
         "080080890021F00203",
         "0000000100A1F00803",
-        "000000410081F00804"
+        "000000410081F00804",
+        "085080830005F00045",
+        "000000010085F00805"
       ]
     },
     "photonic_dt_secondary": {

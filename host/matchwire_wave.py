@@ -4,12 +4,12 @@
 """Lightweight VCD waveform parser, ASCII timeline renderer, and optional matplotlib plotter.
 
 Zero required third-party dependencies (Python 3 stdlib only for parsing and --ascii output).
-Install matplotlib for --svg / --png export (used to generate publication-quality figures from
+Install matplotlib for SVG/PNG export via `--out` (used to generate publication-quality figures from
 test/sigrok_captures/*.vcd).
 
 Usage:
     python3 -m host.matchwire_wave test/sigrok_captures/uart_tx.vcd --ascii
-    python3 -m host.matchwire_wave test/sigrok_captures/i2c_stretch.vcd --window 0:50000 --png out.png
+    python3 -m host.matchwire_wave test/sigrok_captures/i2c_master_bidir.vcd --window 0:50000 --out out.png
 """
 
 import argparse
@@ -38,7 +38,7 @@ def parse_vcd(path):
         end_ns: float
     """
     timescale_ns = 1.0
-    id_to_info = {}
+    id_to_infos = {}
     signals = []
     events = []
     in_defs = True
@@ -77,21 +77,29 @@ def parse_vcd(path):
                     i += 1
             elif tok == "$var":
                 # $var <type> <width> <id> <name> [<range>] $end
-                width = int(tokens[i + 2])
-                sid = tokens[i + 3]
-                name = tokens[i + 4]
-                if len(scope) > 0:
-                    full_name = f"{'.'.join(scope)}.{name}"
-                else:
-                    full_name = name
-                if sid not in id_to_info:
+                if i + 4 < n:
+                    width = int(tokens[i + 2])
+                    sid = tokens[i + 3]
+                    name_parts = []
+                    j = i + 4
+                    while j < n and tokens[j] != "$end":
+                        name_parts.append(tokens[j])
+                        j += 1
+                    name = "".join(name_parts)
+                    full_name = f"{'.'.join(scope)}.{name}" if scope else name
                     info = {"id": sid, "name": full_name, "width": width}
-                    id_to_info[sid] = info
+                    id_to_infos.setdefault(sid, []).append(info)
                     signals.append(info)
-                while i < n and tokens[i] != "$end":
-                    i += 1
+                    i = j
+                else:
+                    while i < n and tokens[i] != "$end":
+                        i += 1
             elif tok == "$enddefinitions":
                 in_defs = False
+                while i < n and tokens[i] != "$end":
+                    i += 1
+            elif tok.startswith("$") and tok != "$end":
+                # Skip $comment, $date, $version, etc. up to matching $end
                 while i < n and tokens[i] != "$end":
                     i += 1
             i += 1
@@ -110,15 +118,13 @@ def parse_vcd(path):
         elif tok[0] in ("b", "B", "r", "R") and i + 1 < n:
             val = tok[1:]
             sid = tokens[i + 1]
-            info = id_to_info.get(sid)
-            if info is not None:
+            for info in id_to_infos.get(sid, ()):
                 events.append((cur_t, info["name"], val))
             i += 1
         elif tok[0] in ("0", "1", "x", "X", "z", "Z") and len(tok) > 1:
             val = tok[0]
             sid = tok[1:]
-            info = id_to_info.get(sid)
-            if info is not None:
+            for info in id_to_infos.get(sid, ()):
                 events.append((cur_t, info["name"], val))
         i += 1
 
@@ -141,15 +147,28 @@ def load_companion_meta(vcd_path):
 
 
 def _format_time(ns):
-    if ns >= 1e6:
+    mag = abs(ns)
+    if mag >= 1e9:
+        return f"{ns / 1e9:.3f} s"
+    if mag >= 1e6:
         return f"{ns / 1e6:.3f} ms"
-    if ns >= 1e3:
+    if mag >= 1e3:
         return f"{ns / 1e3:.2f} us"
-    return f"{ns:.0f} ns"
+    if mag == 0.0:
+        return "0 ns"
+    if mag < 1e-3:
+        return f"{ns * 1e6:.0f} fs"
+    if mag < 1.0:
+        return f"{ns * 1e3:.1f} ps"
+    if abs(ns - round(ns)) < 1e-6:
+        return f"{ns:.0f} ns"
+    return f"{ns:.2f} ns"
 
 
 def render_ascii(vcd, window=None, width=72, signals=None):
     """Render parsed VCD signals as a compact ASCII timing diagram (no external deps)."""
+    if width < 1:
+        raise ValueError("width must be >= 1")
     all_names = [s["name"] for s in vcd["signals"]]
     chosen = [n for n in (signals or all_names) if n in all_names]
     if not chosen:
@@ -186,13 +205,14 @@ def render_ascii(vcd, window=None, width=72, signals=None):
         f"Window: {_format_time(t0)} .. {_format_time(t1)} ({_format_time(t1 - t0)} total, "
         f"{_format_time(dt)}/col)"
     ]
-    lines.append(" " * (label_w + 2) + "|" + "-" * max(0, width - 2) + "|")
+    ruler = "|" if width == 1 else "|" + "-" * max(0, width - 2) + "|"
+    lines.append(" " * (label_w + 2) + ruler)
     for name in chosen:
         row = []
         w = next(s["width"] for s in vcd["signals"] if s["name"] == name)
         for col in range(width):
             ca = t0 + col * dt
-            cb = ca + dt
+            cb = t1 if col == width - 1 else t0 + (col + 1) * dt
             vals = {sample_at(name, ca)}
             for et, ev in series[name]:
                 if ca < et <= cb:
@@ -242,6 +262,8 @@ def plot_vcd(vcd, out_path, window=None, title=None, signals=None, meta=None):
 
     all_names = [s["name"] for s in vcd["signals"]]
     chosen = [n for n in (signals or all_names) if n in all_names]
+    if not chosen:
+        raise ValueError("No matching signals to plot")
     t0, t1 = window if window is not None else (0.0, vcd["end_ns"])
     if t1 <= t0:
         t1 = t0 + max(vcd["timescale_ns"], 1.0)
@@ -251,9 +273,9 @@ def plot_vcd(vcd, out_path, window=None, title=None, signals=None, meta=None):
     fig, ax = plt.subplots(figsize=(10, max(2.2, 0.75 * len(chosen) + 1.0)))
     for row_idx, name in enumerate(reversed(chosen)):
         base = row_idx * 1.4
-        cur = 0.0
+        cur = 0.5
         xs = [t0 / unit_div]
-        ys = [base]
+        ys = [base + 0.85 * cur]
         started = False
         for t, sname, val in vcd["events"]:
             if sname != name:
@@ -317,15 +339,26 @@ def main(argv=None):
     ap.add_argument("--title", help="Plot title for --out")
     args = ap.parse_args(argv)
 
+    if args.width < 1:
+        ap.error("--width must be >= 1")
+    if args.edges < 0:
+        ap.error("--edges must be >= 0")
+    try:
+        window = _parse_window(args.window)
+        if window is not None and window[1] <= window[0]:
+            raise ValueError(f"Window end must be > start, got {args.window!r}")
+    except ValueError as exc:
+        ap.error(str(exc))
+
     vcd = parse_vcd(args.vcd)
     meta = load_companion_meta(args.vcd)
-    window = _parse_window(args.window)
     sigs = [s.strip() for s in args.signals.split(",") if s.strip()] if args.signals else None
 
     if args.ascii or (not args.out and not args.edges):
         print(render_ascii(vcd, window=window, width=args.width, signals=sigs))
-        if meta and meta.get("expect"):
-            print(f"Decoder: {meta.get('decoder')}  Expected lines: {len(meta['expect'])}")
+        exp = (meta.get("expected") if "expected" in meta else meta.get("expect")) if meta else None
+        if exp:
+            print(f"Decoder: {meta.get('decoder')}  Expected lines: {len(exp)}")
     if args.edges > 0:
         print(format_transitions(vcd, window=window, limit=args.edges, signals=sigs))
     if args.out:

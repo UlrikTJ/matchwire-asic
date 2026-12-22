@@ -4,7 +4,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 ## Current status
 
-- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 59/59 post-freeze cocotb tests subsequently passed at gate level against the same frozen netlist).
+- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 59/59 cocotb tests of commit `34cc8aa` later passed at gate level against the same frozen netlist; changes since then have only run at RTL).
 - **The RTL is done.** Don't change `chisel/src/main` hardware, `src/MatchWireTop.v` or `src/config.json`. Changes to rule programs, tests, the host toolchain and docs are fine.
 - **v1.4 is deliberately not tagged.** Don't push `tapeout-*` or `gds-*` tags. They start a GDS run, and cancelling it leaves a red or grey run on the board.
 - Earlier tags stay as fallbacks:
@@ -25,7 +25,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 ## 2. GitHub Actions
 
-- Don't use `gh run watch` or `sleep` polling loops. They waste API quota and hang on long jobs. Push, wait about 3 minutes for `test` and `formal` (`docs` takes 30–45 seconds), then check once:
+- Don't use `gh run watch` or `sleep` polling loops. They waste API quota and hang on long jobs. Push, wait about 10–13 minutes for `test` and `formal` (`docs` takes ~1 minute), then check once:
   ```powershell
   gh run list --limit 5 --json databaseId,workflowName,status,conclusion,headSha,url
   ```
@@ -94,8 +94,8 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 **Formal:**
 - Expose formal-only internal wires through wrapper subclasses emitted by `EmitFormal` (for example `EngineDatapathProbe`), so the production RTL stays untouched.
-- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules (`fifo`, `host_spi`, `crossbar`, `crc`, `control` on `yices`, `tcam`, `engine_core`, plus `tcam_equiv.ys`). They need no sbt. After changing one, run `python3 run_mutants.py` there (CI's `mutants` job also does) to check that the proofs still catch all 59 planted bugs (57 from reset, 2 `DEEP_ONLY`). A catch is a failing trace from reset in a bounded check, not just an induction step that stops closing; the two deep exceptions are listed in `DEEP_ONLY` with the reason.
-- Don't unroll 48-rule SPI loading in SMT. Use the two-step Yosys flow in `formal/equiv_proofs.ys` (`equiv_struct`, `equiv_simple`, `equiv_induct`). It proves `TcamBank` (862/862 cells, all 2^828 12-rule tables) and `BankGangingCluster` (3,530/3,530 cells, banks as cut points).
+- Proofs in `formal/silicon/` read the frozen `src/MatchWireTop.v` directly and use the Yosys `expose` and `cutpoint` passes instead of probe modules (`fifo`, `host_spi`, `crossbar`, `crc`, `control` on `yices`, `tcam`, `engine_core`, `wiring` on `yices`, plus `tcam_equiv.ys`). They need no sbt. After changing one, run `python3 run_mutants.py` there (CI's `mutants` job also does) to check that the proofs still catch all 83 planted bugs (81 from reset, 2 `DEEP_ONLY`). A catch is a failing trace from reset in a bounded check, not just an induction step that stops closing; the two deep exceptions are listed in `DEEP_ONLY` with the reason.
+- Don't unroll 48-rule SPI loading in SMT. Use the two-step Yosys flow in `formal/equiv_proofs.ys` (`equiv_struct`, `equiv_simple`, `equiv_induct`). It proves `TcamBank` (862/862 cells, all 2^828 12-rule tables) and `BankGangingCluster` (3,684/3,684 cells, banks as cut points).
 - When writing about it, say clearly which results are unbounded `prove`, which are bounded `bmc` (and to what depth), and what the compositional assumptions are.
 
 **Fuzzing:**

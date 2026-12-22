@@ -96,8 +96,8 @@ async def review_eth_sfd_back_to_back(dut):
     await mw.write_cfg(spi, e1 + 0x0A, 0x01)          # sr_eq mode
     await mw.load_program(spi, mw.load_verified_rules("eth_10baset_sfd_rx"), bank=1)
     dut.uio_in.value = 0
-    state, log = {"on": True}, []
-    task = cocotb.start_soon(_sample(dut, state, log, lambda uo: (uo >> 2) & 1))
+    state = {"on": True}
+    task = cocotb.start_soon(_sample(dut, state, [], lambda uo: (uo >> 2) & 1))
     frames = [[0x55, 0xD5, 0x11, 0x42], [0x55, 0x55, 0xD5, 0x12, 0x34],
               [0x55, 0xD5, 0x11, 0xAB], [0x55, 0x55, 0xD5, 0x12, 0x34],
               [0x55, 0xD5, 0x22, 0xAA], [0x55, 0x55, 0xD5, 0x56, 0x78]]
@@ -206,8 +206,22 @@ async def review_usb_ack_event_routing(dut):
         await ClockCycles(dut.clk, 700)
         state["on"] = False
         await task
-        pairs = {((u >> 2) & 1, (u >> 3) & 1) for u in log}
+        pairs = [((u >> 2) & 1, (u >> 3) & 1) for u in log]
+        assert (1, 1) not in pairs, f"CtrlEv {ctrl_ev:#04x}: SE1 driven on differential lines"
         assert (0, 1) in pairs, f"CtrlEv {ctrl_ev:#04x}: the handshake never drove K"
+        first_k = pairs.index((0, 1))
+        dec_bits, pos, prev = [], first_k + 16, (1, 0)
+        while pos < len(pairs) and pairs[pos] != (0, 0):
+            sym = pairs[pos]
+            dec_bits.append(1 if sym == prev else 0)
+            prev = sym
+            pos += 33
+        ack = [sum(dec_bits[bi * 8 + k] << k for k in range(8)) for bi in range(len(dec_bits) // 8)]
+        assert ack == [0x80, 0xD2], f"CtrlEv {ctrl_ev:#04x}: ACK decoded as {[hex(x) for x in ack]}"
+        se0_start = pairs.index((0, 0), first_k)
+        se0_end = next(i for i in range(se0_start, len(pairs)) if pairs[i] != (0, 0))
+        assert (se0_end - se0_start) == 66, f"CtrlEv {ctrl_ev:#04x}: EOP SE0 was {se0_end - se0_start} cycles"
+        assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
 
 
 def _can_stuff(bits):
@@ -318,6 +332,8 @@ async def review_i2c_master_start_stop_timing(dut):
                     await ClockCycles(dut.clk, 1)
                     st["cyc"] += 1
                     c = st["cyc"]
+                    if (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x03) != 0:
+                        raise AssertionError("open-drain violation on I2C pins")
                     scl, sda = int(dut.i2c_scl_bus.value), int(dut.i2c_sda_bus.value)
                     if hold:
                         hold -= 1
@@ -368,8 +384,11 @@ async def review_i2c_master_start_stop_timing(dut):
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, 0x10])
             await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
             # queue the next write once the read has started, so the next START follows the STOP
-            while not meas["su_sta"]:
+            for _ in range(4000):
+                if meas["su_sta"]:
+                    break
                 await ClockCycles(dut.clk, 10)
+            assert meas["su_sta"], f"{mode}: repeated START never observed"
             await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, 0x20, 0x33])
             for _ in range(400):
@@ -388,6 +407,7 @@ async def review_i2c_master_start_stop_timing(dut):
                 shortest = min(meas[key]) * 20e-9
                 assert shortest >= lim[key], f"{ctx}: {name} {shortest * 1e9:.0f} ns, minimum {lim[key] * 1e9:.0f} ns"
             assert await mw.pop_rx_burst(spi, 0, 1) == [0x5A], ctx
+            assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, ctx
     finally:
         dut.i2c_sda_slave_o.value = 1
         dut.i2c_scl_slave_o.value = 1
@@ -462,7 +482,12 @@ async def review_i2c_master_tx_register_write(dut):
         await run_until_idle()
         assert events == ["S", "P"], f"NACK: bus events {events}"
         assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, "no IRQ on NACK"
-        assert await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01, "TX FIFO not drained after NACK"
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + [0x10 + i for i in range(7)])
+        assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01) == 0x01, "TX FIFO not drained after NACK"
+        await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0x77])
+        assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01) == 0x00, "E0 TX FIFO should be full at 8 bytes"
+        await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0x01)
         assert mem.read_mem(0x40, 3) == bytes([0x11, 0x22, 0x33]), "memory changed after a NACK"
         assert not errors, errors[:3]
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
@@ -555,6 +580,7 @@ async def review_onewire_transaction_timing(dut):
         low_start = None            # when the master started pulling low
         released = None             # when the master last let go
         after_reset = None          # reset release time, until the first slot
+        prev_slot_start = None      # start of previous slot (checks >= 60 us total slot period)
         pull = (0, 0)               # the device holds the bus low for cycles in [start, end)
         sample_at = None
         bits = nbits = 0
@@ -563,12 +589,20 @@ async def review_onewire_transaction_timing(dut):
             await ClockCycles(dut.clk, 1)
             cyc += 1
             m = master_low()
+            if (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x01) != 0:
+                dev["errors"].append("open-drain violation on 1-Wire pin")
             if m and low_start is None:                         # a slot (or a reset) starts
+                if low_start is None and after_reset is None and prev_slot_start is not None:
+                    if cyc - prev_slot_start < 60 * us:
+                        dev["errors"].append(f"slot lasted {(cyc - prev_slot_start) / us:.1f} us (< 60 us)")
                 low_start = cyc
                 if after_reset is not None:
                     if cyc - after_reset < 480 * us:
                         dev["errors"].append(f"first slot {(cyc - after_reset) / us:.0f} us after the reset")
                     after_reset = None
+                    prev_slot_start = cyc
+                else:
+                    prev_slot_start = cyc
                 if released is not None and cyc - released < 1 * us:
                     dev["errors"].append("slot recovery under 1 us")
                 if dev["present"] and reading:
@@ -578,7 +612,7 @@ async def review_onewire_transaction_timing(dut):
                         reading.pop(0)
                         nbits = 0
                     if bit == 0:
-                        pull = (cyc, cyc + 30 * us)              # answer 0: hold the bus for 30 us
+                        pull = (cyc, cyc + 15 * us)              # answer 0: valid for standard tRDV <= 15 us
                 elif dev["present"]:
                     sample_at = cyc + 30 * us
             elif not m and low_start is not None:               # the master lets go
@@ -587,7 +621,7 @@ async def review_onewire_transaction_timing(dut):
                 if low >= 480 * us:
                     dev["resets"] += 1
                     bits = nbits = 0
-                    reading, sample_at, after_reset = [], None, cyc
+                    reading, sample_at, after_reset, prev_slot_start = [], None, cyc, None
                     if dev["present"]:
                         pull = (cyc + 30 * us, cyc + 150 * us)   # presence pulse
                 elif not (1 * us <= low <= 15 * us or 60 * us <= low <= 120 * us):
@@ -622,10 +656,15 @@ async def review_onewire_transaction_timing(dut):
         assert not dev["errors"], dev["errors"][:3]
         assert dev["resets"] == 1, f"{dev['resets']} resets for one batch"
         assert got == [0x00, 0xCC, 0xBE] + scratch, f"RX {[hex(b) for b in got]}"
+        assert dev["written"] == [0xCC, 0xBE], f"written {[hex(b) for b in dev['written']]}"
         # nobody on the bus: the presence byte says so. A batch is whatever is queued when the
         # reset starts, so wait for the first one to end before queuing the next.
-        while await mw.read_status(spi, mw.STAT_ENG0_STATE) != 0:
+        for _ in range(200):
+            if await mw.read_status(spi, mw.STAT_ENG0_STATE) == 0:
+                break
             await ClockCycles(dut.clk, 10 * us)
+        else:
+            raise AssertionError("1-Wire master did not return to idle after first batch")
         dev["present"] = False
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xCC])
         await ClockCycles(dut.clk, 1300 * us + 8 * 90 * us)
@@ -681,6 +720,8 @@ async def review_nec_repeat_and_timeouts(dut):
 
     await level(0, 300)                                        # glitch, shorter than T0 + 1
     await level(1, 2000)
+    assert not await irq(), "glitch falsely raised IRQ"
+    assert await rx() == [], "glitch pushed data"
     a = [0x00, 0xFF, 0x45, 0xBA]
     await frame(a)
     assert await rx() == a, "first frame"

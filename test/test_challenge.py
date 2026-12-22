@@ -9,7 +9,7 @@ import os
 import sys
 
 import cocotb
-from cocotb.triggers import ClockCycles, Edge, RisingEdge
+from cocotb.triggers import ClockCycles, Edge
 from cocotb.utils import get_sim_time
 
 import test as mw
@@ -41,6 +41,8 @@ class EdgeRecorder:
     async def _watch(self, h, names):
         while self.running:
             await Edge(h)
+            if not self.running:
+                break
             c = now_cycle()
             for k in names:
                 v = self.probes[k][1](h)
@@ -49,7 +51,10 @@ class EdgeRecorder:
 
     def stop(self):
         self.running = False
-        return now_cycle()
+        end = now_cycle()
+        for t in self._tasks:
+            t.kill()
+        return end
 
     def durations(self, name, start=0):
         """[(level, cycles)] runs between recorded changes of one signal."""
@@ -77,6 +82,8 @@ def write_capture(name, rec, end_cycle, decoder, annotations, expected, cycle_ns
     lines += [f"{rec.log[n][0][1]}{ids[n]}" for n in names]
     last = 0
     for c, n, v in events:
+        if c > end_cycle:
+            continue
         t = (c - t0) * per
         if t == 0:
             continue
@@ -84,7 +91,8 @@ def write_capture(name, rec, end_cycle, decoder, annotations, expected, cycle_ns
             lines.append(f"#{t}")
             last = t
         lines.append(f"{v}{ids[n]}")
-    lines.append(f"#{(end_cycle - t0) * per}")
+    if end_cycle > t0 and (end_cycle - t0) * per > last:
+        lines.append(f"#{(end_cycle - t0) * per}")
     with open(os.path.join(OUT, name + ".vcd"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     with open(os.path.join(OUT, name + ".json"), "w") as fh:
@@ -153,10 +161,13 @@ async def challenge_morse(dut):
     rec = EdgeRecorder(dut, {"key": uo_bit(dut, 2)})
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, prog["run"])
     rest = data[8:]
-    while rest:
+    for _ in range(1000):
+        if not rest:
+            break
         await ClockCycles(dut.clk, 2 * unit)
         if await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01:
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, rest.pop(0)])
+    assert not rest, f"morse TX FIFO timed out with {len(rest)} bytes left"
     await wait_state(dut, spi, mw.STAT_ENG0_STATE, 4 * unit)
     await ClockCycles(dut.clk, 12 * unit)
     end = rec.stop()
@@ -399,8 +410,12 @@ async def challenge_t55xx(dut):
         data = cp.t55xx_bytes(**c)
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[:8])
         for x in data[8:]:
-            while not await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01:
+            for _ in range(1000):
+                if await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01:
+                    break
                 await ClockCycles(dut.clk, 20 * fc)
+            else:
+                raise AssertionError("t55xx TX FIFO timed out")
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, x])
         await wait_state(dut, spi, mw.STAT_ENG0_STATE, 40 * fc)
     await ClockCycles(dut.clk, 100 * fc)

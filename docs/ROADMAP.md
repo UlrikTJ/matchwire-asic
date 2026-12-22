@@ -1,6 +1,6 @@
 # Roadmap and silicon history
 
-**Where things stand (December 20, 2026):** v1.4 is the final silicon. GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) on commit `3071644` passed all four Tiny Tapeout jobs. No further RTL or `src/config.json` changes are planned, so the rest of the time goes into demos, tooling, the report, and fixes that only touch rule programs and tests.
+**Where things stand (December 21, 2026):** v1.4 is the final silicon. GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) on commit `3071644` passed all four Tiny Tapeout jobs. No further RTL or `src/config.json` changes are planned, so the rest of the time goes into demos, tooling, the report, and fixes that only touch rule programs and tests.
 
 v1.4 isn't tagged. A `tapeout-*` tag would start another GDS run, and cancelling it would leave a red or grey run on the board. The last tagged version, [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen), stays as the fallback.
 
@@ -54,7 +54,7 @@ All of these changed only rule programs, the bitstream bundle, the SDK and tests
 - **SPI slave with CS** (`spi_slave_cs_mode0`, 12/12 rules, 6 states). A reply byte loaded while CS is high now survives to the next frame, checked against `cocotbext-spi`.
 - **I²C at 400 kHz** (`i2c_master_bidir_1x48`). Read sampling now goes through `RX_SCL_LO`. The 400 kHz test uses `T0 = 32` and `T1 = 29`, giving a 1.32 µs low and 1.26 µs high time (about 388 kHz), and an edge-level monitor checks both against UM10204 in the write and the repeated-start read.
 - **CAN arbitration test.** The two checks that couldn't fail were replaced. The test now holds the bus busy for 24 cycles, checks at least 144 idle cycles before the start of frame and 200 silent cycles after it, and checks the TX FIFO is empty after losing arbitration.
-- **Catalog.** `photonic_dt_primary` (7 rules) and `photonic_dt_secondary` (2 rules) are now strict-verified, for 41 programs in total.
+- **Catalog.** `photonic_dt_primary` (11 rules, 6 states — updated post-audit to strobe on `dT = +1` and negative `dT`) and `photonic_dt_secondary` (2 rules) are now strict-verified, for 41 programs in total.
 - **Engine setup in the bundle.** Every program in `verified_bitstreams.json` now lists the engine settings it expects, and the SDK's `apply_verified_setup()` writes them.
 
 ### Proofs on the taped-out Verilog (done)
@@ -67,9 +67,10 @@ After the rule fixes, the next step was stronger formal proofs. sbt isn't availa
 - the CRC unit for every polynomial, plus the SWD parity theorem
 - control plane: a running engine's banks never change, `RunMerge` is atomic and not stricter than needed, rule writes into live banks are rejected, IRQ clear rules, the event counter's saturation, the tear-free timestamp and event-counter latches, `FlushFifo` and `OffEvPinSel` (`smtbmc yices`)
 - TCAM bank storage, write lock, and lookup equivalence on the silicon module
-- full engine datapath (`engine_core.sby`): halt/watchdog safe-idle, zero flags, live match key assembly across all match modes, counters, `srNext` forwarding, pin outputs, events, timestamp capture, and watchdog
+- full engine datapath (`engine_core.sby`): halt/watchdog safe-idle, zero flags, live match key assembly across all match modes, counters, `srNext` forwarding, pin outputs, events, timestamp capture, watchdog, and everything that goes into and out of both FIFOs
+- the top level's register map and wiring (`wiring.sby`): every input of every submodule and every chip output, against the register tables in ARCHITECTURE.md
 
-59 planted bugs (`run_mutants.py`, run in CI): **57/59** give a failing trace from reset, and **2/59** are documented `DEEP_ONLY` (256 cycles or 65,535 events), where the unbounded proof fails. `host_spi.sby cover_deep` also passed (7/7 traces through step 51, `17m36s`).
+83 planted bugs (`run_mutants.py`, run in CI): **81/83** give a failing trace from reset, and **2/83** are documented `DEEP_ONLY` (256 cycles or 65,535 events), where the unbounded proof fails. `host_spi.sby cover_deep` also passed (7/7 traces through step 51, `17m36s`).
 
 ### Fuzzing (done)
 
@@ -80,12 +81,12 @@ What the fuzzers found so far:
 - **I²C master after a NACK** (fixed in the rules). The program sent STOP and then started a new transfer with the leftover TX bytes, so a data byte went out as an address. It now drains the TX FIFO before STOP, which also drops any transfer queued behind the failed one.
 - **Active-low chip select on `uo_out`** (documented). Halted engines drive `uo_out` low, so a chip select there is asserted until the program starts. Start the engine before queuing bytes.
 
-All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed on December 21, 2026 with **0 failures** (see below): 5,180/5,180 randomized cocotb fuzzer runs, 50,000,000 cycles of Scala `GoldenModel` fuzzing, `host_spi.sby cover_deep`, and 59/59 post-freeze gate-level simulation against the frozen `49941230664` netlist.
+All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed on December 21, 2026 with **0 failures** (see below): 5,180/5,180 randomized cocotb fuzzer runs, 50,000,000 cycles of Scala `GoldenModel` fuzzing, `host_spi.sby cover_deep`, and 59/59 gate-level tests against the frozen `49941230664` netlist. They ran on the tests and programs of commit `34cc8aa`; the third review below changed some of both, and those changes have only run at RTL.
 
 ### Demos, tooling and the blind challenge (done)
 
 - **Blind protocol challenge** ([challenge/](../challenge/README.md)). The rules, a pool of 49 sigrok protocols we didn't ship, and a future drand round were committed first; round 34996612 then drew six. Five run as rule programs on the frozen silicon (RC-6 transmit, the T55xx reader downlink, Maple Bus transmit, the AM2302 from both ends, and Morse with a second engine as prescaler), each against a model of the far end and sigrok's own decoder. MCS-48 doesn't fit: it needs eight parallel data bits.
-- **Third-party decoding in CI.** sigrok's decoders read captures of UART, SPI (all four modes), I²C with stretching, WS2812B and the challenge protocols (`test/check_sigrok.py`).
+- **Third-party decoding in CI.** sigrok's decoders read captures of UART, SPI (all four modes), I²C with stretching, WS2812B, CAN frames, USB low-speed DATA packets and the challenge protocols (`test/check_sigrok.py`).
 - **Live hot-swap demo** (`test/test_demo.py`). E0 streams 330 UART frames with no gap while E2/E3 go from an SPI master to a snoop-and-fault-inject pair to a 24-rule CRC framer, including a live merge of banks 2+3. Writes into E0's bank and a merge of E0's banks are refused while it runs, each raising the lock flag. The first version's 150-byte message ran out before the third phase, so that phase wasn't really tested against a live stream; the test now checks E0 is still sending after every phase.
 - **Timing helper** (`host/matchwire_timing.py`). Picks T0/T1 for UART, SPI, I²C and WS2812B and checks them against datasheet limits. It found that after a long clock stretch the I²C master holds SCL high for only T0+3 cycles; the fuzzer now asserts that bound.
 - **Rule minimizer** (`matchwire_compiler.py minimize`). Merges same-action rules on adjacent key cubes without changing first-match order, and checks all 2^20 keys against the original. The shipped bundle has three such pairs; they're left as they are, since the bundle must match the Scala emitter.
@@ -93,7 +94,7 @@ All long runs listed in [LONG_RUNS.md](LONG_RUNS.md) completed on December 21, 2
 Done (December 21, 2026):
 - **Full engine datapath proof** (`formal/silicon/engine_core.sby`, `gen_engine_core_formal.py`): unbounded k-induction proof of `EngineDatapath` and `EngineDatapath_1` directly on `src/MatchWireTop.v` (cutting `txFifo`/`rxFifo` and exposing `crc`).
 - **`control.sby` extended** with `FlushFifo` (`0x08`) and `OffEvPinSel` (`0x4B/5B/6B/7B`) routing proofs (switched to `smtbmc yices`, closing in 3 s).
-- **Mutants expanded** from 48 to **59** (`57/59` caught from reset + `2/59` documented `DEEP_ONLY`, `0` missed).
+- **Mutants expanded** from 48 to 59 (now 83, see the third review below).
 - **`host_spi.sby cover_deep`** verified (`7/7` cover traces through step 51, `17m36s`).
 - **Waveform annotator** ([host/matchwire_wave.py](../host/matchwire_wave.py)): pure-stdlib VCD parser, ASCII timing diagram and edge listing, with optional `matplotlib` SVG/PNG export.
 - **End-to-end RP2040 bring-up test** ([test/test_bringup.py](../test/test_bringup.py)): drives the unmodified synchronous MicroPython [host/tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) helpers directly against `MatchWireTop` (Verilator, Icarus 13.0 and gate level). Caught and fixed a stale RX FIFO read in `demo_i2c_bidir_read()`, added `VERSION == 0x14` check and UM10204 `matchwire_timing` timer selection.
@@ -102,7 +103,7 @@ Done (December 21, 2026):
   - **5,180/5,180** randomized cocotb fuzzer runs passed with 0 failures (Campaign 1: 200 seeds × scale 3 × 16 fuzzers on Verilator; Campaign 2: 300 seeds × scale 10 × 5 hard fuzzers on Verilator; Campaign 3: 30 seeds × scale 2 × 16 fuzzers on Icarus 13.0) after fixing ISO 11898-1 SOF bit stuffing in `test/test_fuzz.py` and `test/test_review.py` (test-model bug; `can_20a_tx_arb` was right).
   - **50/50 seeds × `MW_FUZZ_SCALE=10` (50,000,000 randomized cycles)** of Scala `GoldenModel` differential fuzzing passed with 0 failures.
 
-Still open from Phase 4: an optional USB low-speed TOKEN/DATA0/ACK loopback demo.
+Still open before submission: an optional USB low-speed TOKEN/DATA0/ACK loopback demo, and the competition report (`report/sections/*.tex`).
 
 ### Deep review (December 2026)
 
@@ -137,7 +138,7 @@ existing SWD and I²C tests, which now check what they missed):
   didn't check the line after a write, and the CAN fuzzer's idle-time check was off by one when
   the bus was never held busy (seed 949 failed on that). The sigrok checks skipped silently in CI if `sigrok-cli` went
   missing; CI now requires it, and three tests decode their own captures too. The CRC proof
-  now checks which bit StepSrBit feeds in (one more mutant, 48 in all).
+  now checks which bit StepSrBit feeds in (one more mutant, 48 in all at the time).
 - **Challenge.** Morse could run two letters together, and the setups now set the input mux
   explicitly. The challenge README lists the limits that remain.
 
@@ -153,8 +154,8 @@ A second round took the fixes that needed more rules or a rewrite:
   timing as the 1×48 master, and a NACK raises the IRQ and drops the rest. 24 rules.
 - **USB handshake TX**: waits two bit times after the trigger (it answered after 4–6 cycles), drives J
   for a bit after the EOP and then lets go of the lines, so it can share them with a receiver.
-- **USB DATA packet TX**: SYNC and PID bits were a cycle short (4% fast); every bit is now 33 cycles.
-- **USB NRZI receive**: no longer pushes a byte for the end of packet.
+- **USB DATA packet TX**: SYNC and PID bits were a cycle short (4% fast); every bit is now 33 cycles (last CRC bit 32 cycles / 20 ns short).
+- **USB NRZI receive**: no longer pushes a byte for the 1-bit end of packet that `usb_nrzi_stuff_tx` sends. (A standard 2-bit end of packet still looks like data on one line; `usb_ls_dpll_rx` is the receiver for that.)
 - **1-Wire**: rewritten in the same 12 rules. A batch of bytes is one transaction (it used to reset
   before every byte), the reset, presence and slot times meet the standard-speed limits, and every
   slot samples the bus, so reads work (send 0xFF). The RX FIFO gets a presence byte first.
@@ -165,9 +166,34 @@ A second round took the fixes that needed more rules or a rewrite:
 - **Modbus**: the stop bits are timed by T1, so 8N2, the RTU framing without parity, works.
 - **AM2302 host** (challenge): waits up to 1 ms for the sensor's answer instead of checking once at 45 µs.
 
-Still open: late data in SWD writes (all 48 rules are in use), Modbus with a parity bit, and the
-static verifier's read-back check, which looks one state ahead and doesn't count `same_bit` as a
-read of the pin. The full list is in ARCHITECTURE.md under "Known program limits".
+Still open: late data in SWD writes (all 48 rules are in use) and Modbus with a parity bit. The full list is in ARCHITECTURE.md under "Known program limits". (The static verifier's read-back check was finished in the third review.)
+
+### Third review (December 21, 2026)
+
+Another pass over the rule programs, host tools, tests and proofs, including the fixes from the first
+two rounds. The silicon is unaffected. Fixed:
+
+- **USB receiver setup.** `usb_nrzi_unstuff_rx` and `usb_ls_dpll_rx` were missing `sr_eq_mode` in the
+  bundle, so `apply_verified_setup()` left the SYNC byte check off. The cocotb tests set that register
+  by hand, which hid it.
+- **Two-engine photonic tagger.** The strobe stayed silent when B came first or one cycle after A. It
+  now fires for every pair inside the window (`photonic_dt_primary`, 11 rules).
+- **RP2040 bring-up script.** The I²C demo ignored the requested bus speed and didn't notice a NACK, and
+  the demos could start with old bytes in the FIFOs or a pin still driven by the previous demo.
+- **SDK.** Out-of-range arguments raise an error where they used to be cut to size, and loading a
+  program clears every bank it owns, so rules from an earlier program can't fire.
+- **Static verifier.** The read-back check follows several rules in a row, and counts `same_bit` and the
+  NRZI reload as reads of the pin.
+- **Proofs.** Nine bugs planted in the connections between modules went unnoticed. `wiring.sby` now checks
+  every connection in the top level, and `engine_core.sby` every FIFO connection. The mutant list has
+  83 bugs, and `random_mutants.py` tries random ones: of 800,
+  754 were caught and the other 46 don't change what the chip does.
+- **Tests.** Many checks are stricter, and sigrok now also decodes whole CAN frames and USB low-speed DATA
+  packets with their CRC-16.
+
+Two limits came out of it, both now under "Known program limits": some CAN frames need the host to
+change `n_cfg` during the last byte, and the single-line USB receiver only handles the one-bit end of
+packet that its own transmitter sends.
 
 ### Report and figures (`report/`)
 

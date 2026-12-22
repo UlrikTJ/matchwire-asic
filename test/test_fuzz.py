@@ -40,12 +40,31 @@ def n_cases(base):
 
 
 async def wait_rx(spi, eng, count, poll_cycles, dut, tries=200):
-    """Wait until engine `eng` has data in its RX FIFO, then pop `count` bytes."""
+    """Wait until engine `eng` delivers `count` bytes in its RX FIFO, popping as each arrives."""
+    out = []
     for _ in range(tries):
         if await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & (0x10 << eng):
-            return await mw.pop_rx_burst(spi, eng, count)
+            out += await mw.pop_rx_burst(spi, eng, 1)
+            if len(out) >= count:
+                return out
+            continue
         await ClockCycles(dut.clk, poll_cycles)
-    raise AssertionError(f"E{eng} RX FIFO stayed empty")
+    raise AssertionError(f"E{eng} RX FIFO delivered only {len(out)}/{count} bytes")
+
+
+async def _assert_e0_tx_empty(spi):
+    """Prove E0's 8-deep TX FIFO is truly empty (txReady is only count < 8, not count == 0)."""
+    await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
+    await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + [0x10 + i for i in range(7)])
+    assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01) == 0x01, (
+        "Expected 1 free slot after 7 pushes into drained E0 TX FIFO"
+    )
+    await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0x77])
+    assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01) == 0x00, (
+        "Expected E0 TX FIFO full after 8th push"
+    )
+    assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
+    await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0x01)
 
 
 async def uart_decoder(dut, bit, decoded, errors, stop_bits=1):
@@ -152,6 +171,7 @@ async def fuzz_uart_rx(dut):
                 await ClockCycles(dut.clk, g)
                 dut.uart_rx_pin.value = 1
                 await ClockCycles(dut.clk, 2 * bit)
+                assert (await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01) == 0, f"bit={bit}: spurious IRQ on glitch"
             if len(expected) >= 3:
                 await ClockCycles(dut.clk, bit)
                 got = await mw.pop_rx_burst(spi, 0, len(expected))
@@ -161,6 +181,7 @@ async def fuzz_uart_rx(dut):
         if expected:
             got = await wait_rx(spi, 0, len(expected), bit, dut)
             assert got == expected, f"bit={bit}: got {got}, expected {expected}"
+        assert (await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01) == 0, f"bit={bit}: spurious IRQ on valid frames"
         assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, f"bit={bit}: extra RX bytes"
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
 
@@ -242,7 +263,7 @@ async def fuzz_spi_master(dut):
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
         await ClockCycles(dut.clk, 8)
 
-        got_mosi, errors = [], []
+        got_mosi, errors, frame_sizes = [], [], []
         idle_lvl = 1 if cpol else 0
 
         async def slave():
@@ -268,10 +289,16 @@ async def fuzz_spi_master(dut):
                 elif csn == 1:
                     if frame["bits"] != 0 or frame["bytes"] == 0:
                         errors.append(f"mode{mode} t0={t0}: CS frame of {frame['bytes']} bytes and {frame['bits']} bits")
+                    if sclk != idle_lvl:
+                        errors.append(f"mode{mode} t0={t0}: SCLK not idle ({sclk}) when CS rose")
+                    exp_edges = 16 * frame["bytes"] - 1
+                    if len(frame["edges"]) != exp_edges:
+                        errors.append(f"mode{mode} t0={t0}: expected {exp_edges} SCLK intervals, got {len(frame['edges'])}")
                     # T0+1 per half period inside a byte; between bytes in one frame SCLK idles one extra half period
                     gaps = [e for e in frame["edges"] if e != t0 + 1]
                     if any(e != 2 * (t0 + 1) for e in gaps) or len(gaps) != frame["bytes"] - 1:
                         errors.append(f"mode{mode} t0={t0}: SCLK half periods {frame['edges']}")
+                    frame_sizes.append(frame["bytes"])
                     frame = None
                     if len(got_mosi) == len(master_tx):
                         state["done"] = True
@@ -322,6 +349,10 @@ async def fuzz_spi_master(dut):
         assert got_mosi == master_tx, f"mode{mode} t0={t0}: slave got {got_mosi}, sent {master_tx}"
         await ClockCycles(dut.clk, 4 * (t0 + 1) + 10)
         got_miso = await mw.pop_rx_burst(spi, 0, len(master_tx))
+        # A byte takes 17(T0+1) cycles on the wire. From T0 = 8 that's longer than the host SPI needs
+        # to deliver the next one (about 110), so the FIFO never runs dry and the burst is one frame.
+        if t0 >= 8:
+            assert frame_sizes == [len(master_tx)], f"mode{mode} t0={t0}: CS frames of {frame_sizes} bytes"
         if check_miso:
             assert got_miso == slave_tx, f"mode{mode} t0={t0}: master got {got_miso}, slave sent {slave_tx}"
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
@@ -370,7 +401,7 @@ async def fuzz_spi_slave_cs(dut):
                         hiz_errors.append("MISO driven while CS_N high")
 
         guard = cocotb.start_soon(hiz_guard())
-        queue = []          # replies queued in the TX FIFO (4 deep)
+        queue = []          # replies queued in the TX FIFO (E0 holds up to 8; capped at 4 per burst here)
         rx_expected = []
         for _ in range(n_cases(12)):
             if rng.random() < 0.6 and len(queue) < 4:
@@ -473,6 +504,8 @@ async def fuzz_i2c_master(dut):
             scl, sda, m = int(dut.i2c_scl_bus.value), int(dut.i2c_sda_bus.value), master_sda()
             if m != pm and scl != pscl:
                 bus_errors.append(f"master changed SDA on an SCL edge (scl {pscl}->{scl})")
+            if (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x03) != 0:
+                bus_errors.append("open-drain violation on I2C pins")
             if sda != psda and scl == 1 and pscl == 1:
                 events.append("S" if sda == 0 else "P")
             if scl != pscl:
@@ -526,12 +559,13 @@ async def fuzz_i2c_master(dut):
             # through the 2-flop input synchronizer and then holds it for T0+1. Icarus samples that
             # as T0+4 cycles, Verilator as T0+3 (the device's release isn't clock-aligned), so T0+3
             # is the bound we promise.
-            assert min(scl_lows[1:]) == 2 * (t0 + 1), f"t0={t0} t1={t1}: shortest SCL low {min(scl_lows[1:])}"
+            assert min(scl_lows) == 2 * (t0 + 1), f"t0={t0} t1={t1}: shortest SCL low {min(scl_lows)}"
             assert min(scl_highs[1:]) >= t0 + 3, f"t0={t0} t1={t1}: shortest SCL high {min(scl_highs[1:])}"
             assert t0 + t1 + 2 in scl_highs, f"t0={t0} t1={t1}: no unstretched SCL high of (T0+1)+(T1+1)"
             shadow[ptr:ptr + len(payload)] = bytes(payload)
             assert mem.read_mem(0, 256) == bytes(shadow), f"t0={t0} t1={t1} ptr={ptr}: memory mismatch"
             assert events == ["S", "P"], f"write bus events {events}"
+            assert (await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01) == 0, "spurious IRQ on write"
             # repeated-start read of a random window
             events.clear()
             rptr = rng.randrange(0, 250)
@@ -542,6 +576,7 @@ async def fuzz_i2c_master(dut):
             got = await mw.pop_rx_burst(spi, 0, rlen)
             assert got == list(shadow[rptr:rptr + rlen]), f"t0={t0} t1={t1}: read {got} at {rptr}"
             assert events == ["S", "S", "P"], f"read bus events {events}"
+            assert (await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01) == 0, "spurious IRQ on read"
         assert not bus_errors, bus_errors[:3]
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
     finally:
@@ -703,7 +738,7 @@ async def fuzz_framed_crc16_tx(dut):
         await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, ((n - 1) << 4) | 0x07)
         await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, flag)
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + payload)     # queue the whole payload first
-        got, done = [], []
+        got = []
 
         async def sniff():
             cur = bits = 0
@@ -778,7 +813,7 @@ async def fuzz_eth_fcs32_tx(dut):
                 assert pairs[off:off + 2] == [(1 - b, b)] * 2 and pairs[off + 2:off + 5] == [(b, 1 - b)] * 3, \
                     f"payload {payload.hex()}: byte {bi} bit {k} wrong at cycle {off}"
         tp = start + len(wire) * 8 * 5
-        assert pairs[tp:tp + 12] == [(1, 0)] * 12 and pairs[tp + 12] == (0, 0), "TP_IDL missing"
+        assert pairs[tp:tp + 12] == [(1, 0)] * 12 and all(p == (0, 0) for p in pairs[tp + 12:]), "TP_IDL missing"
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
 
 
@@ -829,7 +864,7 @@ async def fuzz_swd_master(dut):
         else:
             tx = [swd_request(ap, 0, addr)] + list(data.to_bytes(4, "little"))
 
-        obs = {"hdr": None, "wr": None, "wrpar": None, "ones": 0, "zeros": 0, "lrst": False}
+        obs = {"hdr": None, "wr": None, "wrpar": None, "wrend": False, "ones": 0, "zeros": 0, "lrst": False}
         errors = []
         active = True
 
@@ -846,14 +881,23 @@ async def fuzz_swd_master(dut):
                 if not rise:
                     continue
                 if phase == "IDLE":
-                    if drv and swdio and kind == "lrst":
-                        ones += 1
-                    elif drv and not swdio and ones >= 50:
-                        obs["zeros"] += 1
-                        obs["ones"] = ones
-                        obs["lrst"] = True
+                    if kind == "lrst":
+                        if drv and swdio:
+                            ones += 1
+                        elif drv and not swdio and ones >= 50:
+                            obs["ones"] = ones
+                            obs["zeros"] = 1
+                            obs["lrst"] = True
+                            phase = "LRST_Z"
+                        else:
+                            ones = 0
                     elif drv and swdio:
                         phase, bit, word = "HDR", 1, 1
+                elif phase == "LRST_Z":
+                    if drv and not swdio:
+                        obs["zeros"] += 1
+                    else:
+                        phase = "DONE"
                 elif phase == "HDR":
                     if not drv:
                         errors.append("SWDIO released during the request")
@@ -895,6 +939,10 @@ async def fuzz_swd_master(dut):
                     if drv:
                         errors.append("SWDIO driven during read parity")
                     dut.uio_in.value = 1
+                    phase = "TRN_RD"
+                elif phase == "TRN_RD":
+                    if drv:
+                        errors.append("SWDIO driven during post-read turnaround")
                     phase = "DONE"
                 elif phase == "TRN2":
                     if drv:
@@ -909,14 +957,17 @@ async def fuzz_swd_master(dut):
                         obs["wr"] = word
                         phase = "WRPAR"
                 elif phase == "WRPAR":
+                    if not drv:
+                        errors.append("SWDIO released during write parity")
                     obs["wrpar"] = swdio
                     phase = "WREND"
                 elif phase == "WREND":
                     if not (drv and swdio == 0):
                         errors.append("SWDIO not driven low on the idle cycle after a write")
+                    obs["wrend"] = True
                     phase = "DONE"
-                elif phase == "DONE" and ack != 1 and drv and swdio == 0:
-                    errors.append("SWDIO driven low after a WAIT/FAULT ACK")
+                elif phase == "DONE" and ack != 1 and drv:
+                    errors.append(f"SWDIO driven ({swdio}) after a WAIT/FAULT ACK")
 
         task = cocotb.start_soon(target())
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + tx)
@@ -939,12 +990,13 @@ async def fuzz_swd_master(dut):
                 got = await mw.pop_rx_burst(spi, 0, 1)
                 assert (got[0] >> 5) & 0x7 == ack, f"{ctx}: ACK byte {got}"
                 assert obs["wr"] is None, f"{ctx}: write data sent after a bad ACK"
-                assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01), f"{ctx}: TX FIFO not drained"
+                await _assert_e0_tx_empty(spi)
             elif kind == "rd":
                 got = await mw.pop_rx_burst(spi, 0, 4)
                 assert got == list(data.to_bytes(4, "little")), f"{ctx}: read {got}, target sent {data:#010x}"
                 assert irq == bad_par, f"{ctx}: IRQ={irq} with bad parity={bad_par}"
             else:
+                assert obs["wrend"], f"{ctx}: missing post-write idle-0 cycle"
                 assert obs["wr"] == data and obs["wrpar"] == (bin(data).count("1") & 1), f"{ctx}: wrote {obs}"
                 assert not irq
             assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, f"{ctx}: extra RX bytes"
@@ -996,6 +1048,7 @@ async def fuzz_ps2_rx(dut):
         dut.uart_rx_pin.value = 1
         await ClockCycles(dut.clk, rng.randrange(110, 140) if fault == "cut" else rng.randrange(10, 40))
         if fault is None:
+            assert (await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01) == 0, "spurious IRQ on valid PS/2 frame"
             expected.append(b)
         else:
             assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, f"no IRQ on a {fault} fault"
@@ -1009,6 +1062,7 @@ async def fuzz_ps2_rx(dut):
             assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, "extra RX bytes"
     if expected:
         assert await mw.pop_rx_burst(spi, 0, len(expected)) == expected
+    assert (await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x10) == 0, "extra RX bytes"
     assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
 
 
@@ -1110,7 +1164,7 @@ async def fuzz_manchester_loopback(dut):
         await task
         # independent decode: find the first transition, then read each bit's two half-cells
         first = next(i for i in range(1, len(wave)) if wave[i] != wave[i - 1])
-        start = first - h if wave[first] == 1 else first - h   # first bit's cell starts h before mid-bit
+        start = first - h   # first bit's cell starts h before mid-bit
         bits = []
         for k in range(8 * len(data)):
             c = start + 2 * h * k
@@ -1257,8 +1311,19 @@ async def fuzz_control_plane(dut):
         assert sticky == exp_sticky, f"{ctx}: StickyErr {sticky:#04x}, expected {exp_sticky:#04x}"
         assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) == 0, ctx
         assert int(dut.uo_out.value) & 0x02 == 0, f"{ctx}: host IRQ pin high with nothing pending"
+    # A short seed can go by without one rejected merge, so end with one that has to be refused:
+    # halt, start E1 alone, then ask for merge_01, which would absorb the running E1.
+    for d, want in ((0x00, True), (0x02, True), (0x12, False), (0x00, True)):
+        ok = m.run_merge(d)
+        assert ok == want, f"model: RunMerge 0x{d:02x} accepted={ok}"
+        accepted += ok
+        rejected += not ok
+        await mw.write_cfg(spi, mw.CFG_RUN_MERGE, d)
+        run_wdog = await mw.read_status(spi, mw.STAT_RUN_WDOG)
+        assert run_wdog == sum(b << e for e, b in enumerate(m.run)), f"RunMerge 0x{d:02x}: RunWdog {run_wdog:#04x}"
+        assert (await mw.read_status(spi, mw.STAT_STICKY_ERR) >> 7) == m.wle, f"RunMerge 0x{d:02x}: lock flag"
     dut._log.info(f"RunMerge writes: {accepted} accepted, {rejected} rejected")
-    assert rejected > 0 or mw.IS_GLS or FUZZ_SCALE < 1, "no RunMerge write was ever rejected"
+    assert rejected > 0
 
 
 # --------------------------------------------------------------------------------------------
@@ -1364,12 +1429,13 @@ async def fuzz_can_arbitration(dut):
             ours = can_stuff([0] + [(b >> (7 - k)) & 1 for b in payload for k in range(8)])
             ones = [i for i, b in enumerate(ours) if b == 1 and i >= 1]
             lose_at = rng.choice(ones) if ones and rng.random() < 0.5 else None
-            busy = rng.randrange(0, 60)
+            busy = rng.randrange(1, 60)
+            winner_tail = [rng.randrange(2) for _ in range(len(ours) + 20)]
             await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
             await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0xFF)
             await mw.write_cfg(spi, mw.CFG_CLEAR_IRQ, 0x0F)
             await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + payload)
-            dut.i2c_sda_slave_o.value = 0 if busy else 1
+            dut.i2c_sda_slave_o.value = 0  # hold bus dominant BEFORE write_cfg so E0 genuinely sees busy bus
             log, errors = [], []
             state = {"sof": None, "release": busy, "late": False}
             active = True
@@ -1384,20 +1450,26 @@ async def fuzz_can_arbitration(dut):
                         errors.append("CAN node drove the bus high")
                     if cyc < busy:
                         dut.i2c_sda_slave_o.value = 0
+                        if oe:
+                            errors.append(f"CAN drove bus while dominant busy at cycle {cyc}")
                         continue
                     if state["sof"] is None and oe:
                         state["sof"] = cyc
                     slot = (cyc - state["sof"]) // 12 if state["sof"] is not None else -1
                     if lose_at is not None and slot >= lose_at:
-                        dut.i2c_sda_slave_o.value = 0 if slot == lose_at else rng.randrange(2)
-                        if slot >= lose_at + 2 and oe:
+                        if slot == lose_at:
+                            dut.i2c_sda_slave_o.value = 0
+                        else:
+                            idx = slot - lose_at
+                            dut.i2c_sda_slave_o.value = winner_tail[idx] if idx < len(winner_tail) else 1
+                        if slot >= lose_at + 1 and oe:
                             state["late"] = True
                     else:
                         dut.i2c_sda_slave_o.value = 1
-                    log.append(int(dut.i2c_sda_bus.value))
+                    log.append((int(dut.i2c_sda_bus.value), oe))
 
-            task = cocotb.start_soon(competitor())
             await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
+            task = cocotb.start_soon(competitor())
             await ClockCycles(dut.clk, busy + 160 + 12 * (len(ours) + 20))
             active = False
             await task
@@ -1406,16 +1478,21 @@ async def fuzz_can_arbitration(dut):
             assert not errors, f"{ctx}: {errors[:2]}"
             assert state["sof"] is not None, f"{ctx}: never sent SOF"
             assert state["sof"] - busy >= 144, f"{ctx}: SOF only {state['sof'] - busy} cycles after the bus went idle"
+            start = state["sof"] - busy     # log starts at cycle busy
             if lose_at is None:
-                start = state["sof"] - max(busy, 1)     # log starts at cycle max(busy, 1)
-                wire = [log[start + 12 * i + 6] for i in range(len(ours))]
+                wire = [log[start + 12 * i + 6][0] for i in range(len(ours))]
                 for i in range(len(ours)):
-                    cell = log[start + 12 * i:start + 12 * i + 12]
+                    cell = [b for b, _oe in log[start + 12 * i:start + 12 * i + 12]]
                     assert len(set(cell)) == 1, f"{ctx}: bit {i} not a clean 12-cycle cell {cell}"
                 assert wire == ours, f"{ctx}: wire {wire}, expected {ours}"
+                after = log[start + 12 * len(ours):]
+                assert all(b == 1 and oe == 0 for b, oe in after), f"{ctx}: bus not released after frame end"
             else:
+                if lose_at > 0:
+                    pre_wire = [log[start + 12 * i + 6][0] for i in range(lose_at)]
+                    assert pre_wire == ours[:lose_at], f"{ctx}: pre-loss wire {pre_wire} != {ours[:lose_at]}"
                 assert not state["late"], f"{ctx}: kept driving after losing arbitration"
-                assert await mw.read_status(spi, mw.STAT_FIFO_FLAGS) & 0x01, f"{ctx}: TX FIFO not drained"
+                await _assert_e0_tx_empty(spi)
             assert await mw.read_status(spi, mw.STAT_IRQ_STICKY) & 0x01, f"{ctx}: no IRQ"
             assert await mw.read_status(spi, mw.STAT_ENG0_STATE) == 0, f"{ctx}: not back to idle"
             assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, ctx

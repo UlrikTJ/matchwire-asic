@@ -192,7 +192,10 @@ async def demo_live_hot_swap(dut):
     watching = False
     await gw
     assert no_match == 0, "phase 2: fault injected on a non-matching byte"
-    assert sum(glitches) > 0, "phase 2: no fault injected after the matching byte"
+    g_idx = [i for i, v in enumerate(glitches) if v == 1]
+    assert g_idx == list(range(g_idx[0], g_idx[0] + 6)) and glitches[-1] == 0, (
+        f"phase 2: expected single 6-cycle glitch pulse, got indices {g_idx}"
+    )
     still_streaming("phase 2")
     dut.uio_in.value = 0
     await topup()
@@ -247,6 +250,7 @@ async def demo_live_hot_swap(dut):
         if len(frames) >= len(message):
             break
         await ClockCycles(dut.clk, 4 * BIT)
+    await ClockCycles(dut.clk, 2 * BIT)  # confirm no spurious 331st start bit after final stop bit
     mon.kill()
     assert not errors, errors[:3]
     assert frames == message, f"UART stream corrupted: {len(frames)} frames, first difference at " \

@@ -134,7 +134,7 @@ def morse(unit_cycles, clock_hz=50_000_000):
 # IR RC-6 transmitter (demodulated envelope, mark = 1)
 # --------------------------------------------------------------------------------------------
 
-def pack_marked_bits(bits, first_byte_bits=None):
+def pack_marked_bits(bits):
     """Bits to bytes for programs that run LSB first in sr_eq 7-bit mode with const 0x02: up to 7
     bits per byte, then a 1 as end marker, so the key's rx_ready bit reads 1 on the last bit."""
     out = []
@@ -407,6 +407,8 @@ def _am230x_common(clock_hz):
 def am230x_sensor(clock_hz=50_000_000, min_start_us=560):
     us = clock_hz // 1_000_000
     aux = -(-min_start_us // 70) - 1
+    if not (0 <= aux <= 15):
+        raise ValueError(f"min_start_us={min_start_us} produces aux={aux} outside 4-bit range (0..15)")
     return {
         "banks": {0: am230x_sensor_rules().rules},
         "setup": _am230x_common(clock_hz) + [

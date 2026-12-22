@@ -4,7 +4,7 @@
 
 The bring-up helpers are synchronous (MicroPython-compatible for the Tiny Tapeout DemoBoard),
 so each helper runs in a worker thread whose pin-write callback (`settle_fn`) hands off to a
-cocotb coroutine that advances `dut.clk` by 4 cycles per SPI half-edge (clk/8) and samples
+cocotb coroutine that advances `dut.clk` by 3 cycles per SPI write edge (clk/9 per full bit) and samples
 `dut.uo_out`. Zero mocks: every SPI bit traverses the real HostSpiSlave and MatchWireTop.
 """
 import os
@@ -64,7 +64,7 @@ async def _run_sync(dut, board, fn, half_cycles=3):
     finished = False
     try:
         while True:
-            kind, payload = board._req_q.get()
+            kind, payload = board._req_q.get(timeout=10.0)
             if kind == "DONE":
                 finished = True
                 return payload
@@ -80,6 +80,11 @@ async def _run_sync(dut, board, fn, half_cycles=3):
         if not finished:
             board._resp_q.put(None)
         t.join(timeout=2.0)
+        while not board._req_q.empty():
+            try:
+                board._req_q.get_nowait()
+            except queue.Empty:
+                break
 
 
 async def _reset_and_board(dut):
@@ -115,19 +120,17 @@ async def bringup_end_to_end_checks_and_demos(dut):
     host, transport = await _run_sync(dut, board, lambda: bringup_check(board, clock_hz=50_000_000, settle_fn=board.settle))
     assert transport.read_irq() == 0
 
-    # 2. demo_uart_tx: configure & stream, then verify a clean burst once the pin is routed & idling
+    # 2. demo_uart_tx: attach UART monitor before pushing message so demo_uart_tx's own streaming
+    #    loop is verified byte-for-byte on the wire (after the pin is routed and idling high).
     msg = b"Hi"
     bit_cycles = 10
-    await _run_sync(
-        dut, board,
-        lambda: demo_uart_tx(host, message=msg, baud=5_000_000, clock_hz=50_000_000, bundle=bundle),
-    )
-    await ClockCycles(dut.clk, 260)  # let initial demo message finish and line idle high
-    assert int(dut.uart_tx_pin.value) == 1, "uart_tx_pin not idling high"
     decoded = []
     done = False
 
     async def uart_rx_mon():
+        # Wait until uart_tx_pin actually idles high before decoding (avoid reroute glitch / reset BREAK)
+        while not done and int(dut.uart_tx_pin.value) == 0:
+            await RisingEdge(dut.clk)
         while not done and len(decoded) < len(msg):
             await RisingEdge(dut.clk)
             if int(dut.uart_tx_pin.value) != 0:
@@ -143,7 +146,10 @@ async def bringup_end_to_end_checks_and_demos(dut):
             decoded.append(byte)
 
     done_mon = cocotb.start_soon(uart_rx_mon())
-    await _run_sync(dut, board, lambda: host.push_tx(0, list(msg)))
+    await _run_sync(
+        dut, board,
+        lambda: demo_uart_tx(host, message=msg, baud=5_000_000, clock_hz=50_000_000, bundle=bundle),
+    )
     for _ in range(100):
         if len(decoded) == len(msg):
             break
@@ -151,6 +157,7 @@ async def bringup_end_to_end_checks_and_demos(dut):
     done = True
     await done_mon
     assert bytes(decoded) == msg, f"demo_uart_tx decoded {decoded!r}, expected {msg!r}"
+    assert (board.ui_in.value & 0xF8) == 0x08, f"ui_in[7:3] clobbered: 0x{board.ui_in.value:02x}"
 
     # 3. demo_spi_snoop_fault: open-drain glitch on matching opcode (0xA5), silent on 0x3C
     await _run_sync(
@@ -188,7 +195,10 @@ async def bringup_end_to_end_checks_and_demos(dut):
     await ClockCycles(dut.clk, 30)
     watching = False
     await gw
-    assert sum(glitches) > 0, "no glitch fired on matching byte"
+    g_edges = [i for i, v in enumerate(glitches) if v == 1]
+    assert g_edges == list(range(g_edges[0], g_edges[0] + 5)) and glitches[-1] == 0, (
+        f"expected single 5-cycle glitch pulse (glitch_cycles=4), got indices {g_edges}"
+    )
     dut.uio_in.value = 0
 
     # 4. demo_i2c_bidir_read: talk to cocotbext I2cMemory at fast sim clock (1 MHz -> fast-plus T0=3, T1=4)
@@ -214,12 +224,9 @@ async def bringup_end_to_end_checks_and_demos(dut):
     await _run_sync(dut, board, lambda: host.set_run_merge(run_mask=0))
 
     # 5. demo_eth_fcs32_tx: verify exact Manchester SFD + payload + hardware CRC-32 FCS + TP_IDL
+    #    (let demo_eth_fcs32_tx itself perform all pin routing, cleanup, and FIFO flushing)
     payload = b"MW"
     await _run_sync(dut, board, lambda: host.set_open_drain_mask(0x00))
-    await _run_sync(dut, board, lambda: host.set_run_merge(run_mask=0))
-    await _run_sync(dut, board, lambda: host.route_uo_out(0, 0))
-    await _run_sync(dut, board, lambda: host.route_uo_out(1, 1))
-    await ClockCycles(dut.clk, 4)
     wire = [0xD5] + list(payload) + list(zlib.crc32(payload).to_bytes(4, "little"))
     pairs = []
     rec = True
@@ -246,6 +253,7 @@ async def bringup_end_to_end_checks_and_demos(dut):
                 f"demo_eth_fcs32_tx: byte {bi} bit {k} mismatch at sample {off}"
             )
     tp = start + len(wire) * 8 * 5
-    assert pairs[tp:tp + 12] == [(1, 0)] * 12 and pairs[tp + 12] == (0, 0), "TP_IDL missing"
+    assert pairs[tp:tp + 12] == [(1, 0)] * 12 and all(p == (0, 0) for p in pairs[tp + 12:]), "TP_IDL missing"
+    assert (board.ui_in.value & 0xF8) == 0x08, f"ui_in[7:3] clobbered: 0x{board.ui_in.value:02x}"
     sticky = await _run_sync(dut, board, lambda: host.read_sticky_err())
     assert sticky == 0, f"unexpected sticky error 0x{sticky:02x}"

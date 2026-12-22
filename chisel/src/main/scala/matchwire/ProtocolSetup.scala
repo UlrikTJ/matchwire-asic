@@ -34,25 +34,25 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+      notes = "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode1" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+      notes = "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode2" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+      notes = "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "spi_master_mode3" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "Half an SCLK period is T0 + 1 cycles. Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
+      notes = "Half an SCLK period is T0 + 1 cycles (use T0 >= 3 for full-duplex MISO through the 2-FF synchronizer). Clear msb_first for LSB-first devices. Start the engine before queuing bytes: uo_out pins drive 0 while halted, so CS_N only idles high once the program runs."
     ),
     "i2c_master_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -158,7 +158,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(0),
       msbFirst = Some(true),
-      notes = "const_cfg = own 7-bit address << 1. Needs the open-drain mask on SDA."
+      notes = "const_cfg = own 7-bit address << 1. Set t0 = 4 (SCL hold/release wait). Needs the open-drain mask on SDA. The RX FIFO holds 4 bytes, so pop promptly during multi-byte writes."
     ),
     "spi_snoop_trigger" -> EngineSetup(
       nCfg = Some(7),
@@ -180,7 +180,7 @@ object ProtocolSetup {
       auxCfg = Some(5),
       msbFirst = Some(false),
       constCfg = Some(0x80),
-      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. It watches one line, so the end of packet shows up as a seventh 1; the bits it decodes from the EOP are dropped, not pushed."
+      notes = "const_cfg = 0x80 matches the USB SYNC byte. T0 = bit cell - 1, T1 = bit cell / 2 - 1. Matches the 1-bit EOP from usb_nrzi_stuff_tx; for standard differential USB with a 2-bit SE0 EOP, use usb_ls_dpll_rx."
     ),
     "usb_ls_dpll_rx" -> EngineSetup(
       nCfg = Some(7),
@@ -202,6 +202,7 @@ object ProtocolSetup {
       notes = "T0 = 1, T1 = 2 at 50 MHz (2 + 3 cycle half bits). The TP_IDL pulse at the end of a frame lasts (aux_cfg + 1) x (T1 + 1) cycles: aux_cfg = 4 gives 300 ns."
     ),
     "eth_10baset_nlp" -> EngineSetup(
+      auxCfg = Some(11),
       notes = "T0 and aux_cfg set the pulse period: T0 = 65535 with aux_cfg = 11 gives 15.73 ms at 50 MHz. T1 = 4 gives the 100 ns pulse."
     ),
     "eth_10baset_sfd_rx" -> EngineSetup(
@@ -215,7 +216,7 @@ object ProtocolSetup {
       nCfg = Some(7),
       auxCfg = Some(3),
       msbFirst = Some(true),
-      notes = "aux_cfg = 3 stuffs after five equal bits. Needs the open-drain mask on the bus pin."
+      notes = "aux_cfg = 3 stuffs after five equal bits. One bit lasts T0 + T1 + 2 cycles (Seg1 = T0 + 1 >= 4, Seg2 = T1 + 1 >= 4). Needs the open-drain mask on the bus pin."
     ),
     "swd_master_1x48" -> EngineSetup(
       nCfg = Some(7),
@@ -227,7 +228,7 @@ object ProtocolSetup {
     ),
     "jtag_tap_master" -> EngineSetup(
       msbFirst = Some(false),
-      notes = "Set per scan: n_cfg = bits per scan byte - 1; const_cfg and aux_cfg give the TMS path from Run-Test/Idle (Shift-DR: 0x01 and 2, Shift-IR: 0x03 and 3)."
+      notes = "Use T0 >= 3 and T1 >= 1. Set per scan: n_cfg = bits per scan byte - 1; const_cfg and aux_cfg give the TMS path from Run-Test/Idle (Shift-DR: 0x01 and 2, Shift-IR: 0x03 and 3)."
     ),
     "eth_10baset_fcs32_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -235,7 +236,7 @@ object ProtocolSetup {
       msbFirst = Some(false),
       constCfg = Some(0xd5),
       crcCtrl = Some(0x0b),
-      notes = "Uses the CRC-32 that only E0 has, so run it on E0. T0 = 1, T1 = 2."
+      notes = "Uses the CRC-32 that only E0 has, so run it on E0. T0 = 1, T1 = 2. Sends SFD (0xD5) directly without a 7-byte 0x55 preamble; aux_cfg = 3 gives a 240 ns TP_IDL."
     ),
     "modbus_crc16_tx" -> EngineSetup(
       nCfg = Some(7),
@@ -256,7 +257,7 @@ object ProtocolSetup {
     ),
     "photonic_dt_primary" -> EngineSetup(
       tsCapture = true,
-      notes = "Run on E0 with photonic_dt_secondary on E1."
+      notes = "Run on E0 with photonic_dt_secondary on E1. T0 sets the coincidence window (cycles), T1 sets the outA strobe width (T1 + 1 cycles); fires outA and Ev0 for every pair with |dT| <= T0."
     ),
     "photonic_dt_secondary" -> EngineSetup(
       tsCapture = true,

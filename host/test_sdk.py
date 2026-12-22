@@ -26,7 +26,6 @@ from host.matchwire_sdk import (
     uart_tx_rules,
 )
 from host.tt_rp2040_bringup import (
-    DemoBoardSpiTransport,
     MachineSpiTransport,
     bringup_check,
     demo_eth_fcs32_tx,
@@ -334,7 +333,7 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "modbus_crc16_tx": 12,
         "usb_ls_data_crc16_tx": 24,
         "swd_master_1x48": 48,
-        "photonic_dt_primary": 7,
+        "photonic_dt_primary": 11,
         "photonic_dt_secondary": 2,
     }
     assert set(bundle["protocols"].keys()) == set(expected_counts.keys())
@@ -364,10 +363,15 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
             "n_cfg", "aux_cfg", "msb_first", "const_cfg", "crc_poly", "crc_ctrl", "ts_capture", "notes",
         }
 
-    # Cross-language bit-exact check across 47 rules shared with Python SDK
+    # Cross-language bit-exact check across 58 rules shared with Python SDK
     assert extract_protocol_rules(bundle, "uart_tx")[0] == uart_tx_rules()
     assert extract_protocol_rules(bundle, "spi_master_mode0")[0] == spi_mode0_rules()
     assert extract_protocol_rules(bundle, "i2c_master_bidir_1x48")[0] == i2c_master_bidir_1x48_rules()
+    # USB RX programs must enable sr_eq_mode (SYNC == 0x80 check) alongside nrzi_rx_mode
+    for pid in ("usb_nrzi_unstuff_rx", "usb_ls_dpll_rx"):
+        assert bundle["protocols"][pid]["sr_eq_mode"] is True
+        assert bundle["protocols"][pid]["nrzi_rx_mode"] is True
+    assert bundle["protocols"]["photonic_dt_primary"]["rule_count"] == 11
 
 
 def _bundle_or_skip():
@@ -602,7 +606,7 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     assert transport.read_irq() == 0
 
     demo_uart_tx(host, message=b"OK", baud=1_000_000, clock_hz=10_000_000)
-    # One byte per tx_ready poll (never overflow the 4-deep TX FIFO)
+    # One byte per tx_ready poll (never overflow the 8-deep E0 TX FIFO)
     assert [SpiCmd.PUSH_TX, 0x00, ord("O")] in tt.transactions
     assert [SpiCmd.PUSH_TX, 0x00, ord("K")] in tt.transactions
 
@@ -722,10 +726,35 @@ def test_rp2040_demoboard_spi_transport_and_bringup():
     ] in tt.transactions
 
     demo_eth_fcs32_tx(host, bundle, payload=b"AB")
+    assert [SpiCmd.WRITE_CFG, CfgAddr.FLUSH_FIFO, 0x11] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 14] in tt.transactions
+    assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x00] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_CTRL, 0x0B] in tt.transactions
     assert all(tx[1] != CfgAddr.CRC_POLY_LO for tx in tt.transactions if tx[0] == SpiCmd.WRITE_CFG)
     assert [SpiCmd.PUSH_TX, 0x00, ord("A"), ord("B")] in tt.transactions
     assert [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x11] in tt.transactions
+
+    # Sequential demo transition: demo_spi_snoop_fault must release uio[0..1] BEFORE clearing OD_MASK
+    # and restore E1 OFF_EV_PIN_SEL to (13, 13) so evBus[0] is selected.
+    tt.transactions.clear()
+    demo_spi_snoop_fault(host, bundle, glitch_pin=2)
+    rel_idx = tt.transactions.index([SpiCmd.WRITE_CFG, CfgAddr.UIO_OUT_SEL0, 14])
+    od_idx = tt.transactions.index([SpiCmd.WRITE_CFG, CfgAddr.OD_MASK, 0x04])
+    assert rel_idx < od_idx
+    assert [SpiCmd.WRITE_CFG, CfgAddr.eng(1, CfgAddr.OFF_EV_PIN_SEL), 0xDD] in tt.transactions
+
+    # Upper-bank blanking: loading a 1-rule 2-bank protocol must blank bank 1 (slots 16..27) too
+    tt.transactions.clear()
+    host.load_verified_protocol(0, bundle, "i2c_target_slave")
+    commits = [tx[1] for tx in tt.transactions if tx[0] == SpiCmd.COMMIT_RULE]
+    assert (1 << 4) in commits and ((1 << 4) | 11) in commits
+
+    # Validation guards in SDK
+    from host.matchwire_sdk import decode_rule_hex
+    with pytest.raises(ValueError):
+        decode_rule_hex("-1" + "0" * 16)
+    with pytest.raises(ValueError):
+        host.apply_verified_setup(1, {"setup": {"crc_ctrl": 0x0B}})
 
     # Invalid read_len outside 4-bit aux_cfg (1..15) must fail fast instead of wrapping/hanging
     with pytest.raises(ValueError):
@@ -961,3 +990,37 @@ def test_timing_helpers_match_measured_formulas():
 
     w = mt.ws2812b(50e6)
     assert (w["T0"], w["T1"]) == (39, 19) and w["ok"]
+    assert mt.ws2812b(1e6)["T1"] >= 0 and not mt.ws2812b(1e6)["ok"]
+    assert not mt.ws2812b(3e6)["ok"]  # T0L = 0.667 us < 0.70 us
+
+    # Exact integer ns math avoids IEEE 754 rejection of optimal T0 at 20 MHz / 40 MHz
+    assert mt.i2c_master(20e6, "fast")["T0"] == 12
+    assert mt.i2c_master(40e6, "fast")["T0"] == 25
+
+    # Custom max_scl_hz cap (used by _pick_i2c_timers)
+    assert mt.i2c_master(50e6, "fast", max_scl_hz=200e3)["scl_hz"] <= 200e3 + 1e-6
+    assert mt.i2c_master(50e6, "standard", max_scl_hz=50e3)["scl_hz"] <= 50e3 + 1e-6
+    import host.tt_rp2040_bringup as br
+    t0_200, t1_200 = br._pick_i2c_timers(50_000_000, 200_000)
+    assert 50_000_000 / (3 * (t0_200 + 1) + (t1_200 + 1)) <= 200_000 + 1e-6
+    t0_50, t1_50 = br._pick_i2c_timers(50_000_000, 50_000)
+    assert 50_000_000 / (3 * (t0_50 + 1) + (t1_50 + 1)) <= 50_000 + 1e-6
+    orig = br._i2c_master_timing
+    try:
+        br._i2c_master_timing = None
+        assert br._pick_i2c_timers(50_000_000, 200_000) == (t0_200, t1_200)
+        assert br._pick_i2c_timers(50_000_000, 50_000) == (t0_50, t1_50)
+    finally:
+        br._i2c_master_timing = orig
+
+    # 16-bit timer overflow and non-positive input guards
+    for fn in (
+        lambda: mt.uart(50e6, 300),
+        lambda: mt.spi_master(50e6, 100),
+        lambda: mt.spi_master(50e6, -1e6),
+        lambda: mt.i2c_master(0, "fast"),
+        lambda: mt.i2c_master(30e9, "standard"),  # T0 > 65535
+        lambda: mt.ws2812b(0),
+    ):
+        with pytest.raises(ValueError):
+            fn()

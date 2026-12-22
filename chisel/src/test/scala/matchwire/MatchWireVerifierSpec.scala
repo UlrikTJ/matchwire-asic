@@ -305,5 +305,39 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
         setup.crcCtrl.forall(v => v >= 0 && v <= 0x0f) should be (true)
       }
     }
+    for (id <- Seq("usb_nrzi_unstuff_rx", "usb_ls_dpll_rx")) {
+      val entry = ProtocolCatalog.all.find(_.id == id).get
+      entry.srEqMode should be (true)
+      entry.nrziRxMode should be (true)
+    }
+  }
+
+  it should "detect multi-hop, sameBit, and nrziRxMode LoadAuxCfg 2-FF self-readback hazards" in {
+    // 1. Multi-hop (< 4 cycles across an intermediate Hold state with no timer wait)
+    val multiHop = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.HiZ), name = "release"),
+      Rule(Key(state = Some(1)), Act(2), name = "hop"),
+      Rule(Key(state = Some(2), inA = Some(1)), Act(0), name = "read_early")
+    )
+    val rHop = MatchWireVerifier.verify(multiHop, VerifyConfig(12, bidirPinA = true))
+    rHop.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
+
+    // 2. sameBit (Key[16]) readback with phaseKeyMode = false
+    val sameBitRules = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.HiZ), name = "release"),
+      Rule(Key(state = Some(1), sameBit = Some(1)), Act(0), name = "read_same")
+    )
+    val rSame = MatchWireVerifier.verify(sameBitRules, VerifyConfig(12, bidirPinA = true, phaseKeyMode = false))
+    rSame.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
+    val rPhase = MatchWireVerifier.verify(sameBitRules, VerifyConfig(12, bidirPinA = true, phaseKeyMode = true))
+    rPhase.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (false)
+
+    // 3. nrziRxMode + AuxOp.LoadAuxCfg snapshots inA into lastSampledBit
+    val nrziAuxRules = Seq(
+      Rule(Key(state = Some(0), txValid = Some(1)), Act(1, outA = OutOp.HiZ), name = "release"),
+      Rule(Key(state = Some(1)), Act(0, aux = AuxOp.LoadAuxCfg), name = "seed_last")
+    )
+    val rNrzi = MatchWireVerifier.verify(nrziAuxRules, VerifyConfig(12, bidirPinA = true, nrziRxMode = true))
+    rNrzi.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
   }
 }

@@ -31,7 +31,9 @@ object MatchWireVerifier {
     bidirPinB:           Boolean = false,
     openDrainA:          Boolean = false,
     openDrainB:          Boolean = false,
-    odMaskEnabled:       Boolean = false
+    odMaskEnabled:       Boolean = false,
+    phaseKeyMode:        Boolean = false,
+    nrziRxMode:          Boolean = false
   )
 
   case class VerifyReport(
@@ -264,38 +266,96 @@ object MatchWireVerifier {
       }
     }
 
+    // LiveKey bit positions (20-bit)
+    val BitSameBit = 16
+
     // Bidirectional 2-FF self-readback hazard check (3-cycle pad round-trip)
-    def hasChannelCheck(mask: Int, levelBit: Int, riseBit: Int, fallBit: Int): Boolean = {
-      val chMask = (1 << levelBit) | (1 << riseBit) | (1 << fallBit)
+    def hasChannelCheck(mask: Int, levelBit: Int, riseBit: Int, fallBit: Int, checkSameBit: Boolean): Boolean = {
+      val chMask = (1 << levelBit) | (1 << riseBit) | (1 << fallBit) | (if (checkSameBit) (1 << BitSameBit) else 0)
       (mask & chMask) != 0
     }
     def requiresTimerZero(v: Int, m: Int): Boolean = {
       ((m >> 11) & 1) != 0 && ((v >> 11) & 1) == 1
     }
 
-    // Datapath consumers of the synchronized inA level (not visible in the match key)
-    def readsInADatapath(a: Act): Boolean =
-      a.sr == SrOp.Shift || a.crc == CrcOp.StepInA || a.outA == OutOp.DriveInA || a.outB == OutOp.DriveInA
+    // Datapath consumers of the synchronized inA level (not visible in the match key).
+    // A rule shifting sr while driving outA directly from sr (and not pushing RX) is a pure TX shift-out.
+    def readsInADatapath(a: Act): Boolean = {
+      val shiftReadsInA = a.sr == SrOp.Shift &&
+        ((a.outA != OutOp.DriveSrBit && a.outA != OutOp.DriveInvSr) ||
+          a.fifo == FifoOp.PushRx || a.fifo == FifoOp.PopAndPush)
+      shiftReadsInA || a.crc == CrcOp.StepInA || a.outA == OutOp.DriveInA || a.outB == OutOp.DriveInA ||
+        (cfg.nrziRxMode && a.aux == AuxOp.LoadAuxCfg)
+    }
 
-    def checkBidirChannel(chName: String, getOutOp: Act => Int, levelBit: Int, riseBit: Int, fallBit: Int, datapathReads: Act => Boolean): Unit = {
+    def timerCyclesFor(timerOp: Int): Option[Int] = timerOp match {
+      case TimerOp.LoadT0 => cfg.t0.map(_ + 1)
+      case TimerOp.LoadT1 => cfg.t1.map(_ + 1)
+      case _              => None
+    }
+
+    def checkBidirChannel(
+      chName: String,
+      getOutOp: Act => Int,
+      levelBit: Int,
+      riseBit: Int,
+      fallBit: Int,
+      checkSameBit: Boolean,
+      datapathReads: Act => Boolean
+    ): Unit = {
       for (pr <- parsed if reachable.contains(pr.rule.act.nextState) && getOutOp(pr.rule.act) != OutOp.Hold) {
-        val ns = pr.rule.act.nextState
-        val reloadedTimer = pr.rule.act.timer == TimerOp.LoadT0 || pr.rule.act.timer == TimerOp.LoadT1
-        val timerWaitOpt: Option[Int] = pr.rule.act.timer match {
-          case TimerOp.LoadT0 => cfg.t0.map(_ + 1)
-          case TimerOp.LoadT1 => cfg.t1.map(_ + 1)
-          case _              => None
-        }
-        for (nr <- parsed if nr.cubeOpt.exists(_.matchesState(ns))) {
-          nr.cubeOpt.foreach { nc =>
-            if (hasChannelCheck(nc.m, levelBit, riseBit, fallBit) || datapathReads(nr.rule.act)) {
+        val startState = pr.rule.act.nextState
+        val initReloaded = pr.rule.act.timer == TimerOp.LoadT0 || pr.rule.act.timer == TimerOp.LoadT1
+        val initTimerOpt = timerCyclesFor(pr.rule.act.timer)
+        // Bounded multi-hop DFS/BFS: state -> best (lowest) elapsed cycles seen so far, up to < 4 cycles
+        // Queue entries: (state, elapsedCycles, timerLoaded, timerTotalOpt)
+        val queue = mutable.Queue[(Int, Int, Boolean, Option[Int])]()
+        val seen  = mutable.HashMap[(Int, Boolean, Option[Int]), Int]()
+        val initKey = (startState, initReloaded, initTimerOpt)
+        seen(initKey) = 1
+        queue.enqueue((startState, 1, initReloaded, initTimerOpt))
+
+        while (queue.nonEmpty) {
+          val (curState, elapsed, timerLoaded, timerTotalOpt) = queue.dequeue()
+          for (nr <- parsed if nr.cubeOpt.exists(_.matchesState(curState))) {
+            nr.cubeOpt.foreach { nc =>
               val gated = requiresTimerZero(nc.v, nc.m)
-              if (!gated || !reloadedTimer) {
-                warnings += s"Bidirectional 2-FF self-readback hazard on $chName: ${labelRule(pr.origIdx, pr.rule)} modifies $chName and enters state $ns where ${labelRule(nr.origIdx, nr.rule)} reads $chName without reloading timer and waiting on timerZero=1."
-              } else {
-                timerWaitOpt.foreach { cycles =>
-                  if (cycles < 4) {
-                    warnings += s"Short setup delay ($cycles cycles < 4) after modifying $chName in ${labelRule(pr.origIdx, pr.rule)} before ${labelRule(nr.origIdx, nr.rule)} reads $chName."
+              val effElapsed =
+                if (gated && timerLoaded) timerTotalOpt.map(t => math.max(elapsed, t))
+                else Some(elapsed)
+
+              if (hasChannelCheck(nc.m, levelBit, riseBit, fallBit, checkSameBit) || datapathReads(nr.rule.act)) {
+                if (!gated || !timerLoaded) {
+                  if (elapsed < 4) {
+                    warnings += s"Bidirectional 2-FF self-readback hazard on $chName: ${labelRule(pr.origIdx, pr.rule)} modifies $chName and enters state $curState where ${labelRule(nr.origIdx, nr.rule)} reads $chName without reloading timer and waiting on timerZero=1."
+                  }
+                } else {
+                  effElapsed.foreach { cycles =>
+                    if (cycles < 4) {
+                      warnings += s"Short setup delay ($cycles cycles < 4) after modifying $chName in ${labelRule(pr.origIdx, pr.rule)} before ${labelRule(nr.origIdx, nr.rule)} reads $chName."
+                    }
+                  }
+                }
+              }
+
+              // Propagate further only if the channel wasn't overwritten and minimum elapsed stays < 4.
+              // If a timer wait occurred with unknown t0/t1 (effElapsed == None), stop extending that path.
+              if (getOutOp(nr.rule.act) == OutOp.Hold) {
+                effElapsed.foreach { cur =>
+                  val stepElapsed = cur + 1
+                  if (stepElapsed < 4) {
+                    val nrReloads = nr.rule.act.timer == TimerOp.LoadT0 || nr.rule.act.timer == TimerOp.LoadT1
+                    val nextLoaded = nrReloads || (timerLoaded && !gated)
+                    val nextTotal  =
+                      if (nrReloads) timerCyclesFor(nr.rule.act.timer)
+                      else if (timerLoaded && !gated) timerTotalOpt
+                      else None
+                    val nextState = nr.rule.act.nextState
+                    val nextKey = (nextState, nextLoaded, nextTotal)
+                    if (seen.getOrElse(nextKey, Int.MaxValue) > stepElapsed) {
+                      seen(nextKey) = stepElapsed
+                      queue.enqueue((nextState, stepElapsed, nextLoaded, nextTotal))
+                    }
                   }
                 }
               }
@@ -306,10 +366,10 @@ object MatchWireVerifier {
     }
 
     if (cfg.bidirPinA) {
-      checkBidirChannel("outA/inA", _.outA, BitInA, BitInARise, BitInAFall, readsInADatapath)
+      checkBidirChannel("outA/inA", _.outA, BitInA, BitInARise, BitInAFall, checkSameBit = !cfg.phaseKeyMode, readsInADatapath)
     }
     if (cfg.bidirPinB) {
-      checkBidirChannel("outB/inB", _.outB, BitInB, BitInBRise, BitInBFall, _ => false)
+      checkBidirChannel("outB/inB", _.outB, BitInB, BitInBRise, BitInBFall, checkSameBit = false, _ => false)
     }
 
     // Open-drain protection check when driving push-pull HIGH/TOGGLE/SR/InA without od_mask
@@ -375,7 +435,7 @@ object ProtocolCatalog {
       "I2C Master TX (2x24 Open-Drain)",
       2,
       Protocols.i2cMasterTxRules(),
-      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true),
+      VerifyConfig(24, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true, phaseKeyMode = true),
       phaseKeyMode = true
     ),
     ProtocolEntry("photonic_coincidence", "Photonic Coincidence Strobe", 1, Protocols.photonicCoincidenceRules(), VerifyConfig(12)),
@@ -388,7 +448,7 @@ object ProtocolCatalog {
       Protocols.oneWireMasterTxRules(),
       VerifyConfig(12, t0 = Some(299), t1 = Some(3499), bidirPinA = true, openDrainA = true, odMaskEnabled = true)
     ),
-    ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12), phaseKeyMode = true),
+    ProtocolEntry("ps2_rx", "PS/2 Async External-Clock RX", 1, Protocols.ps2RxRules(), VerifyConfig(12, phaseKeyMode = true), phaseKeyMode = true),
     ProtocolEntry("usb_nrzi_stuff_tx", "USB-LS NRZI + Bit-Stuff (2x24)", 2, Protocols.usbNrziStuffTxRules(), VerifyConfig(24)),
     ProtocolEntry("photonic_timestamp", "Photonic Coincidence + Timestamp", 1, Protocols.photonicTimestampRules(), VerifyConfig(12)),
     ProtocolEntry("framed_crc16_tx", "Framed CRC-16 Packet TX (2x24)", 2, Protocols.framedCrc16Tx2x24Rules(), VerifyConfig(24)),
@@ -397,7 +457,7 @@ object ProtocolCatalog {
       "I2C Bidir Master W/R+RS (1x48)",
       4,
       Protocols.i2cMasterBidir1x48Rules(),
-      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true),
+      VerifyConfig(48, t0 = Some(4), t1 = Some(4), bidirPinA = true, bidirPinB = true, openDrainA = true, openDrainB = true, odMaskEnabled = true, phaseKeyMode = true),
       phaseKeyMode = true
     ),
     ProtocolEntry("i2s_stereo_tx", "Left-Justified I2S Stereo TX", 1, Protocols.i2sStereoTxRules(), VerifyConfig(12)),
@@ -419,8 +479,8 @@ object ProtocolCatalog {
     ProtocolEntry("spi_snoop_trigger", "SPI Bus Snooper + Match Trigger", 1, Protocols.spiSnoopTriggerRules(), VerifyConfig(12), srEqMode = true),
     ProtocolEntry("fault_injector", "Event-Triggered Fault Injector", 1, Protocols.faultInjectorRules(), VerifyConfig(12, openDrainA = true, odMaskEnabled = true)),
     ProtocolEntry("manchester_rx", "IEEE 802.3 Manchester RX", 1, Protocols.manchesterRxRules(), VerifyConfig(12)),
-    ProtocolEntry("usb_nrzi_unstuff_rx", "USB-LS NRZI + Bit-Unstuff RX (2x24)", 2, Protocols.usbNrziUnstuffRx2x24Rules(), VerifyConfig(24), nrziRxMode = true),
-    ProtocolEntry("usb_ls_dpll_rx", "USB-LS Differential DPLL RX (2x24)", 2, Protocols.usbLsDpllRx2x24Rules(), VerifyConfig(24), nrziRxMode = true),
+    ProtocolEntry("usb_nrzi_unstuff_rx", "USB-LS NRZI + Bit-Unstuff RX (2x24)", 2, Protocols.usbNrziUnstuffRx2x24Rules(), VerifyConfig(24, nrziRxMode = true), srEqMode = true, nrziRxMode = true),
+    ProtocolEntry("usb_ls_dpll_rx", "USB-LS Differential DPLL RX (2x24)", 2, Protocols.usbLsDpllRx2x24Rules(), VerifyConfig(24, nrziRxMode = true), srEqMode = true, nrziRxMode = true),
     ProtocolEntry("usb_ls_diff_tx", "USB-LS Differential Event TX (2x24)", 2, Protocols.usbLsDiffTx2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("eth_10baset_tx", "10BASE-T Ethernet 2+3 TX", 1, Protocols.eth10BaseTTxRules(), VerifyConfig(12)),
     ProtocolEntry("eth_10baset_nlp", "10BASE-T Ethernet 16ms NLP", 1, Protocols.eth10BaseTNlpRules(), VerifyConfig(12)),
@@ -430,7 +490,7 @@ object ProtocolCatalog {
       "CAN 2.0A Open-Drain TX + Arb (1x48)",
       4,
       Protocols.can20aTxArb1x48Rules(),
-      VerifyConfig(48, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true),
+      VerifyConfig(48, t0 = Some(7), t1 = Some(3), bidirPinA = true, openDrainA = true, odMaskEnabled = true, nrziRxMode = true),
       nrziRxMode = true
     ),
     ProtocolEntry(
@@ -438,13 +498,13 @@ object ProtocolCatalog {
       "ARM SWD ADIv5 Master (1x48)",
       4,
       Protocols.swdMaster1x48Rules(),
-      VerifyConfig(48, t0 = Some(4), bidirPinA = true),
+      VerifyConfig(48, t0 = Some(4), bidirPinA = true, phaseKeyMode = true),
       phaseKeyMode = true
     ),
     ProtocolEntry("jtag_tap_master", "IEEE 1149.1 JTAG TAP Master (2x24)", 2, Protocols.jtagTapMaster2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("eth_10baset_fcs32_tx", "10BASE-T Ethernet + FCS-32 TX (2x24)", 2, Protocols.eth10BaseTFcs32Tx2x24Rules(), VerifyConfig(24)),
     ProtocolEntry("modbus_crc16_tx", "Modbus RTU UART + CRC-16 TX", 1, Protocols.modbusCrc16TxRules(), VerifyConfig(12)),
-    ProtocolEntry("usb_ls_data_crc16_tx", "USB-LS DATA0 + CRC-16 TX (2x24)", 2, Protocols.usbLsDataCrc16Tx2x24Rules(), VerifyConfig(24), phaseKeyMode = true),
+    ProtocolEntry("usb_ls_data_crc16_tx", "USB-LS DATA0 + CRC-16 TX (2x24)", 2, Protocols.usbLsDataCrc16Tx2x24Rules(), VerifyConfig(24, phaseKeyMode = true), phaseKeyMode = true),
     ProtocolEntry("photonic_dt_primary", "Photonic Zero-Deadtime dT Primary (E0)", 1, Protocols.photonicDtPrimaryRules(), VerifyConfig(12)),
     ProtocolEntry("photonic_dt_secondary", "Photonic Zero-Deadtime dT Secondary (E1)", 1, Protocols.photonicDtSecondaryRules(), VerifyConfig(12))
   )

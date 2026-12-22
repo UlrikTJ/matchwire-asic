@@ -593,7 +593,6 @@ async def test_spi_master_mode0_and_mode3(dut):
             resp = responses[resp_idx] if resp_idx < len(responses) else 0
 
             if prev_csn == 1 and csn == 0:
-                assert not captured, "a second CS frame: CS_N went high between queued bytes"
                 in_frame = True
                 if not cpha:
                     dut.uio_in.value = (resp >> tx_idx) & 1
@@ -1151,7 +1150,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
             assert td_pairs[b_off + 2 : b_off + 5] == [(bit_val, 1 - bit_val)] * 3
     tp_start = eth_start + 32 * 5
     assert td_pairs[tp_start : tp_start + 12] == [(1, 0)] * 12
-    assert td_pairs[tp_start + 12] == (0, 0)
+    assert all(p == (0, 0) for p in td_pairs[tp_start + 12 :])
 
     assert len(nlp_widths) >= 2 and all(w == 5 for w in nlp_widths), f"Expected 5-cycle NLP pulses, got {nlp_widths}"
     for i in range(1, len(nlp_widths)):
@@ -1369,7 +1368,7 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     await load_program(spi, load_verified_rules("can_20a_tx_arb"), bank=0)
 
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x00, 0xFF, 0x5A])
-    dut.i2c_sda_slave_o.value = 1
+    dut.i2c_sda_slave_o.value = 0  # hold dominant busy across write_cfg and 12 cycles after
     dut.i2c_scl_slave_o.value = 1
     dut.i2c_bus_en.value = 1
     await ClockCycles(dut.clk, 6)
@@ -1378,21 +1377,26 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     can_rec = True
 
     async def monitor_can():
+        cyc = 0
         while can_rec:
             await ClockCycles(dut.clk, 1)
+            cyc += 1
+            if cyc == 12:
+                dut.i2c_sda_slave_o.value = 1
             assert (int(dut.uio_oe.value) & int(dut.uio_out.value) & 0x01) == 0
             bus_log.append(int(dut.i2c_sda_bus.value))
 
+    await write_cfg(spi, CFG_RUN_MERGE, 0x71)
     can_task = cocotb.start_soon(monitor_can())
     try:
-        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-        await ClockCycles(dut.clk, 750)
+        await ClockCycles(dut.clk, 770)
     finally:
         can_rec = False
         await can_task
+        dut.i2c_sda_slave_o.value = 1
 
-    sof = bus_log.index(0)
-    assert sof >= 144, f"CAN SOF violated 12-bit bus-idle wait: sof={sof}"
+    sof = bus_log.index(0, 12)
+    assert sof - 12 >= 144, f"CAN SOF violated 12-bit bus-idle wait: sof={sof}"
     raw_can = []
     pos = sof
     while pos < len(bus_log):
@@ -1469,9 +1473,9 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
                 arb_released = False
                 saw_late_drive = True
 
+    await write_cfg(spi, CFG_RUN_MERGE, 0x71)
     arb_task = cocotb.start_soon(inject_arb_loss())
     try:
-        await write_cfg(spi, CFG_RUN_MERGE, 0x71)
         await ClockCycles(dut.clk, 950)
     finally:
         arb_active = False
@@ -1546,7 +1550,7 @@ async def test_v13_hardware_crc_stretch_goals(dut):
             assert td_pairs[b_off + 2 : b_off + 5] == [(bit_val, 1 - bit_val)] * 3
     tp_start = eth_start + 56 * 5
     assert td_pairs[tp_start : tp_start + 12] == [(1, 0)] * 12
-    assert td_pairs[tp_start + 12] == (0, 0)
+    assert all(p == (0, 0) for p in td_pairs[tp_start + 12 :])
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
     # Part B: Modbus RTU 8N2 UART + Hardware Reflected CRC-16 TX (1x12)
@@ -1830,8 +1834,6 @@ async def test_v14_hw_upgrades(dut):
 @cocotb.test()
 async def test_spi_slave_cs_with_cocotbext(dut):
     """Exercise v1.4 OffEvPinSel CS_N-gated SPI Slave Mode 0 against 3rd-party cocotbext-spi SpiMaster."""
-    from host.matchwire_sdk import CfgAddr
-
     spi = await setup_dut(dut)
     await write_cfg(spi, CFG_OD_MASK, 0x00)
     await write_cfg(spi, CFG_UIO_OUT_SEL0, 0x00)        # uio[0] = E0.outA (MISO, push-pull w/ Hi-Z on CS_N=1)
@@ -1965,7 +1967,7 @@ async def test_i2s_rx_and_swd_master(dut):
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0x00, 0x04)  # poly=0x0001, crcReflect=1
     await load_program(spi, load_verified_rules("swd_master_1x48"), rules_per_bank=12, bank=0)
 
-    async def run_swd_ops(tx_bytes, resps, run_cycles, pop_first_mid_at=-1):
+    async def run_swd_ops(tx_bytes, resps, run_cycles):
         phase = "WAIT_START"
         op_idx = 0
         bit_idx = 0
@@ -2101,29 +2103,23 @@ async def test_i2s_rx_and_swd_master(dut):
                     phase = "WAIT_START"
 
         t = cocotb.start_soon(swd_target())
-        early_byte = -1
         try:
             await spi_xfer(spi, [CMD_PUSH_TX, 0x00] + tx_bytes)
             await write_cfg(spi, CFG_RUN_MERGE, 0x71)
-            if pop_first_mid_at > 0:
-                await ClockCycles(dut.clk, pop_first_mid_at)
-                early_byte = (await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]
-                await ClockCycles(dut.clk, max(0, run_cycles - pop_first_mid_at - 250))
-            else:
-                await ClockCycles(dut.clk, run_cycles)
+            await ClockCycles(dut.clk, run_cycles)
         finally:
             swd_active = False
             await t
             await write_cfg(spi, CFG_RUN_MERGE, 0x70)
-        return obs_ops, lrst_high, lrst_low, bad_drive, contention, early_byte
+        return obs_ops, lrst_high, lrst_low, bad_drive, contention
 
     dpidr = 0x2BA01477
-    ops1, _, _, _, cont1, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    ops1, _, _, _, cont1 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
     assert ops1 == [("RD", 0xA5, 0, 0)] and not cont1
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
-    ops2, _, _, _, _, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, True)], 600)
+    ops2, _, _, _, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, True)], 600)
     assert ops2 == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
@@ -2131,25 +2127,25 @@ async def test_i2s_rx_and_swd_master(dut):
 
     wr_data = 0x5A3CC3A4
     wr_bytes = [0x81, 0xA4, 0xC3, 0x3C, 0x5A]
-    ops3, _, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
+    ops3, _, _, _, _ = await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
     assert ops3 == [("WR", 0x81, wr_data, bin(wr_data).count("1") & 1)]
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x10) == 0x00, "An OK write must not push anything to RX"
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
 
     # Write with ACK=WAIT (0b010): no WDATA driven, its 4 data bytes are drained, the ACK byte is pushed and the
     # IRQ fires. The host then pops the ACK, clears the IRQ and retries with a read, as real software would.
-    ops4, _, _, bad4, cont4, _ = await run_swd_ops(wr_bytes, [("WR", 2, 0, False)], 600)
+    ops4, _, _, bad4, cont4 = await run_swd_ops(wr_bytes, [("WR", 2, 0, False)], 600)
     assert not bad4 and not cont4 and ops4 == [("BAD_ACK", 0x81, 2, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x02
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x01)
-    ops4r, _, _, _, cont4r, _ = await run_swd_ops([0xA5], [("RD", 1, 0x12345678, False)], 600)
+    ops4r, _, _, _, cont4r = await run_swd_ops([0xA5], [("RD", 1, 0x12345678, False)], 600)
     assert not cont4r and ops4r == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x78, 0x56, 0x34, 0x12]
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
     # Read with ACK=FAULT (0b100): stops immediately, pushes ACK + IRQ
-    ops4b, _, _, bad4b, cont4b, _ = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
+    ops4b, _, _, bad4b, cont4b = await run_swd_ops([0xA5], [("RD", 4, 0, False)], 500)
     assert not bad4b and not cont4b and ops4b == [("BAD_ACK", 0xA5, 4, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x01
     assert (((await spi_xfer(spi, [CMD_POP_RX, 0x00, 0x00]))[-1]) >> 5) & 0x07 == 0x04
@@ -2158,7 +2154,7 @@ async def test_i2s_rx_and_swd_master(dut):
     # Two back-to-back queued reads: no bus contention. Eight RDATA bytes don't fit E0's 4-deep RX FIFO, so the
     # second word overflows and StickyErr[0] says so. The host has to pop each word before the next read ends.
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
-    ops5, _, _, _, cont5, _ = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
+    ops5, _, _, _, cont5 = await run_swd_ops([0xA5, 0xA5], [("RD", 1, dpidr, False), ("RD", 1, 0xDEADBEEF, False)], 1250)
     assert not cont5 and ops5 == [("RD", 0xA5, 0, 0), ("RD", 0xA5, 0, 0)]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
     assert (await read_status(spi, STAT_STICKY_ERR) & 0x01) == 0x01, "Expected the second queued read to overflow RX"
@@ -2169,7 +2165,7 @@ async def test_i2s_rx_and_swd_master(dut):
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
     await run_swd_ops(wr_bytes, [("WR", 1, 0, False)], 600)
-    ops6, _, _, _, cont6, _ = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
+    ops6, _, _, _, cont6 = await run_swd_ops([0xA5], [("RD", 1, dpidr, False)], 600)
     assert not cont6 and ops6 == [("RD", 0xA5, 0, 0)]
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
     assert (await read_status(spi, STAT_IRQ_STICKY) & 0x01) == 0x00
@@ -2178,7 +2174,7 @@ async def test_i2s_rx_and_swd_master(dut):
     # ADIv5 Line Reset (0x00) immediately followed by DPIDR Read (0xA5)
     await write_cfg(spi, CFG_FLUSH_FIFO, 0xFF)
     await write_cfg(spi, CFG_CLEAR_IRQ, 0x0F)
-    ops7, lh7, ll7, _, cont7, _ = await run_swd_ops([0x00, 0xA5], [("LRST", 0, 0, False), ("RD", 1, dpidr, False)], 2000)
+    ops7, lh7, ll7, _, cont7 = await run_swd_ops([0x00, 0xA5], [("LRST", 0, 0, False), ("RD", 1, dpidr, False)], 2000)
     assert not cont7 and ops7 == [("LRST", 0, 0, 0), ("RD", 0xA5, 0, 0)]
     assert lh7 >= 50 and ll7 >= 2
     assert await pop_rx_burst(spi, 0, 4) == [0x77, 0x14, 0xA0, 0x2B]
@@ -2250,16 +2246,20 @@ async def test_swd_jtag_to_swd_switch_via_program_swap(dut):
                 hdr |= bit << (n - 1)
                 continue
             if 9 <= n <= 11:
+                assert not drv, f"SWD target contention on ACK cycle n={n}"
                 dut.uio_in.value = (0b001 >> (n - 9)) & 1 if hdr == 0xA5 else 1
                 continue
             if hdr != 0xA5:
                 n = 0
                 continue
             if 12 <= n <= 43:
+                assert not drv, f"SWD target contention on RDATA cycle n={n}"
                 dut.uio_in.value = (dpidr >> (n - 12)) & 1
             elif n == 44:
+                assert not drv, "SWD target contention on RDPAR"
                 dut.uio_in.value = bin(dpidr).count("1") & 1
             elif n == 45:
+                assert not drv, "SWD target contention on post-read turnaround"
                 dut.uio_in.value = 1
                 tgt["reads"] += 1
                 n = 0
@@ -2327,8 +2327,6 @@ async def test_swd_jtag_to_swd_switch_via_program_swap(dut):
 @cocotb.test()
 async def test_review_probes_and_hw_rollover(dut):
     """Regression probes: photonic small-dT floor + 2-engine zero-deadtime, live timestamp rollover, SPI phase sweep."""
-    from host.matchwire_sdk import EvOutOp, FifoOp, OutOp, SrOp, TimerOp, pack_key, pack_rule
-
     spi = await setup_dut(dut)
 
     # Part A1: Single-engine photonic_timestamp small-dT curve {0:2, 1:2, 2:2, 3:3, 7:7}
@@ -2373,6 +2371,17 @@ async def test_review_probes_and_hw_rollover(dut):
     await ClockCycles(dut.clk, 5)
 
     for gap in (-3, -1, 0, 1, 2, 3, 7):
+        saw_strobe = False
+        st_rec = True
+
+        async def _watch_strobe():
+            nonlocal saw_strobe
+            while st_rec:
+                await RisingEdge(dut.clk)
+                if ((int(dut.uo_out.value) >> 2) & 1) == 1:
+                    saw_strobe = True
+
+        wt = cocotb.start_soon(_watch_strobe())
         if gap == 0:
             dut.proto_in_hi.value = 0x03
             await ClockCycles(dut.clk, 1)
@@ -2396,12 +2405,50 @@ async def test_review_probes_and_hw_rollover(dut):
             await ClockCycles(dut.clk, 1)
             dut.proto_in_hi.value = 0x00
         await ClockCycles(dut.clk, 20)
+        st_rec = False
+        await wt
         ba = await pop_rx_burst(spi, 0, 2)
         bb = await pop_rx_burst(spi, 1, 2)
         ta = ba[0] | (ba[1] << 8)
         tb = bb[0] | (bb[1] << 8)
         signed_diff = ((tb - ta + 0x8000) & 0xFFFF) - 0x8000
         assert signed_diff == gap, f"2-engine photonic dT mismatch for gap={gap}: got {signed_diff}"
+        assert saw_strobe, f"2-engine photonic strobe missed for in-window gap={gap}"
+
+    # Out-of-window pairs (+25, -25 > T0=20) must NOT fire the coincidence strobe
+    for gap in (25, -25):
+        saw_strobe = False
+        st_rec = True
+
+        async def _watch_strobe_oow():
+            nonlocal saw_strobe
+            while st_rec:
+                await RisingEdge(dut.clk)
+                if ((int(dut.uo_out.value) >> 2) & 1) == 1:
+                    saw_strobe = True
+
+        wt = cocotb.start_soon(_watch_strobe_oow())
+        if gap > 0:
+            dut.proto_in_hi.value = 0x01
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+            await ClockCycles(dut.clk, gap - 1)
+            dut.proto_in_hi.value = 0x02
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        else:
+            dut.proto_in_hi.value = 0x02
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+            await ClockCycles(dut.clk, -gap - 1)
+            dut.proto_in_hi.value = 0x01
+            await ClockCycles(dut.clk, 1)
+            dut.proto_in_hi.value = 0x00
+        await ClockCycles(dut.clk, 20)
+        st_rec = False
+        await wt
+        assert not saw_strobe, f"2-engine photonic strobe falsely fired for out-of-window gap={gap}"
+        await write_cfg(spi, CFG_FLUSH_FIFO, 0x30)
 
     # Part B: Live hardware spiTsHiLatch rollover test across 0x..FF -> 0x..00
     lo1 = 0
@@ -2579,7 +2626,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
         # True 400 kHz uses T0=32, T1=29 -> tLOW=1.32 us (>=1.30 us UM10204), tHIGH=1.26 us (>=0.60 us)
         i2c_runs = [(32, 29, 0x20, [0x12, 0x34], (1300, 600))]
         if not IS_GLS:
-            i2c_runs.append((124, 124, 0x30, [0xBE, 0xEF], (4700, 4000)))  # true 100 kHz
+            i2c_runs.append((197, 4, 0x30, [0xBE, 0xEF], (4700, 4000)))  # UM10204 standard mode (stretching-safe)
             for k in range(4):
                 i2c_runs.append((4, 4, 0x40 + k * 4, [rng.randrange(256), rng.randrange(256)], None))
 
@@ -2632,7 +2679,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
 
             if limits_ns is not None:
                 min_low_ns, min_high_ns = limits_ns
-                lows_mid = lows[1:]
+                lows_mid = lows
                 highs_mid = highs[1:]
                 assert lows_mid and highs_mid
                 assert min(lows_mid) * 20 >= min_low_ns, (
