@@ -128,4 +128,7 @@ w("""
 endmodule
 
 `default_nettype wire""")
-open(__import__("os").path.join(__import__("os").path.dirname(__file__), "crossbar_formal.sv"), "w").write("\n".join(L) + "\n")
+if __name__ == "__main__":
+    out_path = __import__("os").path.join(__import__("os").path.dirname(__file__), "crossbar_formal.sv")
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(L) + "\n")

@@ -165,8 +165,9 @@ module host_spi_formal (
     assert (io_rxPopEn == e_pop);
     if (io_statusRdEn) assert (io_statusAddr == B);
     if (io_rxPopEn) assert (io_rxPopEng == ((s_ph == PH_ARG) ? B[1:0] : s_eng));
-    // corollaries
-    assert ((io_ruleWrEn + io_cfgWrEn + io_txPushEn + io_rxPopEn + io_statusRdEn) <= 1);
+    // corollaries (explicit 3-bit width so sum cannot wrap modulo 2)
+    assert (({2'd0, io_ruleWrEn} + {2'd0, io_cfgWrEn} + {2'd0, io_txPushEn}
+             + {2'd0, io_rxPopEn} + {2'd0, io_statusRdEn}) <= 3'd1);
   end
 
   reg p_rule = 1'b0, p_cfg = 1'b0, p_push = 1'b0, p_pop = 1'b0, p_stat = 1'b0;
@@ -199,12 +200,13 @@ module host_spi_formal (
 
   // ---------------- Covers ----------------
   // Two-byte frames take about 36 cycles through the synchronizers, three-byte frames about 52.
-  // CI runs the two-byte set (seconds); the three-byte set (task cover_deep) takes about 11 minutes
+  // CI runs the two-byte set (seconds); the three-byte set (task cover_deep) takes about 17.5 minutes
   // with z3 and is run by hand.
   always @(*) if (chk) begin
     cover (io_ruleWrEn);
     cover (io_statusRdEn);
     cover (io_rxPopEn);
+    cover (staging != 69'd0);
 `ifdef COVER_DEEP
     cover (io_cfgWrEn);
     cover (io_txPushEn);

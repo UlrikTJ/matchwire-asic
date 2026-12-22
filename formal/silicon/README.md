@@ -12,11 +12,16 @@ the engines, `control.sby` uses `cutpoint`, which replaces a submodule with outp
 any value on any cycle. Any assertion that holds with a submodule cut out also holds with the
 real one in place.
 
-Each harness contains its own spec model, written from the documented behaviour, and compares
-every output port against it on every cycle. Internal registers otherwise appear only in
-strengthening invariants that k-induction needs, marked as proof aids in the sources. The one
-exception is `crc.sby`: the CRC never reaches a port directly (only through the shift
-register), so it checks the internal CRC register and the bit fed into it.
+Each harness contains its own spec model, written from the documented behaviour. Output-focused
+harnesses (`fifo.sby`, `host_spi.sby`, `crossbar.sby`) check every output port on every cycle, with
+internal registers used only in strengthening invariants (proof aids). `crc.sby`, `tcam.sby`,
+`control.sby`, and `engine_core.sby` also assert directly on exposed internal registers/wires
+(e.g., CRC state, TCAM entries, bank-lock/flush/ev-pin-sel control regs, and engine datapath state).
+
+`wiring.sby` and `engine_core.sby` go one step further than `cutpoint`: they remove submodules with
+`expose -evert`, which turns each submodule's connections into ports of its parent. The harness then
+drives the submodule's outputs with anything and checks every one of its inputs. That closes the gap
+between proofs of single modules: a wire that goes to the wrong place, or nowhere, fails too.
 
 ## What is proved
 
@@ -31,14 +36,15 @@ All proofs are unbounded (k-induction, or Yosys equivalence checking for the TCA
 | `control.sby` | `MatchWireTop` (SPI decoder, crossbar and engines cut out) | While an engine keeps running, the set of banks it owns never changes. A `RunMerge` write is applied exactly as written or rejected with no change and the lock flag raised. It is never rejected when no engine is running, when the topology stays the same, or when everything halts while banks split. It is always rejected when it would absorb a running engine (`merge_01` while E1 runs, `merge_23` while E3 runs, `merge_all` while E2 or E3 runs), even if the same write halts that engine. A rule write is rejected exactly when its bank's engine is running or the slot is above 11. The write-lock flag, per-engine IRQ bits (write 1 to clear, a new IRQ wins) and the host IRQ pin follow their spec. The event counter stops at 0xFFFF instead of wrapping, and reading `TimestampLo` or `EvCntLo` latches the high byte of that same cycle's value. Also proves the `FlushFifo` strobe (`0x08`) and `OffEvPinSel` (`0x4B/5B/6B/7B`) reset, writes and event/pin routing muxes (`smtbmc yices`). |
 | `tcam.sby` | `TcamBank` | A rule write is rejected exactly when the bank is locked or the slot is above 11. A rejected write changes nothing, and an accepted one changes only the addressed rule. |
 | `tcam_equiv.ys` | `TcamBank` | For every rule table and every key, hit and action equal a linear priority scan (lowest-numbered matching rule wins). |
-| `engine_core.sby` | `EngineDatapath` (E0), `EngineDatapath_1` (E1–E3) | Cuts out `txFifo`/`rxFifo` (proved in `fifo.sby`) and exposes `crc` (proved in `crc.sby`) to prove unboundedly: halt/watchdog safe-idle, pre-registered zero flags (`timerZeroReg`/`cntZeroReg`/`auxZeroReg`), exact `io_liveKey[19:0]` across all match modes (`srEq`, `srEq7Bit`, `nrziRx`, `phaseKey`), and exact next-cycle `state`, `timer`, `bitcnt`, `aux`, `sr`/`srNext` forwarding, `outA/B/C`, `ev0/ev1/irq`, `lastSampledBit`, `tsHiLatch`, `wdogCnt`, and `wdogFaultReg`. |
+| `engine_core.sby` | `EngineDatapath` (E0), `EngineDatapath_1` (E1–E3) | Removes `txFifo`/`rxFifo` (proved in `fifo.sby`) and exposes `crc` (proved in `crc.sby`) to prove unboundedly: halt/watchdog safe-idle, pre-registered zero flags (`timerZeroReg`/`cntZeroReg`/`auxZeroReg`), exact `io_liveKey[19:0]` across all match modes (`srEq`, `srEq7Bit`, `nrziRx`, `phaseKey`), and exact next-cycle `state`, `timer`, `bitcnt`, `aux`, `sr`/`srNext` forwarding, `outA/B/C`, `ev0/ev1/irq`, `lastSampledBit`, `tsHiLatch`, `wdogCnt`, and `wdogFaultReg`. Also every FIFO connection: the engine pops TX and pushes RX only when a rule says so and actually runs, RX gets the shift register's new value, and the host side, flush and clear go to the right FIFO. |
+| `wiring.sby` | `MatchWireTop` (all ten submodules removed) | All 217 submodule inputs and the three output ports equal a spec written from the register tables in ARCHITECTURE.md: every config register (address, bits, reset value) and where it goes, the status map, FIFO push, pop and flush decoding, event routing, which engine's key reaches each bank, and which bank's action reaches each engine under every merge. `runEn`, the merge bits, the lock and IRQ flags and the event counter are taken as they are here; `control.sby` proves how they change. |
 
 `control.sby` assumes the SPI decoder never issues a config write and a rule write on the same
 cycle. `host_spi.sby` proves that.
 
 ## Checking the proofs can fail
 
-`run_mutants.py` makes 59 small changes to copies of `src/MatchWireTop.v`, one at a time: a wrong
+`run_mutants.py` makes 83 small changes to copies of `src/MatchWireTop.v`, one at a time: a wrong
 constant, a dropped guard, an off-by-one select. Each change targets one harness, and that harness
 has to catch it.
 
@@ -52,7 +58,7 @@ allow), so what it finds is still a real trace.
 
 Results (the `mutants` job in the formal workflow runs this on every push):
 
-- **57 of 59** give a failing trace from reset.
+- **81 of 83** give a failing trace from reset.
 - **2 are too deep for a bounded check**, and for them the evidence is that the unbounded proof
   fails: the event counter wrapping at 0xFFFF needs 65,535 counted events, and the timestamp
   latch firing on the wrong read only shows once the timestamp's high byte is non-zero, 256
@@ -71,6 +77,20 @@ absorbing a running engine (`merge_01` while E1 runs, `merge_23` while E3 runs, 
 E2 or E3 runs) is refused, and removing those lock terms went unnoticed. `control_formal.sv` now
 asserts it (theorem 3b), and the three mutants that remove the terms are in the list.
 
+A later review planted nine more bugs in the connections between modules, and all nine went
+unnoticed: FIFO push and pop strobes, flush bits, event inputs and status registers were proved up
+to a module's edge but not across it. `wiring.sby` and the FIFO checks in `engine_core.sby` were
+added for that, and both generators now stop if a connection has no assertion. The bugs are in the
+list.
+
+A fixed list only covers the bugs somebody thought of, so `random_mutants.py` lets Yosys's `mutate`
+pass change random bits instead. With 100 mutants in each of the eight modules (seed 1), 754 of 800
+were caught and Yosys showed 39 to behave like the original. The other 7 we checked by hand, and none
+of them can cause a wrong result: they only matter for a counter value that can't occur while its zero
+flag is set, a FIFO count above 8, or the value on the SPI decoder's address and data outputs while no
+strobe is active. "Caught" here means the unbounded proof no longer passes, which is weaker than a
+trace from reset. The sweep isn't part of CI.
+
 ## Running
 
 ```sh
@@ -82,10 +102,12 @@ sby -f crc.sby
 sby -f control.sby
 sby -f tcam.sby
 sby -f engine_core.sby
+sby -f wiring.sby
 yosys -q -s tcam_equiv.ys
 python3 run_mutants.py -j 8       # about 1-2 minutes with yices (CI); much slower with only z3
+python3 random_mutants.py -n 100  # random bugs, about an hour on two cores
 ```
 
-`crossbar_formal.sv`, `crc_formal.sv`, `tcam_formal.sv` and `engine_core_formal.sv` are generated by the `gen_*.py`
-scripts next to them, because their port lists are long. Edit the generator, not the `.sv`.
+`crossbar_formal.sv`, `crc_formal.sv`, `tcam_formal.sv`, `engine_core_formal.sv` and `wiring_formal.sv` are
+generated by the `gen_*.py` scripts next to them, because their port lists are long. Edit the generator, not the `.sv`.
 CI runs all of the above except `cover_deep` in the `formal` workflow, the mutants in a separate job.

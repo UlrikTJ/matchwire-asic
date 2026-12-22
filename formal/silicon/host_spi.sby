@@ -1,5 +1,5 @@
 # Unbounded proof of the host SPI slave as taped out (src/MatchWireTop.v, frozen at 3071644).
-# CI runs `prove` and `cover`. `cover_deep` (three-byte frames, about 11 minutes) is run by hand.
+# CI runs `prove` and `cover`. `cover_deep` (three-byte frames, about 17.5 minutes) is run by hand.
 [tasks]
 prove
 cover

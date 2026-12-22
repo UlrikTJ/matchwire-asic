@@ -1,6 +1,7 @@
 # Full engine datapath proof on MatchWireTop as taped out (src/MatchWireTop.v).
 # e0 = EngineDatapath (E0), e1 = EngineDatapath_1 (E1-E3).
-# txFifo and rxFifo are cut out (proved in fifo.sby); CRC LFSR is proved in crc.sby.
+# txFifo and rxFifo (proved in fifo.sby) are removed; `expose -evert` turns their ports into ports
+# of the engine, so the harness drives their outputs and checks their inputs. CRC LFSR is in crc.sby.
 [tasks]
 e0_prove e0 prove
 e1_prove e1 prove
@@ -21,10 +22,10 @@ read_verilog -sv MatchWireTop.v
 e0: hierarchy -top EngineDatapath
 e1: hierarchy -top EngineDatapath_1
 proc
-e0: cutpoint EngineDatapath/txFifo EngineDatapath/rxFifo
-e1: cutpoint EngineDatapath_1/txFifo EngineDatapath_1/rxFifo
-e0: expose EngineDatapath/state EngineDatapath/timer EngineDatapath/bitcnt EngineDatapath/aux EngineDatapath/sr EngineDatapath/lastSampledBit EngineDatapath/crc EngineDatapath/wdogCnt EngineDatapath/wdogFaultReg EngineDatapath/tsHiLatch EngineDatapath/timerZeroReg EngineDatapath/cntZeroReg EngineDatapath/auxZeroReg EngineDatapath/_txFifo_io_valid EngineDatapath/_txFifo_io_popData EngineDatapath/_rxFifo_io_ready EngineDatapath/casez_tmp EngineDatapath/engDoExec
-e1: expose EngineDatapath_1/state EngineDatapath_1/timer EngineDatapath_1/bitcnt EngineDatapath_1/aux EngineDatapath_1/sr EngineDatapath_1/lastSampledBit EngineDatapath_1/crc EngineDatapath_1/wdogCnt EngineDatapath_1/wdogFaultReg EngineDatapath_1/tsHiLatch EngineDatapath_1/timerZeroReg EngineDatapath_1/cntZeroReg EngineDatapath_1/auxZeroReg EngineDatapath_1/_txFifo_io_valid EngineDatapath_1/_txFifo_io_popData EngineDatapath_1/_rxFifo_io_ready EngineDatapath_1/casez_tmp EngineDatapath_1/engDoExec
+e0: expose EngineDatapath/state EngineDatapath/timer EngineDatapath/bitcnt EngineDatapath/aux EngineDatapath/sr EngineDatapath/lastSampledBit EngineDatapath/crc EngineDatapath/wdogCnt EngineDatapath/wdogFaultReg EngineDatapath/tsHiLatch EngineDatapath/timerZeroReg EngineDatapath/cntZeroReg EngineDatapath/auxZeroReg EngineDatapath/casez_tmp EngineDatapath/engDoExec
+e0: expose -evert -sep _ EngineDatapath/txFifo EngineDatapath/rxFifo
+e1: expose EngineDatapath_1/state EngineDatapath_1/timer EngineDatapath_1/bitcnt EngineDatapath_1/aux EngineDatapath_1/sr EngineDatapath_1/lastSampledBit EngineDatapath_1/crc EngineDatapath_1/wdogCnt EngineDatapath_1/wdogFaultReg EngineDatapath_1/tsHiLatch EngineDatapath_1/timerZeroReg EngineDatapath_1/cntZeroReg EngineDatapath_1/auxZeroReg EngineDatapath_1/casez_tmp EngineDatapath_1/engDoExec
+e1: expose -evert -sep _ EngineDatapath_1/txFifo EngineDatapath_1/rxFifo
 e0: read_verilog -formal -sv -DE0 engine_core_formal.sv
 e1: read_verilog -formal -sv engine_core_formal.sv
 prep -top engine_core_formal

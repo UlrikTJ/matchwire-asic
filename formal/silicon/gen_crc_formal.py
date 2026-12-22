@@ -31,7 +31,7 @@ def block(mod, plist, define):
             continue
         if d == "output":
             L.append(f"  wire {w} {n};")
-    L.append(f"  wire [CW-1:0] crc;\n  wire crcBitIn, engDoExec;\n  wire [7:0] sr;")
+    L.append("  wire [CW-1:0] crc;\n  wire crcBitIn, engDoExec;\n  wire [7:0] sr;")
     conns = [f".{n}({n})" for d, w, n in plist] + [".crc(crc)", ".crcBitIn(crcBitIn)", ".engDoExec(engDoExec)", ".sr(sr)"]
     L.append(f"  {mod} dut (\n      " + ",\n      ".join(conns) + "\n  );")
     return L
@@ -176,4 +176,6 @@ endmodule
 
 `default_nettype wire
 """)
-open(os.path.join(HERE, "crc_formal.sv"), "w").write("\n".join(L))
+if __name__ == "__main__":
+    with open(os.path.join(HERE, "crc_formal.sv"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(L))

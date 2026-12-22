@@ -71,4 +71,6 @@ endmodule
 
 `default_nettype wire
 """)
-open(os.path.join(HERE, "tcam_formal.sv"), "w").write("\n".join(L))
+if __name__ == "__main__":
+    with open(os.path.join(HERE, "tcam_formal.sv"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(L))

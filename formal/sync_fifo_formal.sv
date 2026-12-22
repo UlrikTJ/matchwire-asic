@@ -137,7 +137,7 @@ module sync_fifo_formal (
   reg f_saw_sim_full = 1'b0;
   always @(posedge clock) begin
     if (reset) f_saw_sim_full <= 1'b0;
-    else if (!io_ready && io_push && io_pop) f_saw_sim_full <= 1'b1;
+    else if (!io_ready && io_push && io_pop && !io_flush) f_saw_sim_full <= 1'b1;
 
     cover (f_saw_sim_full && !io_valid);
     cover (f_past_valid && !$past(reset) && $past(io_overflow) && !io_overflow);

@@ -28,13 +28,11 @@
 //      cycle later) while enabled, stops at 0xFFFF instead of wrapping, and a clear wins.
 //   8. Read latches: the timestamp counts every cycle, and reading TimestampLo (status 0x08) or
 //      EvCntLo (0x0D) latches the high byte of the same cycle's value for the Hi read.
-//   9. FIFO flush: writing config 0x08 pulses io_flushTx[e] iff data[e] and io_flushRx[e] iff
-//      data[4+e], and stays 0 on every other cycle.
+//   9. FIFO flush: flushFifoEn pulses iff cfgWrEn && cfgWrAddr == 8'h08 (wiring.sby proves which
+//      FIFO each data bit empties).
 //  10. Event pin select & routing: ev0PinSel/ev1PinSel reset to 4'hD (event bus), update only
 //      on config writes to 0x4B/0x5B/0x6B/0x7B, and io_evIn[0]/[1] selects syncPins[sel] for
 //      sel <= 12 and evBus[evInSel] for sel >= 13.
-//  11. Status readback mux: _spi_io_statusData matches the documented status map at every
-//      address (including WHOAMI=0xA5 at 0x04, VERSION=0x14 at 0x0B, UIO_IN at 0x0C).
 `default_nettype none
 
 module control_formal (
@@ -220,9 +218,8 @@ module control_formal (
   end
 
   // ---------------- Theorems 9–10: FlushFifo & OffEvPinSel ----------------
-  // Note: MatchWireTop connects _engines_e_io_flushTx = flushFifoEn & cfgWrData[e] and
-  // io_flushRx = flushFifoEn & cfgWrData[4+e], and the status mux is an inline expression.
-  // Theorems 9 & 10 check the flush strobe and event-pin select/routing registers directly.
+  // These check the flush strobe and the event-pin select and routing registers. That the flush
+  // bits, the event inputs and the status map reach the right engine is proved in wiring.sby.
   wire fl_en = cfgWrEn && cfgWrAddr == 8'h08;
   always @(*) if (chk) begin
     assert (flushFifoEn == fl_en);

@@ -57,6 +57,12 @@ jobs:
       - name: Run proofs on the taped-out Verilog (src/MatchWireTop.v)
         working-directory: formal/silicon
         run: |
+          python3 gen_crc_formal.py
+          python3 gen_crossbar_formal.py
+          python3 gen_tcam_formal.py
+          python3 gen_engine_core_formal.py
+          python3 gen_wiring_formal.py
+          git diff --exit-code *_formal.sv
           sby -f fifo.sby
           sby -f host_spi.sby prove cover
           sby -f crossbar.sby
@@ -64,6 +70,7 @@ jobs:
           sby -f control.sby
           sby -f tcam.sby
           sby -f engine_core.sby
+          sby -f wiring.sby
           yosys -q -s tcam_equiv.ys
 
       - name: Upload SBY counterexamples and logs on failure

@@ -25,12 +25,12 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "../../src/MatchWireTop.v")
 
-# Cycles from reset that the bounded check explores, per harness. host_spi needs whole SPI bytes
-# through the synchronizers (its covers reach every command within 44 cycles).
-BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8, "control.sby": 6, "tcam.sby": 4, "engine_core.sby": 6}
+# Cycles from reset that the bounded check explores, per harness. host_spi's fast cover task
+# covers 2-byte commands within 44 cycles; 3-byte commands require cover_deep (56 cycles).
+BMC_DEPTH = {"fifo.sby": 12, "host_spi.sby": 44, "crossbar.sby": 4, "crc.sby": 8, "control.sby": 6, "tcam.sby": 4, "engine_core.sby": 6, "wiring.sby": 6}
 # Bugs that need longer frames: 4 bytes for an auto-incremented WRITE_CFG, a POP_RX continuation
 # byte, and 17 bytes in one frame for the byte counter.
-DEEP = {"no WRITE_CFG auto-increment": 72, "POP_RX continuation inverted": 56, "byte counter wraps after 16 bytes": 300}
+DEEP = {"no WRITE_CFG auto-increment": 72, "POP_RX continuation inverted": 56, "byte counter wraps after 16 bytes": 280}
 # Search hints: extra assumptions added to the harness for the bounded check only. They narrow
 # where it looks (fixed crossbar selects; one long SPI frame clocked as fast as the synchronizers
 # allow), so any counterexample found is still a real one, and the solver gets there in seconds.
@@ -45,7 +45,7 @@ HINTS = {
     "E3 B-fall reads wrong pin": _FIXED_SELECTS + _assume("io_inBSel_3 == 4'd12"),
     "byte counter wraps after 16 bytes": _FAST_FRAME,
 }
-DEEP.update({"edge detector one flop short": 5, "E3 B-fall reads wrong pin": 5, "byte counter wraps after 16 bytes": 280})
+DEEP.update({"edge detector one flop short": 5, "E3 B-fall reads wrong pin": 5})
 # Bugs a bounded check can't reach in practice, with why they are reachable at all. For these the
 # evidence is that the unbounded proof fails ("weak"), which run_mutants accepts as "deep".
 DEEP_ONLY = {
@@ -118,6 +118,32 @@ MUTANTS = [
     ("engine_core.sby", "e1_prove", "EngineDatapath_1", "        tsHiLatch <= io_timestamp[15:8];", "        tsHiLatch <= io_timestamp[7:0];", "E1-E3 tsHiLatch captures low byte"),
     ("engine_core.sby", "e1_prove", "EngineDatapath_1", "     io_phaseKeyMode ? outCValReg : _shiftInBit_T,", "     io_phaseKeyMode ? _shiftInBit_T : outCValReg,", "E1-E3 phaseKeyMode swapped"),
     ("engine_core.sby", "e1_prove", "EngineDatapath_1", "      if (_GEN_0)\n        state <= 5'h0;", "      if (wdogFaultReg)\n        state <= 5'h0;", "E1-E3 halt leaves state nonzero"),
+    # Additional coverage mutants (host_spi opcodes, control IRQ/evCnt/evPinSel mux, engine_core srEqMode/fifoErr)
+    ("host_spi.sby", "prove", "HostSpiSlave", "  wire        _GEN_6 = cmdReg == 8'h4;", "  wire        _GEN_6 = cmdReg == 8'h7;", "READ_STATUS opcode wrong"),
+    ("host_spi.sby", "prove", "HostSpiSlave", "  wire        _GEN_8 = cmdReg == 8'h5;", "  wire        _GEN_8 = cmdReg == 8'h7;", "PUSH_TX opcode wrong"),
+    ("control.sby", "prove", "MatchWireTop", "      if (_spi_io_cfgWrEn & _spi_io_cfgWrAddr == 8'h9 & _spi_io_cfgWrData[7])\n        evCnt <= 16'h0;", "      if (1'b0)\n        evCnt <= 16'h0;", "evCnt clear bit ignored"),
+    ("control.sby", "prove", "MatchWireTop", "        irqEn[0]\n        & (|{_engines_3_io_rxValid,", "        1'b0\n        & (|{_engines_3_io_rxValid,", "hostIrqReg ignores rxValid"),
+    ("control.sby", "prove", "MatchWireTop", "    casez (ev0PinSel_0)\n      4'b0000:\n        casez_tmp_0 = _crossbar_io_syncPins[0];", "    casez (ev0PinSel_0)\n      4'b0000:\n        casez_tmp_0 = _crossbar_io_syncPins[1];", "E0 ev0PinSel pin 0 mux wrong"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "     io_srEqMode\n       ? sr[7:1] == io_constCfg[7:1] & (io_srEq7Bit | sr[0] == io_constCfg[0])\n       : _rxFifo_io_ready,", "     _rxFifo_io_ready,", "E0 srEqMode ignored in liveKey"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "  assign io_fifoErr =\n    _txFifo_io_overflow | _txFifo_io_underflow | _rxFifo_io_overflow\n    | _rxFifo_io_underflow;", "  assign io_fifoErr =\n    _txFifo_io_overflow | _rxFifo_io_overflow\n    | _rxFifo_io_underflow;", "E0 fifoErr drops tx underflow"),
+    # FIFO connections inside the engines, and the top level's register map and wiring
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "    .io_pop         (engDoExec & (io_action[21:20] == 2'h1 | _rxFifo_io_push_T_1)),", "    .io_pop         ((io_action[21:20] == 2'h1 | _rxFifo_io_push_T_1)),", "E0 pops TX while halted or without a hit"),
+    ("engine_core.sby", "e1_prove", "EngineDatapath_1", "    .io_push        (engDoExec & (io_action[21:20] == 2'h2 | _rxFifo_io_push_T_1)),", "    .io_push        (engDoExec & (io_action[21:20] == 2'h1 | _rxFifo_io_push_T_1)),", "E1-E3 push RX on the TX pop action"),
+    ("engine_core.sby", "e1_prove", "EngineDatapath_1", "    .io_pushData    (casez_tmp),", "    .io_pushData    (sr),", "E1-E3 push the old shift register value"),
+    ("engine_core.sby", "e0_prove", "EngineDatapath", "    .io_flush       (io_flushRx),", "    .io_flush       (io_flushTx),", "E0 RX FIFO flushed by the TX flush"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_flushTx       (flushFifoEn & _spi_io_cfgWrData[1])", ".io_flushTx       (flushFifoEn & _spi_io_cfgWrData[0])", "E1 TX flush uses E0's bit"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_flushRx       (flushFifoEn & _spi_io_cfgWrData[6])", ".io_flushRx       (1'h0)", "E2 RX flush disconnected"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_evIn          ({casez_tmp_6, casez_tmp_4})", ".io_evIn          ({casez_tmp_4, casez_tmp_6})", "E1 event inputs swapped"),
+    ("wiring.sby", "prove", "MatchWireTop", "? 8'h14\n", "? 8'h13\n", "version register reads 0x13"),
+    ("wiring.sby", "prove", "MatchWireTop", "? {4'h0, engIrqSticky}", "? {5'h0, irqEn}", "IRQ status reads the enable bits"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_t1            (t1Cfg_2)", ".io_t1            (t0Cfg_2)", "E2 T1 wired to T0"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_uoOutSel_3   (uoOutSel_3)", ".io_uoOutSel_3   (uoOutSel_2)", "uo_out[5] uses uo_out[4]'s select"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_engOutB_3_oe (_engines_3_io_outB_oe)", ".io_engOutB_3_oe (_engines_3_io_outA_oe)", "E3 output B enable wired to A"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_liveKey    (gAllReg ? _engines_0_io_liveKey : _engines_2_io_liveKey)", ".io_liveKey    (merge23 ? _engines_0_io_liveKey : _engines_2_io_liveKey)", "bank 2 follows E0 under merge_23"),
+    ("wiring.sby", "prove", "MatchWireTop", "  wire        hit23 = _banks_2_io_hit | merge23 & _banks_3_io_hit;", "  wire        hit23 = _banks_2_io_hit | _banks_3_io_hit;", "E2 hits on E3's bank when not merged"),
+    ("wiring.sby", "prove", "MatchWireTop", ".io_hostRxPop     (_spi_io_rxPopEn & (&_spi_io_rxPopEng))", ".io_hostRxPop     (_spi_io_rxPopEn & _spi_io_rxPopEng[1])", "reading E2's RX FIFO also pops E3's"),
+    ("wiring.sby", "prove", "MatchWireTop", "      crcPoly <= 16'h1021;", "      crcPoly <= 16'h1201;", "CRC polynomial reset value"),
+    ("wiring.sby", "prove", "MatchWireTop", "        nrziRxMode_1 <= _spi_io_cfgWrData[2];", "        nrziRxMode_1 <= _spi_io_cfgWrData[3];", "E1 NRZI mode takes the phase-flag bit"),
 ]
 
 
@@ -151,7 +177,8 @@ def sby(work, proof, task):
 
 
 def run(proof, task, module, old, new, what=""):
-    src = open(SRC).read()
+    with open(SRC, "r", encoding="utf-8") as fh:
+        src = fh.read()
     d = tempfile.mkdtemp(prefix="mutant_")
     try:
         work = os.path.join(d, "formal", "silicon")
@@ -161,28 +188,37 @@ def run(proof, task, module, old, new, what=""):
             if f.endswith((".sv", ".sby", ".ys")):
                 shutil.copy(os.path.join(HERE, f), work)
         shutil.copy(os.path.join(HERE, "../tcam_bank_equiv.sv"), os.path.join(d, "formal"))
-        open(os.path.join(d, "src", "MatchWireTop.v"), "w").write(mutate(src, module, old, new))
+        with open(os.path.join(d, "src", "MatchWireTop.v"), "w", encoding="utf-8") as fh:
+            fh.write(mutate(src, module, old, new))
         if proof.endswith(".ys"):
             # equivalence checking: a failure is a concrete counterexample over all inputs
-            r = subprocess.run(["yosys", "-q", "-s", proof], cwd=work, capture_output=True, text=True)
+            try:
+                r = subprocess.run(["yosys", "-q", "-s", proof], cwd=work, capture_output=True, text=True, timeout=TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return "ERROR (yosys timeout)"
             if r.returncode == 0:
                 return "MISSED"
             return "caught" if "unproven $equiv cells" in r.stdout + r.stderr else "ERROR"
-        harness = re.search(r"^(\S+_formal\.sv)$", open(os.path.join(work, proof)).read(), re.M).group(1)
+        with open(os.path.join(work, proof), "r", encoding="utf-8") as fh:
+            proof_text = fh.read()
+        harness = re.search(r"^(\S+_formal\.sv)$", proof_text, re.M).group(1)
         path = os.path.join(work, harness)
-        original = open(path).read()
+        with open(path, "r", encoding="utf-8") as fh:
+            original = fh.read()
         if what in HINTS:
             k = original.rindex("`endif")
-            open(path, "w").write(original[:k] + HINTS[what] + original[k:])
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(original[:k] + HINTS[what] + original[k:])
         bmc = "bmc_" + proof
-        with open(os.path.join(work, bmc), "w") as fh:
-            fh.write(as_bmc(open(os.path.join(work, proof)).read(), DEEP.get(what, BMC_DEPTH[proof])))
+        with open(os.path.join(work, bmc), "w", encoding="utf-8") as fh:
+            fh.write(as_bmc(proof_text, DEEP.get(what, BMC_DEPTH[proof])))
         b = sby(work, bmc, task) if what not in DEEP_ONLY else "PASS"
         if b == "FAIL":
             return "caught"
         if b != "PASS":
             return "ERROR" if b != "TIMEOUT" else "ERROR (bmc timeout)"
-        open(path, "w").write(original)            # the unbounded proof runs without hints
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(original)            # the unbounded proof runs without hints
         p = sby(work, proof, task)
         weak = "deep" if what in DEEP_ONLY else "weak"
         return {"PASS": "MISSED", "FAIL": weak, "UNKNOWN": weak}.get(p, "ERROR")

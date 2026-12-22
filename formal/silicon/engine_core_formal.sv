@@ -3,11 +3,17 @@
 //   -DE0 : EngineDatapath   (E0: 32-bit CRC register)
 //   else : EngineDatapath_1 (E1-E3: 16-bit CRC register)
 //
-// txFifo and rxFifo are cut out (fifo.sby proves both equal ideal queues). crc is exposed as
-// the current register value (crc.sby proves its next-state LFSR and SWD parity theorem).
+// txFifo and rxFifo are removed (fifo.sby proves both equal ideal queues); their outputs are free
+// and every one of their inputs is checked. crc is exposed as the current register value (crc.sby
+// proves its next-state LFSR and SWD parity theorem).
 // Everything else in the engine is checked unboundedly against a behavioral spec:
 //   * Halt & watchdog safe-idle: state=0, outputs=0/Hi-Z, ev0/ev1/irq=0 (except irq on trip),
-//     zero flags=1, timer/bitcnt/aux/tsHiLatch cleared on halt, no FIFO push/pop.
+//     timer/bitcnt/aux cleared on halt (held on watchdog trip while io_runEn=1), and tsHiLatch
+//     cleared on halt or wdogFaultReg.
+//   * FIFO connections: the engine pops TX and pushes RX only on the rule actions that say so (so
+//     never while halted, faulted or without a hit), RX gets the shift register's new value, the
+//     host side pushes TX and pops RX, and each FIFO gets its own flush.
+//   * Exact io_fifoErr aggregation of tx/rx FIFO overflow & underflow flags.
 //   * Pre-registered zero flags: timerZeroReg==(timer==0), cntZeroReg==(bitcnt==0),
 //     auxZeroReg==(aux==0) on every cycle.
 //   * Exact io_liveKey[19:0] assembly across all match modes (srEq, srEq7Bit, nrziRx, phaseKey).
@@ -51,7 +57,17 @@ module engine_core_formal (
     input wire [7:0] io_hostTxData,
     input wire  io_hostRxPop,
     input wire  io_flushTx,
-    input wire  io_flushRx
+    input wire  io_flushRx,
+    input wire [7:0] txFifo_io_popData,
+    input wire  txFifo_io_valid,
+    input wire  txFifo_io_ready,
+    input wire  txFifo_io_overflow,
+    input wire  txFifo_io_underflow,
+    input wire [7:0] rxFifo_io_popData,
+    input wire  rxFifo_io_valid,
+    input wire  rxFifo_io_ready,
+    input wire  rxFifo_io_overflow,
+    input wire  rxFifo_io_underflow
 );
 `ifdef E0
   localparam integer CW = 32;
@@ -88,11 +104,22 @@ module engine_core_formal (
   wire  timerZeroReg;
   wire  cntZeroReg;
   wire  auxZeroReg;
-  wire  _txFifo_io_valid;
-  wire [7:0] _txFifo_io_popData;
-  wire  _rxFifo_io_ready;
   wire [7:0] casez_tmp;
   wire  engDoExec;
+  wire  txFifo_clock;
+  wire  txFifo_reset;
+  wire  txFifo_io_push;
+  wire [7:0] txFifo_io_pushData;
+  wire  txFifo_io_pop;
+  wire  txFifo_io_flush;
+  wire  txFifo_io_clearSticky;
+  wire  rxFifo_clock;
+  wire  rxFifo_reset;
+  wire  rxFifo_io_push;
+  wire [7:0] rxFifo_io_pushData;
+  wire  rxFifo_io_pop;
+  wire  rxFifo_io_flush;
+  wire  rxFifo_io_clearSticky;
   EngineDatapath dut (
       .clock(clock),
       .reset(reset),
@@ -159,11 +186,32 @@ module engine_core_formal (
       .timerZeroReg(timerZeroReg),
       .cntZeroReg(cntZeroReg),
       .auxZeroReg(auxZeroReg),
-      ._txFifo_io_valid(_txFifo_io_valid),
-      ._txFifo_io_popData(_txFifo_io_popData),
-      ._rxFifo_io_ready(_rxFifo_io_ready),
       .casez_tmp(casez_tmp),
-      .engDoExec(engDoExec)
+      .engDoExec(engDoExec),
+      .txFifo_io_popData(txFifo_io_popData),
+      .txFifo_io_valid(txFifo_io_valid),
+      .txFifo_io_ready(txFifo_io_ready),
+      .txFifo_io_overflow(txFifo_io_overflow),
+      .txFifo_io_underflow(txFifo_io_underflow),
+      .rxFifo_io_popData(rxFifo_io_popData),
+      .rxFifo_io_valid(rxFifo_io_valid),
+      .rxFifo_io_ready(rxFifo_io_ready),
+      .rxFifo_io_overflow(rxFifo_io_overflow),
+      .rxFifo_io_underflow(rxFifo_io_underflow),
+      .txFifo_clock(txFifo_clock),
+      .txFifo_reset(txFifo_reset),
+      .txFifo_io_push(txFifo_io_push),
+      .txFifo_io_pushData(txFifo_io_pushData),
+      .txFifo_io_pop(txFifo_io_pop),
+      .txFifo_io_flush(txFifo_io_flush),
+      .txFifo_io_clearSticky(txFifo_io_clearSticky),
+      .rxFifo_clock(rxFifo_clock),
+      .rxFifo_reset(rxFifo_reset),
+      .rxFifo_io_push(rxFifo_io_push),
+      .rxFifo_io_pushData(rxFifo_io_pushData),
+      .rxFifo_io_pop(rxFifo_io_pop),
+      .rxFifo_io_flush(rxFifo_io_flush),
+      .rxFifo_io_clearSticky(rxFifo_io_clearSticky)
   );
 `else
   wire [19:0] io_liveKey;
@@ -195,11 +243,22 @@ module engine_core_formal (
   wire  timerZeroReg;
   wire  cntZeroReg;
   wire  auxZeroReg;
-  wire  _txFifo_io_valid;
-  wire [7:0] _txFifo_io_popData;
-  wire  _rxFifo_io_ready;
   wire [7:0] casez_tmp;
   wire  engDoExec;
+  wire  txFifo_clock;
+  wire  txFifo_reset;
+  wire  txFifo_io_push;
+  wire [7:0] txFifo_io_pushData;
+  wire  txFifo_io_pop;
+  wire  txFifo_io_flush;
+  wire  txFifo_io_clearSticky;
+  wire  rxFifo_clock;
+  wire  rxFifo_reset;
+  wire  rxFifo_io_push;
+  wire [7:0] rxFifo_io_pushData;
+  wire  rxFifo_io_pop;
+  wire  rxFifo_io_flush;
+  wire  rxFifo_io_clearSticky;
   EngineDatapath_1 dut (
       .clock(clock),
       .reset(reset),
@@ -265,11 +324,32 @@ module engine_core_formal (
       .timerZeroReg(timerZeroReg),
       .cntZeroReg(cntZeroReg),
       .auxZeroReg(auxZeroReg),
-      ._txFifo_io_valid(_txFifo_io_valid),
-      ._txFifo_io_popData(_txFifo_io_popData),
-      ._rxFifo_io_ready(_rxFifo_io_ready),
       .casez_tmp(casez_tmp),
-      .engDoExec(engDoExec)
+      .engDoExec(engDoExec),
+      .txFifo_io_popData(txFifo_io_popData),
+      .txFifo_io_valid(txFifo_io_valid),
+      .txFifo_io_ready(txFifo_io_ready),
+      .txFifo_io_overflow(txFifo_io_overflow),
+      .txFifo_io_underflow(txFifo_io_underflow),
+      .rxFifo_io_popData(rxFifo_io_popData),
+      .rxFifo_io_valid(rxFifo_io_valid),
+      .rxFifo_io_ready(rxFifo_io_ready),
+      .rxFifo_io_overflow(rxFifo_io_overflow),
+      .rxFifo_io_underflow(rxFifo_io_underflow),
+      .txFifo_clock(txFifo_clock),
+      .txFifo_reset(txFifo_reset),
+      .txFifo_io_push(txFifo_io_push),
+      .txFifo_io_pushData(txFifo_io_pushData),
+      .txFifo_io_pop(txFifo_io_pop),
+      .txFifo_io_flush(txFifo_io_flush),
+      .txFifo_io_clearSticky(txFifo_io_clearSticky),
+      .rxFifo_clock(rxFifo_clock),
+      .rxFifo_reset(rxFifo_reset),
+      .rxFifo_io_push(rxFifo_io_push),
+      .rxFifo_io_pushData(rxFifo_io_pushData),
+      .rxFifo_io_pop(rxFifo_io_pop),
+      .rxFifo_io_flush(rxFifo_io_flush),
+      .rxFifo_io_clearSticky(rxFifo_io_clearSticky)
   );
 `endif
 
@@ -314,7 +394,7 @@ module engine_core_formal (
     case (srOp)
       3'd0: s_sr_next = s_sr;
       3'd1: s_sr_next = io_msbFirst ? {s_sr[6:0], s_shift_in} : {s_shift_in, s_sr[7:1]};
-      3'd2: s_sr_next = _txFifo_io_popData;
+      3'd2: s_sr_next = txFifo_io_popData;
       3'd3: s_sr_next = io_constCfg;
       3'd4: s_sr_next = io_tsCaptureMode ? io_timestamp[7:0] : s_timer[7:0];
       3'd5: s_sr_next = io_tsCaptureMode ? s_ts_hi : s_timer[15:8];
@@ -431,8 +511,8 @@ module engine_core_formal (
       (s_aux == 4'd0),
       io_phaseKeyMode ? s_oc_v : (io_inA == s_last),
       io_msbFirst ? s_sr[7] : s_sr[0],
-      io_srEqMode ? s_sr_eq : _rxFifo_io_ready,
-      _txFifo_io_valid,
+      io_srEqMode ? s_sr_eq : rxFifo_io_ready,
+      txFifo_io_valid,
       (s_cnt == 4'd0),
       (s_timer == 16'd0),
       io_inBFall, io_inBRise, io_inB,
@@ -462,17 +542,23 @@ module engine_core_formal (
     // Live match key across all match modes
     assert (io_liveKey == s_live_key);
 
-    // Rule exec & srNext forwarding (rxFifo.io_pushData == casez_tmp)
+    // Rule exec & srNext forwarding
     assert (engDoExec == s_exec);
     assert (casez_tmp == s_sr_next);
 
-    // Halt / watchdog safe-idle invariant (registered outputs clear on the cycle after halt/trip)
-    if (!io_runEn || io_wdogFault) begin
-      assert (!engDoExec);
-    end
-    if (s_state == 5'd0 && !s_oa_oe && !s_ob_oe && !s_oc_oe) begin
-      assert (state == 5'd0 && !io_outA_oe && !io_outB_oe && !io_outC_oe);
-    end
+    // FIFO connections
+    assert (txFifo_reset == reset && rxFifo_reset == reset);
+    assert (txFifo_io_push == io_hostTxPush && txFifo_io_pushData == io_hostTxData);
+    assert (txFifo_io_pop == (s_exec && (fifoOp == 2'd1 || fifoOp == 2'd3)));
+    assert (rxFifo_io_push == (s_exec && (fifoOp == 2'd2 || fifoOp == 2'd3)));
+    if (rxFifo_io_push) assert (rxFifo_io_pushData == s_sr_next);
+    assert (rxFifo_io_pop == io_hostRxPop && io_hostRxData == rxFifo_io_popData);
+    assert (txFifo_io_flush == io_flushTx && rxFifo_io_flush == io_flushRx);
+    assert (txFifo_io_clearSticky == io_clearSticky && rxFifo_io_clearSticky == io_clearSticky);
+    assert (io_txReady == txFifo_io_ready && io_rxValid == rxFifo_io_valid);
+
+    // Exact FIFO error aggregation
+    assert (io_fifoErr == (txFifo_io_overflow | txFifo_io_underflow | rxFifo_io_overflow | rxFifo_io_underflow));
   end
 
   // Covers

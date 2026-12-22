@@ -6,6 +6,7 @@ read_verilog -sv ../../src/MatchWireTop.v
 read_verilog -sv -DSILICON_GATE tcam_silicon_equiv.sv
 hierarchy -top SiliconTcamWrap
 prep -flatten -top SiliconTcamWrap
+check -assert
 design -stash gate
 
 design -reset

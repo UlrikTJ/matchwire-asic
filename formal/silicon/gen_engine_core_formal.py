@@ -2,16 +2,20 @@
 """Generates engine_core_formal.sv: unbounded datapath proof harness for EngineDatapath (E0)
 and EngineDatapath_1 (E1-E3) directly from src/MatchWireTop.v.
 
-Cuts out txFifo and rxFifo (already proved equivalent to ideal queues in fifo.sby) so all
-engine control, arithmetic, zero flags, shift-register/srNext forwarding, pin outputs,
-events, watchdog, timestamp capture, and liveKey assembly are proved against an independent
-spec written from docs/ARCHITECTURE.md. The CRC register is exposed and verified in crc.sby.
+Removes txFifo and rxFifo (already proved equivalent to ideal queues in fifo.sby) with Yosys
+`expose -evert`: their outputs become free inputs of the harness and their inputs (push, data,
+pop, flush, clear) become outputs it can check. So all engine control, arithmetic, zero flags,
+shift-register/srNext forwarding, pin outputs, events, watchdog, timestamp capture, liveKey
+assembly and FIFO connections are proved against an independent spec written from
+docs/ARCHITECTURE.md. The CRC register is exposed and verified in crc.sby. The generator stops
+if an engine output or a FIFO input has no assertion.
 """
 import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = open(os.path.join(HERE, "../../src/MatchWireTop.v")).read()
+with open(os.path.join(HERE, "../../src/MatchWireTop.v"), "r", encoding="utf-8") as _fh:
+    SRC = _fh.read()
 
 
 def ports(module):
@@ -31,6 +35,10 @@ def ports(module):
 
 
 E0, E1 = ports("EngineDatapath"), ports("EngineDatapath_1")
+FIFO = [(d, w, f"{f}_{n}") for f in ("txFifo", "rxFifo") for d, w, n in ports("SyncFifo")]
+assert ports("SyncFifo") == ports("SyncFifo_1")
+FIFO_FREE = [(w, n) for d, w, n in FIFO if d == "output"]      # driven by the harness
+FIFO_SEEN = [(w, n) for d, w, n in FIFO if d == "input"]       # driven by the engine
 
 EXPOSED_WIRES = [
     ("[4:0]", "state"),
@@ -46,9 +54,6 @@ EXPOSED_WIRES = [
     ("", "timerZeroReg"),
     ("", "cntZeroReg"),
     ("", "auxZeroReg"),
-    ("", "_txFifo_io_valid"),
-    ("[7:0]", "_txFifo_io_popData"),
-    ("", "_rxFifo_io_ready"),
     ("[7:0]", "casez_tmp"),
     ("", "engDoExec"),
 ]
@@ -66,7 +71,8 @@ def block(mod, plist, define):
             L.append("  wire [CW-1:0] crc;")
         else:
             L.append(f"  wire {w} {n};")
-    conns = [f".{n}({n})" for d, w, n in plist] + [f".{n}({n})" for _, n in EXPOSED_WIRES]
+    L += [f"  wire {w} {n};" for w, n in FIFO_SEEN]
+    conns = [f".{n}({n})" for d, w, n in plist] + [f".{n}({n})" for _, n in EXPOSED_WIRES + FIFO_FREE + FIFO_SEEN]
     L.append(f"  {mod} dut (\n      " + ",\n      ".join(conns) + "\n  );")
     return L
 
@@ -77,7 +83,7 @@ def inputs():
         if d == "input" and n not in seen:
             seen.add(n)
             L.append(f"    input wire {w} {n}")
-    return L
+    return L + [f"    input wire {w} {n}" for w, n in FIFO_FREE]
 
 
 head = """// Full engine datapath proof on MatchWireTop as taped out (src/MatchWireTop.v).
@@ -85,11 +91,17 @@ head = """// Full engine datapath proof on MatchWireTop as taped out (src/MatchW
 //   -DE0 : EngineDatapath   (E0: 32-bit CRC register)
 //   else : EngineDatapath_1 (E1-E3: 16-bit CRC register)
 //
-// txFifo and rxFifo are cut out (fifo.sby proves both equal ideal queues). crc is exposed as
-// the current register value (crc.sby proves its next-state LFSR and SWD parity theorem).
+// txFifo and rxFifo are removed (fifo.sby proves both equal ideal queues); their outputs are free
+// and every one of their inputs is checked. crc is exposed as the current register value (crc.sby
+// proves its next-state LFSR and SWD parity theorem).
 // Everything else in the engine is checked unboundedly against a behavioral spec:
 //   * Halt & watchdog safe-idle: state=0, outputs=0/Hi-Z, ev0/ev1/irq=0 (except irq on trip),
-//     zero flags=1, timer/bitcnt/aux/tsHiLatch cleared on halt, no FIFO push/pop.
+//     timer/bitcnt/aux cleared on halt (held on watchdog trip while io_runEn=1), and tsHiLatch
+//     cleared on halt or wdogFaultReg.
+//   * FIFO connections: the engine pops TX and pushes RX only on the rule actions that say so (so
+//     never while halted, faulted or without a hit), RX gets the shift register's new value, the
+//     host side pushes TX and pops RX, and each FIFO gets its own flush.
+//   * Exact io_fifoErr aggregation of tx/rx FIFO overflow & underflow flags.
 //   * Pre-registered zero flags: timerZeroReg==(timer==0), cntZeroReg==(bitcnt==0),
 //     auxZeroReg==(aux==0) on every cycle.
 //   * Exact io_liveKey[19:0] assembly across all match modes (srEq, srEq7Bit, nrziRx, phaseKey).
@@ -151,7 +163,7 @@ L.append("""
     case (srOp)
       3'd0: s_sr_next = s_sr;
       3'd1: s_sr_next = io_msbFirst ? {s_sr[6:0], s_shift_in} : {s_shift_in, s_sr[7:1]};
-      3'd2: s_sr_next = _txFifo_io_popData;
+      3'd2: s_sr_next = txFifo_io_popData;
       3'd3: s_sr_next = io_constCfg;
       3'd4: s_sr_next = io_tsCaptureMode ? io_timestamp[7:0] : s_timer[7:0];
       3'd5: s_sr_next = io_tsCaptureMode ? s_ts_hi : s_timer[15:8];
@@ -268,8 +280,8 @@ L.append("""
       (s_aux == 4'd0),
       io_phaseKeyMode ? s_oc_v : (io_inA == s_last),
       io_msbFirst ? s_sr[7] : s_sr[0],
-      io_srEqMode ? s_sr_eq : _rxFifo_io_ready,
-      _txFifo_io_valid,
+      io_srEqMode ? s_sr_eq : rxFifo_io_ready,
+      txFifo_io_valid,
       (s_cnt == 4'd0),
       (s_timer == 16'd0),
       io_inBFall, io_inBRise, io_inB,
@@ -299,17 +311,23 @@ L.append("""
     // Live match key across all match modes
     assert (io_liveKey == s_live_key);
 
-    // Rule exec & srNext forwarding (rxFifo.io_pushData == casez_tmp)
+    // Rule exec & srNext forwarding
     assert (engDoExec == s_exec);
     assert (casez_tmp == s_sr_next);
 
-    // Halt / watchdog safe-idle invariant (registered outputs clear on the cycle after halt/trip)
-    if (!io_runEn || io_wdogFault) begin
-      assert (!engDoExec);
-    end
-    if (s_state == 5'd0 && !s_oa_oe && !s_ob_oe && !s_oc_oe) begin
-      assert (state == 5'd0 && !io_outA_oe && !io_outB_oe && !io_outC_oe);
-    end
+    // FIFO connections
+    assert (txFifo_reset == reset && rxFifo_reset == reset);
+    assert (txFifo_io_push == io_hostTxPush && txFifo_io_pushData == io_hostTxData);
+    assert (txFifo_io_pop == (s_exec && (fifoOp == 2'd1 || fifoOp == 2'd3)));
+    assert (rxFifo_io_push == (s_exec && (fifoOp == 2'd2 || fifoOp == 2'd3)));
+    if (rxFifo_io_push) assert (rxFifo_io_pushData == s_sr_next);
+    assert (rxFifo_io_pop == io_hostRxPop && io_hostRxData == rxFifo_io_popData);
+    assert (txFifo_io_flush == io_flushTx && rxFifo_io_flush == io_flushRx);
+    assert (txFifo_io_clearSticky == io_clearSticky && rxFifo_io_clearSticky == io_clearSticky);
+    assert (io_txReady == txFifo_io_ready && io_rxValid == rxFifo_io_valid);
+
+    // Exact FIFO error aggregation
+    assert (io_fifoErr == (txFifo_io_overflow | txFifo_io_underflow | rxFifo_io_overflow | rxFifo_io_underflow));
   end
 
   // Covers
@@ -326,5 +344,23 @@ endmodule
 `default_nettype wire
 """)
 
-open(os.path.join(HERE, "engine_core_formal.sv"), "w").write("\n".join(L))
-print(f"Wrote engine_core_formal.sv ({len(L)} lines)")
+def check_complete(text):
+    spec = text[text.index("`ifdef FORMAL"):]
+    asserts = " ".join(ln.split("//")[0] for ln in spec.split("\n") if "assert (" in ln)
+    names = {n for d, _, n in E0 + E1 if d == "output"} | {n for _, n in FIFO_SEEN if not n.endswith("_clock")}
+    missing = sorted(n for n in names if not re.search(rf"\b{n}\b", asserts))
+    if missing:
+        raise SystemExit(f"engine outputs or FIFO inputs without an assertion: {missing}")
+    for mod in ("EngineDatapath", "EngineDatapath_1"):
+        body = re.search(r"^module %s\(.*?^endmodule" % mod, SRC, re.S | re.M).group(0)
+        if len(re.findall(r"^  SyncFifo(?:_1)? (?:tx|rx)Fifo \(\n\s*\.clock\s*\(clock\)", body, re.M)) != 2:
+            raise SystemExit(f"{mod}: FIFOs changed, or one isn't clocked by the engine clock")
+
+
+if __name__ == "__main__":
+    text = "\n".join(L)
+    check_complete(text)
+    out_path = os.path.join(HERE, "engine_core_formal.sv")
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    print(f"Wrote engine_core_formal.sv ({text.count(chr(10))} lines)")

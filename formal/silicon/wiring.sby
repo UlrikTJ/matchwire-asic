@@ -1,0 +1,29 @@
+# Register map and wiring of MatchWireTop as taped out (src/MatchWireTop.v, frozen at 3071644).
+# All ten submodules are removed; `expose -evert` turns their ports into ports of the top level.
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 7
+
+[engines]
+smtbmc yices
+
+[script]
+read_verilog -sv MatchWireTop.v
+hierarchy -top MatchWireTop
+proc
+expose MatchWireTop/runEn MatchWireTop/merge01 MatchWireTop/merge23 MatchWireTop/gAllReg MatchWireTop/writeLockedErr MatchWireTop/engIrqSticky MatchWireTop/hostIrqReg
+expose MatchWireTop/evCnt MatchWireTop/spiEvHiLatch MatchWireTop/spiTsHiLatch MatchWireTop/timestamp MatchWireTop/evBus_*
+expose MatchWireTop/ev0PinSel_* MatchWireTop/ev1PinSel_* MatchWireTop/evIn0Sel_* MatchWireTop/evIn1Sel_*
+expose -evert -sep _ MatchWireTop/spi MatchWireTop/crossbar MatchWireTop/banks_* MatchWireTop/engines_*
+read_verilog -formal -sv wiring_formal.sv
+prep -top wiring_formal
+
+[files]
+MatchWireTop.v ../../src/MatchWireTop.v
+wiring_formal.sv
