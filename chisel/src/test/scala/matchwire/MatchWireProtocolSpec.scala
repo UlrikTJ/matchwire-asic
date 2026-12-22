@@ -936,17 +936,17 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           if (((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) == 1) sawStrobe = true
         }
         if (gap == 0) {
-          spi.setProtoUiIn(0x03); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          spi.setProtoUiIn(0x03); spi.step(1); spi.setProtoUiIn(0x00)
         } else if (gap > 0) {
-          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
-          if (gap > 1) dut.clock.step(gap - 1)
-          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          spi.setProtoUiIn(0x01); spi.step(1); spi.setProtoUiIn(0x00)
+          if (gap > 1) spi.step(gap - 1)
+          spi.setProtoUiIn(0x02); spi.step(1); spi.setProtoUiIn(0x00)
         } else {
-          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
-          if (-gap > 1) dut.clock.step(-gap - 1)
-          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          spi.setProtoUiIn(0x02); spi.step(1); spi.setProtoUiIn(0x00)
+          if (-gap > 1) spi.step(-gap - 1)
+          spi.setProtoUiIn(0x01); spi.step(1); spi.setProtoUiIn(0x00)
         }
-        dut.clock.step(20)
+        spi.step(20)
         spi.onCycle = () => ()
         val ta = spi.popRx(0) | (spi.popRx(0) << 8)
         val tb = spi.popRx(1) | (spi.popRx(1) << 8)
@@ -963,15 +963,15 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
           if (((dut.io.uo_out.peek().litValue.toInt >> 2) & 1) == 1) sawStrobe = true
         }
         if (gap > 0) {
-          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
-          dut.clock.step(gap - 1)
-          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          spi.setProtoUiIn(0x01); spi.step(1); spi.setProtoUiIn(0x00)
+          spi.step(gap - 1)
+          spi.setProtoUiIn(0x02); spi.step(1); spi.setProtoUiIn(0x00)
         } else {
-          spi.setProtoUiIn(0x02); dut.clock.step(1); spi.setProtoUiIn(0x00)
-          dut.clock.step(-gap - 1)
-          spi.setProtoUiIn(0x01); dut.clock.step(1); spi.setProtoUiIn(0x00)
+          spi.setProtoUiIn(0x02); spi.step(1); spi.setProtoUiIn(0x00)
+          spi.step(-gap - 1)
+          spi.setProtoUiIn(0x01); spi.step(1); spi.setProtoUiIn(0x00)
         }
-        dut.clock.step(20)
+        spi.step(20)
         spi.onCycle = () => ()
         withClue(s"2-engine photonic out-of-window gap=$gap: ") {
           sawStrobe should be (false)
@@ -2419,10 +2419,13 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       // Part C: Mid-frame bus-idle holdoff — periodic dominant traffic resets 12-bit idle monitor
       var cycHold = 0
       var holdOffDrive = false
+      var recessiveFor = 0 // cycles since the bus was last dominant
       spi.onCycle = () => {
         cycHold += 1
         if ((dut.io.uio_oe.peek().litValue.toInt & 1) != 0) holdOffDrive = true
-        spi.setUioIn(if (cycHold % 60 < 8) 0 else 1)
+        val level = if (cycHold % 60 < 8) 0 else 1
+        spi.setUioIn(level)
+        recessiveFor = if (level == 0) 0 else recessiveFor + 1
       }
       spi.pushTx(0, Seq(0x55))
       spi.step(300)
@@ -2433,13 +2436,16 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
       spi.onCycle = () => {
         val uioOut = dut.io.uio_out.peek().litValue.toInt
         val uioOe  = dut.io.uio_oe.peek().litValue.toInt
-        postLog += (if ((uioOe & 1) != 0 && (uioOut & 1) == 0) 0 else 1)
+        val bus    = if ((uioOe & 1) != 0 && (uioOut & 1) == 0) 0 else 1
+        postLog += bus
+        spi.setUioIn(bus) // the node reads its own bits back, as on a real bus
       }
       spi.setUioIn(0x01)
       spi.step(400)
       spi.onCycle = () => ()
       val postSof = postLog.indexOf(0)
-      postSof should be >= 144
+      postSof should be >= 0
+      (recessiveFor + postSof) should be >= 144 // 12 bits of idle bus before SOF
       val postBits = (0 until 9).map(i => postLog(postSof + 12 * i + 6))
       postBits should be (Seq(0, 0, 1, 0, 1, 0, 1, 0, 1)) // SOF=0 followed by 0x55 MSB-first (no stuff bits)
       spi.readStatus(StatusIdx.Eng0State) should be (0)
