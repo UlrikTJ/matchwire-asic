@@ -54,7 +54,8 @@ What each test checks, besides the strict verifier (every program passes it as i
   the checksum and size field; sigrok's `maple_bus` reads every field and reports no frame,
   size or checksum errors.
 - **am230x**: the chip as sensor answers a host model (and ignores a 300 µs glitch); the chip as
-  host reads a sensor model and raises the IRQ, and gives up cleanly with no sensor. Every pulse
+  host reads a sensor model and raises the IRQ, and gives up cleanly with no sensor. It waits up to
+  1 ms for the sensor to answer; the datasheet allows 20–200 µs, and the test uses 190 µs. Every pulse
   is checked against the AM2302 datasheet windows, and sigrok's `am230x` decodes humidity,
   temperature and checksum from both captures.
 - **morse**: "SOS MATCHWIRE 73" against a model that checks every key-down and key-up is exactly
@@ -81,31 +82,17 @@ to match. The programs don't change, only T0/T1. The 50 MHz values in the table 
 - **Time ranges.** The 16-bit timer tops out at 1.31 ms at 50 MHz. RC-6 builds its 2.67 ms leader
   from three timer periods, and Morse uses a second engine as a prescaler (event bus), which
   reaches 335 ms per unit.
+- **AM2302 as host.** A reading is 5 bytes and E0's RX FIFO holds 4, so the host has to pop at least
+  one byte during the 4 ms reading, or the checksum byte is lost (the sticky overflow flag shows it).
+- **AM2302 as sensor.** It sends every byte in its TX FIFO, not exactly 5, so queue exactly one
+  reading before each host start.
+- **Maple Bus idles high.** The transmitter drives both lines high between frames rather than
+  releasing them, because releasing caused a glitch on SDCKB at the start pattern. The host should
+  halt the engine before a peripheral answers.
 - **Not built:** RC-6's 36 kHz carrier (the program sends the envelope that an IR LED driver with
   its own carrier, or a second engine, would modulate), the T55xx tag-to-reader uplink, and Maple
   Bus receive (the data bit alternates between the two wires, but an engine only shifts in its
   inA, so it would take two engines each catching every other bit).
-
-### Limits found in the December 2026 review
-
-The deep review (see the ROADMAP) went through these programs too. One bug is fixed; the rest are
-limits to know about.
-
-- **Morse letter gap (fixed).** A character pushed after the keyer went idle used to start with a
-  1-tick gap, so if it arrived just as the previous one finished the two letters ran together. The
-  first element now always waits a full 3-tick letter gap.
-- **AM2302 host: sensor response time (fixed in round 2).** The host used to check the line once,
-  45 µs after letting go, and reported a sensor that answered later as missing. It now waits up to
-  T1 (1 ms) for the sensor to pull the line low, so the datasheet's full 20–200 µs is covered; the
-  test reads a sensor that answers after 190 µs.
-- **AM2302 host: 5 bytes, 4-deep RX FIFO.** A reading is 5 bytes and E0's RX FIFO holds 4, so the
-  host has to pop at least one byte during the 4 ms reading, or the checksum byte is lost (the
-  sticky overflow flag shows it).
-- **AM2302 sensor: sends whatever is queued.** It sends every byte in its TX FIFO, not exactly 5:
-  queue exactly one reading before each host start.
-- **Maple Bus: lines driven high while idle.** The transmitter drives both lines high between
-  frames rather than releasing them (releasing caused a glitch on SDCKB at the start pattern), so
-  the host should halt the engine before a peripheral answers.
 
 ### Tricks that made them fit
 

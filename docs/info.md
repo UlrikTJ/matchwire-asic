@@ -13,11 +13,11 @@ MatchWire is a programmable protocol emulator. Instead of fixed UART, SPI or I2C
 
 There are 48 rules in four banks of 12, feeding four engines. Every clock cycle, each engine compares its state, two input pins and their edges, its timer and counters, its FIFO status and two event inputs against its rules. The highest-priority match decides the next state, what the output pins do, and what the engine's timer, counters, shift register, FIFOs and CRC unit do. Banks can be ganged, so one engine can use 24 or all 48 rules for bigger protocols, or four engines can run four protocols at once.
 
-Rule programs are loaded over a 5-pin SPI host port. The repository includes 41 verified programs, among them UART, SPI master and slave, I2C master and target, 1-Wire, CAN arbitration, JTAG, USB low-speed with CRC-16, 10BASE-T with FCS-32, WS2812B, DMX512 and I2S.
+Rule programs are loaded over a 5-pin SPI host port. The repository includes 43 verified programs, among them UART, SPI master and slave, I2C master and target, 1-Wire, CAN arbitration, JTAG, USB low-speed with CRC-16, whole 10BASE-T Ethernet frames, WS2812B, DMX512 and I2S.
 
 Every output pin chooses its own source, so engines can't fight over a pin. All inputs are synchronized. An open-drain mask stops engines from driving shared buses high, and a per-engine watchdog stops a stuck engine, releases its pins and interrupts the host.
 
-The design runs at 50 MHz. It signs off at 54.45 MHz in the slow corner and 86.25 MHz typical. The full register map and rule format are in [ARCHITECTURE.md](ARCHITECTURE.md).
+The design runs at 50 MHz. It signs off at 68.77 MHz in the slow corner and 108 MHz typical. The full register map and rule format are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## How to test
 

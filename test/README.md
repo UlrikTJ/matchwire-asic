@@ -1,18 +1,19 @@
 # Tests
 
-This folder holds the cocotb testbench ([tb.v](tb.v) and seven test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
+This folder holds the cocotb testbench ([tb.v](tb.v) and eight test modules). It treats MatchWire as a black-box Tiny Tapeout project (`tt_um_matchwire`) and talks to it through the host SPI port, with cocotbext UART, SPI and I²C models on the protocol pins. Everything runs on Verilator and Icarus:
 
 | Module | Tests | What's in it |
 | :--- | :--- | :--- |
-| [test.py](test.py) | 21 | The original suite: every protocol family, ganging, safety, hot swap |
-| [test_fuzz.py](test_fuzz.py) | 16 | Randomized fuzzers (below) |
+| [test.py](test.py) | 21 | The main suite: every protocol family, ganging, safety, hot swap |
+| [test_fuzz.py](test_fuzz.py) | 17 | Randomized fuzzers (below) |
 | [test_demo.py](test_demo.py) | 1 | `demo_live_hot_swap`: E0 streams UART with no gap while E2 and E3 are reprogrammed three times, including a live merge of banks 2+3 |
 | [test_sigrok.py](test_sigrok.py) | 6 | Pin captures of UART, SPI (all modes), I²C with stretching, WS2812B, whole CAN frames and USB low-speed DATA packets for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
-| [test_review.py](test_review.py) | 10 | Regression tests for bugs the December 2026 deep review found: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. Each one fails on the bundle from before its fix |
+| [test_review.py](test_review.py) | 10 | Regression tests for bugs found by checking each program against its protocol's spec: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. |
+| [test_ethernet.py](test_ethernet.py) | 4 | Whole Ethernet frames, checked from the TD+/TD- waveform: a UDP broadcast at the 50 and 60 MHz settings, sizes from 1 to 1,514 bytes, a host that's too slow, and link pulses |
 | [test_bringup.py](test_bringup.py) | 1 | `bringup_end_to_end_checks_and_demos`: runs the synchronous MicroPython `host/tt_rp2040_bringup.py` helpers directly against simulated `MatchWireTop` |
 
-All 61 tests pass at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on the frozen `49941230664` routed netlist (December 22, 2026; 13 parallel shards, `1h32m33s`, 0 failures; 15/15 gate-level `sigrok-cli` decodes).
+All 66 tests also pass at gate level, on the final routed netlist (the fuzzers and Ethernet tests with fewer cases). [docs/LONG_RUNS.md](../docs/LONG_RUNS.md) shows how to run that.
 
 ## Running
 
@@ -47,6 +48,7 @@ To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run s
 | `fuzz_modbus_crc16_tx` | `modbus_crc16_tx` | 8N1/8N2 decoder plus an independent CRC-16/MODBUS |
 | `fuzz_framed_crc16_tx` | `framed_crc16_tx` | SPI sniffer plus an independent CRC-16/CCITT-FALSE |
 | `fuzz_eth_fcs32_tx` | `eth_10baset_fcs32_tx` | Cycle-exact Manchester check plus `zlib.crc32` |
+| `fuzz_eth_frame_tx` | `eth_10baset_frame_tx` + `eth_10baset_frame_clock` | Decodes the whole frame from the wire and compares it with the standard; the host's speed, SCLK and phase are random |
 | `fuzz_swd_master` | `swd_master_1x48` | ADIv5 target answering OK, WAIT, FAULT or bad parity |
 | `fuzz_ps2_rx` | `ps2_rx` | PS/2 device with an irregular clock, bad stop bits, bad odd parity, and cut-off frame timeouts |
 | `fuzz_ws2812b_tx` | `ws2812b_tx` | Pulse-width checker |
@@ -67,8 +69,9 @@ Programs timed for slow protocols are simulated with smaller timer values, and t
 
 ## Things that bite
 
-- **Fast TX protocols.** One host SPI byte takes 80 system clocks. For fast TX protocols (10BASE-T, JTAG), push the TX bytes before starting the engine, or the FIFO runs dry mid-frame.
+- **Fast TX protocols.** One host SPI byte takes 80 system clocks. For fast TX protocols (10BASE-T, JTAG), push the TX bytes before starting the engine, or the FIFO runs dry mid-frame. cocotbext-spi also pauses between bytes, so whole Ethernet frames go in through `push_frame` in `test_ethernet.py`, which has its own timing.
 - **Receiver models and pin routing.** Attach receiver models such as `UartSink` only after the pin is routed and idling. Rerouting a pin can make a zero-width glitch in gate-level simulation, and the receiver will read it as a start bit.
+- **Icarus 13 and timestamps.** With Icarus 13.0, three photonic tests fail in RTL simulation because the captured timestamps read 0. They pass with Icarus 12 (which CI uses), with Verilator, and at gate level on Icarus 13.
 - **Gate-level speed.** Keep timer values small, so the gate-level run stays reasonably fast.
 - **Long frames.** A Maple Bus byte takes 192 cycles at 2 Mbit/s and a one-byte push about 240, so frames longer than the FIFO go in one burst. Slow protocols (Morse, T55xx) can be topped up by polling `FifoFlags`.
 - **Pins while halted.** `uo_out` pins drive 0 while their engine is halted, so an active-low chip select there is asserted until the program runs. Start the engine before queuing bytes when the far end cares about the idle level.
@@ -76,7 +79,7 @@ Programs timed for slow protocols are simulated with smaller timer values, and t
 ## Other test suites
 
 - Chisel unit, fuzzing, protocol and verifier tests: `cd ../chisel && sbt --batch test`
-- Verify all 41 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
+- Verify all 43 rule programs: `cd ../chisel && sbt --batch "runMain matchwire.VerifyAllProtocols"`
 - Host SDK and compiler: `pytest ../host/test_sdk.py ../host/test_compiler.py`
 - Formal proofs on Chisel-generated modules:
   ```sh
@@ -84,7 +87,7 @@ Programs timed for slow protocols are simulated with smaller timer values, and t
   for f in sync_fifo sync_fifo8 tcam_bank safety_interlock bank_ganging engine_datapath; do sby -f $f.sby; done
   yosys -s equiv_proofs.ys
   ```
-- Formal proofs directly on the taped-out `src/MatchWireTop.v` (no sbt needed):
+- Formal proofs directly on the final `src/MatchWireTop.v` (no sbt needed):
   ```sh
   cd ../formal/silicon
   for f in fifo crossbar crc control tcam engine_core wiring; do sby -f $f.sby; done

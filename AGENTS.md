@@ -4,10 +4,11 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 
 ## Current status
 
-- **v1.4 is the final silicon**: commit `3071644`, GDS run `49941230664`, all four jobs green (54.45 MHz slow corner, Metal3 72.10%, precheck pass, 20/20 gate-level tests at the freeze; all 61/61 post-freeze cocotb tests and 15/15 `sigrok-cli` decodes later passed at gate level on December 22, 2026 against the same frozen netlist).
+- **v1.4 is the final silicon**: commit `cd407b0`, GDS run `51288619504`, all four jobs green (68.77 MHz slow corner, +0.082 ns hold, Metal3 72.38%, precheck pass). All 66 cocotb tests and 15 `sigrok-cli` decodes pass at gate level on that netlist.
 - **The RTL is done.** Don't change `chisel/src/main` hardware, `src/MatchWireTop.v` or `src/config.json`. Changes to rule programs, tests, the host toolchain and docs are fine.
 - **v1.4 is deliberately not tagged.** Don't push `tapeout-*` or `gds-*` tags. They start a GDS run, and cancelling it leaves a red or grey run on the board.
-- Earlier tags stay as fallbacks:
+- Fallbacks:
+  - v1.4, earlier build (not tagged): `3071644`, GDS `49941230664`, 54.45 MHz, Metal3 72.10%. Same RTL; only four margins in `src/config.json` differ.
   - `tapeout-v1.0-baseline`: `727c21c`, GDS `49346351516`, 50.47 MHz
   - `tapeout-v1.2-frozen`: `1d1b8d1`, GDS `49416236513`, 51.04 MHz
   - `tapeout-v1.3-frozen`: `fd9b3a5`, GDS `49520049410`, 53.25 MHz, Metal3 66.93%
@@ -21,6 +22,8 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
   ```
 - Free disk is low (about 11–15 GB). Don't install WSL, Docker, LibreLane, sbt, Verilator, Icarus or the OSS CAD Suite. Locally there's only `git`, `gh`, Python 3.13 (standard library only, no `pytest` or `cocotb`) and TinyTeX. All RTL, formal, cocotb and GDS work runs in GitHub Actions.
 - Don't `gh run download` the 300+ MB `gds` artifact. Use `gh api` plus HTTP `Range` requests on the zip's central directory to pull individual `.rpt` and `.log` files into memory.
+- Commit as the repo owner: `git config user.name "UlrikTJ"`, `git config user.email "71982954+UlrikTJ@users.noreply.github.com"`. For changes made away from this PC, push a branch, let `test`, `formal` and `docs` go green, then fast-forward `main`.
+- The docs describe the project as it is now. Don't add dated change logs or review notes to them; history that's still interesting goes in the "Things worth remembering" section of `docs/ROADMAP.md`.
 - Never commit `personal_guide/` (a local LaTeX study guide, gitignored) or `matchwire_bundle.txt`.
 
 ## 2. GitHub Actions
@@ -30,7 +33,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
   gh run list --limit 5 --json databaseId,workflowName,status,conclusion,headSha,url
   ```
 - Every push runs `test.yaml`, `formal.yaml` and `docs.yaml`, so batch related changes into one push.
-- `gds.yaml` takes about 3–3.5 hours: `gds` about 2.5 hours, then `precheck` (about 1 hour) and `gl_test` (about 30 minutes for 20 tests) in parallel. It runs only on manual dispatch or a `gds-*`/`tapeout-*` tag. `cancel-in-progress` is `false`, so a new dispatch waits for the running one instead of killing it. If you start one, report the run ID and stop; don't wait for it.
+- `gds.yaml` takes about 3–3.5 hours: `gds` about 2.5 hours, then `precheck` (about 1 hour) and `gl_test` (about 1 h 50 min for 61 tests) in parallel. It runs only on manual dispatch or a `gds-*`/`tapeout-*` tag. `cancel-in-progress` is `false`, so a new dispatch waits for the running one instead of killing it. If you start one, report the run ID and stop; don't wait for it.
 - `test.yaml` regenerates `host/verified_bitstreams.json` and `src/MatchWireTop.v` from Scala and fails on any diff. Keep both checked-in files byte-for-byte in sync, with LF line endings and a trailing newline.
 - `fpga.yaml` synthesizes straight from the checked-in `src/MatchWireTop.v` without running sbt.
 
@@ -40,16 +43,18 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
   - The early 4×16-rule, 8-deep-FIFO attempt reached 104.61% and timed out in detailed routing.
   - v1.0 (40,351 cells) used 55.64%.
   - v1.3 used 66.93%.
-  - v1.4 (44,282 cells, 54.0% utilization) uses 72.10%, with zero overflow.
+  - v1.4 (44,828 cells, 55.0% utilization) uses 72.38%, with zero overflow.
   
   There's almost no headroom. Don't go back to 4×16 rules, 8-deep FIFOs everywhere, chip-wide scan chains or parallel rule readback.
 - **Why the rules are flip-flops, not SRAM.** All 48 rules (3,312 bits) have to be compared in parallel every 20 ns cycle. SRAM macros read one word per cycle and cost about 25% of a tile in halo.
 - **Never edit `src/config.json` below** `"!!! DO NOT CHANGE ANYTHING BELOW THIS POINT !!!"`. Precheck rejects it.
-- **Setup and hold pull against each other.** The fast corner (`nom_fast_1p32V_m40C`) adds about 4,800 `dlygate4sd3_1` hold buffers (about 0.6 ns each), which eat setup slack at the slow corner (`nom_slow_1p08V_125C`). What fixed it:
+- **Setup and hold pull against each other.** The fast corner (`nom_fast_1p32V_m40C`) adds about 5,000 `dlygate4sd3_1` hold buffers (about 0.6 ns each), which eat setup slack at the slow corner (`nom_slow_1p08V_125C`). What fixed it:
   - pre-registering critical control signals (`gAllReg`, `timerZeroReg`, `cntZeroReg`, `auxZeroReg`)
-  - post-global-route timing repair: `"RUN_POST_GRT_RESIZER_TIMING": true`, `"PL_RESIZER_SETUP_SLACK_MARGIN": 6.5`, `"GRT_RESIZER_SETUP_SLACK_MARGIN": 1.0`, `"GRT_RESIZER_SETUP_MAX_BUFFER_PCT": 5`
+  - post-global-route timing repair: `"RUN_POST_GRT_RESIZER_TIMING": true`, `"PL_RESIZER_SETUP_SLACK_MARGIN": 9.5`, `"GRT_RESIZER_SETUP_SLACK_MARGIN": 8.5`, `"GRT_RESIZER_SETUP_MAX_BUFFER_PCT": 5`
 
-  That closed v1.3 at +1.22 ns (53.25 MHz) and v1.4 at +1.63 ns (54.45 MHz).
+  - both hold margins (`PL_` and `GRT_RESIZER_HOLD_SLACK_MARGIN`) at 0.10
+
+  With setup margins of 6.5 and 1.0 and hold margins of 0.05, v1.4 closed at +1.63 ns (54.45 MHz) and +0.004 ns hold. With these it closes at +5.46 ns (68.77 MHz) and +0.082 ns.
 - **Keep these workarounds in `src/config.json`:**
   - `YOSYS_LOG_LEVEL: "WARNING"` stops CI stdout from stalling.
   - `GPL_CELL_PADDING: 2` helps placement.
@@ -64,6 +69,8 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 1. Push TX bytes while the engine is halted (E0 holds up to 8 bytes, E1–E3 hold 4).
 2. Start any cocotb receiver or TAP model.
 3. Write `RunMerge`.
+
+Whole Ethernet frames (`eth_10baset_frame_tx`) don't fit in the FIFO, so they do stream. Use `push_frame` from `test/test_ethernet.py`, which sends one byte every 40 clocks; cocotbext-spi can't go that fast.
 
 **Host SPI speed.** The two-flop sync plus edge detect puts MISO 3 clocks after each SCLK falling edge. Full duplex is reliable at `clk/8` to `clk/10`, never `clk/4`.
 
@@ -99,7 +106,7 @@ Working notes for anyone, human or AI agent, making changes to MatchWire (`Ulrik
 - When writing about it, say clearly which results are unbounded `prove`, which are bounded `bmc` (and to what depth), and what the compositional assumptions are.
 
 **Fuzzing:**
-- `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`). The December 21, 2026 campaigns ran 5,180 randomized fuzzer runs (Verilator + Icarus 13.0) with 0 failures after fixing ISO 11898-1 SOF stuffing in `fuzz_can_arbitration` and `review_can_final_stuff_bit`.
+- `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`, which also has the latest results).
 - When a fuzzer fails, decide whether the model or the program is wrong before changing either. Fix programs in `Protocols.scala`, the bundle and, for `i2c_master_bidir_1x48`, the Python copy in `host/matchwire_sdk.py`.
 
 **Third-party decoding and the blind challenge:**

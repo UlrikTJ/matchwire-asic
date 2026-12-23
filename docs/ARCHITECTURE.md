@@ -9,7 +9,7 @@ This is the reference for how MatchWire v1.4 works: the bank and engine structur
 | Routing layers | Metal1 inside cells, Metal2 and Metal4 vertical, Metal3 horizontal (the only fine-pitch horizontal layer), TopMetal1 for power |
 | Clock | Designed for 50 MHz; signoff allows no setup violations |
 | Source | Chisel 7.17.0 (Scala 2.13.18, CIRCT `firtool`) generates `src/MatchWireTop.v`; LibreLane builds the GDS through the Tiny Tapeout template and `tt-gds-action` |
-| Final silicon | v1.4, commit `3071644`, GDS run [49941230664](https://github.com/UlrikTJ/matchwire-asic/actions/runs/49941230664) (all four jobs green) |
+| Final silicon | v1.4, commit `cd407b0`, GDS run [51288619504](https://github.com/UlrikTJ/matchwire-asic/actions/runs/51288619504) (all four jobs green) |
 | Earlier tagged versions | [`tapeout-v1.0-baseline`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.0-baseline), [`tapeout-v1.2-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.2-frozen), [`tapeout-v1.3-frozen`](https://github.com/UlrikTJ/matchwire-asic/releases/tag/tapeout-v1.3-frozen) |
 
 ## 1. Overview
@@ -212,7 +212,7 @@ Every engine has the same protocol-agnostic parts.
 
 - **Byte compare** (`MatchMode[0]`): key bit 14 becomes "shift register equals `ConstCfg`". With `MatchMode[1]` set, bit 0 is ignored, which gives a one-cycle I²C 7-bit address match. Without it, it's a full byte match, used for SPI command snooping.
 - **NRZI receive** (`MatchMode[2]`): a shift pushes in "`inA` equals the last sampled bit" instead of `inA`, which decodes USB NRZI in one cycle. The last-sampled bit updates on every shift, and also on an aux reload in this mode.
-- **Phase flag** (`MatchMode[3]`): key bit 16 shows output C's current value instead of `same_bit`. Output C then works as a one-bit subroutine or phase flag. This is what shrank the I²C bidirectional master from 42 rules to 34 (36 after the NACK fix; 44 after the Round 2 UM10204 START/STOP/tBUF timing fixes).
+- **Phase flag** (`MatchMode[3]`): key bit 16 shows output C's current value instead of `same_bit`. Output C then works as a one-bit subroutine or phase flag. The I²C and SWD masters use it to share one set of rules between two similar jobs.
 
 **CRC.** Each engine has a 16-bit LFSR with a programmable polynomial (`CrcPolyLo/Hi`). E0 also has a fixed 32-bit IEEE 802.3 CRC (`0xEDB88320`); keeping it on E0 only saves area on the other three. The `CrcCtrl` bits:
 
@@ -318,7 +318,7 @@ Before a rule program is turned into a bitstream, [MatchWireVerifier.scala](../c
 
 ## 9. Protocol programs
 
-All 41 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match the keys in [host/verified_bitstreams.json](../host/verified_bitstreams.json).
+All 43 programs pass the strict verifier in `VerifyAllProtocols`. The IDs match the keys in [host/verified_bitstreams.json](../host/verified_bitstreams.json).
 
 Each entry in that file also has a `setup` block with the engine settings the program expects: `n_cfg`, `aux_cfg`, `msb_first`, `const_cfg`, `crc_poly`, `crc_ctrl` and `ts_capture`. A `null` means the program doesn't use the setting or the value is up to you (an I²C address, a byte count), and `notes` explains which. The CRC settings are global, so they apply to every engine. `MatchWireHost.apply_verified_setup()` writes the block and the match mode. Pass `T0` and `T1` for the bit rate you want; if you leave them out it uses the values the verifier checked, and raises an error if the program reloads a timer the bundle leaves open.
 
@@ -331,17 +331,18 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `i2c_master_tx` | 2×24 | 24/24 | 16 | Writes the whole TX FIFO as one transaction (START, bytes, STOP); checks every ACK, and on a NACK raises the IRQ, drops the rest and sends STOP. Same bit, START, STOP and bus-free timing as the 1×48 master; needs match mode `0x08` |
 | `i2c_master_bidir_1x48` | 1×48 | 44/48 | 29 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP. START hold, repeated-START setup, STOP setup and bus-free time are each 2(T0+1) cycles, which meets UM10204 whenever `tLOW` does; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
-| `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for T1+1 cycles, T0+1 cycles after the trigger (the trigger lands 120 ns after the matching byte; with the test's T0 = 1 the glitch starts at 160 ns) |
+| `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for T1+1 cycles, T0+1 cycles after the trigger (the trigger lands 120 ns after the matching byte; with T0 = 1 the glitch starts at 160 ns) |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |
 | `manchester_tx` / `manchester_rx` | 1×12 | 6 / 8 | 3 / 4 | IEEE 802.3 Manchester; RX recovers the clock from edges |
 | `eth_10baset_tx` / `eth_10baset_nlp` / `eth_10baset_sfd_rx` | 1×12 | 8 / 4 / 12 | 4 / 3 / 5 | 2 + 3 cycle half-bits (exactly 10 Mbit/s at 50 MHz), link pulses every 15.73 ms, `0xD5` start-of-frame detect |
 | `eth_10baset_fcs32_tx` | 2×24 | 15/24 | 8 | Start-of-frame, payload and Ethernet FCS-32 from E0's CRC-32; no `0x55` preamble |
+| `eth_10baset_frame_tx` + `eth_10baset_frame_clock` | 2×24 + 1×12 | 24 + 10 | 11 + 4 | Whole Ethernet frames from E0, timed by E2: preamble, padding, FCS-32, 280 ns TP_IDL, 13-byte gap, link pulses every 19.8 ms ([details](#sending-ethernet-frames)) |
 | `modbus_crc16_tx` | 1×12 | 12/12 | 7 | UART frame followed by reflected CRC-16 (`0xA001`), low byte first; the stop bits last T1+1 cycles, so 8N2 (Modbus RTU without parity) or 8N1 |
 | `onewire_master_tx` | 1×12 | 12/12 | 8 | Each batch of TX bytes is one transaction: 490 µs reset, presence sampled at 70 µs (pushed as `0x00` or `0x80`), then a write or read slot per bit; every byte is pushed back as sampled, so reads are writes of `0xFF` |
 | `ps2_rx` | 1×12 | 12/12 | 4 | Samples on the device's falling clock edge; checks odd parity (kept in `outC`, match mode `0x08`) and the stop bit; a bad frame or a T0+1 cycle gap mid-frame drops the byte and raises the IRQ |
 | `usb_nrzi_stuff_tx` / `usb_nrzi_unstuff_rx` | 2×24 | 16 / 16 | 9 / 7 | NRZI with toggle / NRZI receive mode, six-ones bit stuffing across bytes; the receiver holds a byte that ends on a sixth 1 until it sees whether a stuff bit or the end of packet follows. One line only, with a 1-bit end of packet, so the two work with each other and not with standard USB (see below) |
 | `usb_ls_dpll_rx` / `usb_ls_diff_tx` | 2×24 | 24 / 18 | 8 / 11 | Edge-resynchronized receive at 33.33 cycles per bit (keyed on D- alone, so D+/D- skew is harmless), end-of-packet detect; the TX waits T1+1 cycles (2 bit times) after the trigger, sends, drives J for a bit after the EOP and releases both lines |
-| `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 10 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx`; every bit is T0+2 = T1+1 cycles (33 at 50 MHz; last CRC bit 32 cycles / 20 ns short) |
+| `usb_ls_data_crc16_tx` | 2×24 | 24/24 | 10 | DATA packet with reflected CRC-16/USB, checked by `usb_ls_dpll_rx`; every bit is T0+2 = T1+1 cycles (33 at 50 MHz), except the last CRC bit, which is one cycle shorter |
 | `can_20a_tx_arb` | 1×48 | 37/48 | 19 | Waits for 12 recessive bits before each start of frame, bit stuffing (including a stuff bit after the last bit), arbitration; on loss it drains the TX FIFO and raises an IRQ |
 | `swd_master_1x48` | 1×48 | 48/48 | 27 | ADIv5 timing (samples SWDIO just before the SWCLK rise). Checks the ACK; WAIT or FAULT pushes the ACK to RX and raises an IRQ. The read/write bit is kept in `outC` with the phase flag, so SWDIO is never driven during turnaround. Reads count their 4 bytes with `aux`; parity comes from the CRC unit (polynomial `0x0001`). `0x00` sends a line reset. OK writes push nothing to RX. |
 | `jtag_tap_master` | 2×24 | 16/24 | 12 | Programmable TMS prefix, 4-bit IR, 32-bit IDCODE scan |
@@ -352,10 +353,38 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence strobe, 20 ns ΔT timestamps, SPI DAC driven from the event bus |
 | `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 11 + 2 | 6 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps. E1 (the B side) has no dead time; E0 ignores new A edges during readout, and its strobe (`outA`) and `Ev0` fire for every pair with `\|dT\| <= T0` (including `+1` and negative `dT`) |
 
+### Sending Ethernet frames
+
+`eth_10baset_frame_tx` on E0 and `eth_10baset_frame_clock` on E2 send standard 10BASE-T frames. The host supplies the frame from the destination address to the end of the data, 1 to 1,514 bytes. The chip does the rest:
+
+- seven `0x55` preamble bytes and the `0xD5` start-of-frame delimiter
+- zeros up to 60 bytes if the frame is shorter, so it meets the 64-byte minimum with its FCS
+- the FCS, from E0's CRC-32
+- the end-of-frame pulse (TP_IDL), a gap of at least 96 bit times, and then the host interrupt
+- a 100 ns link pulse every 19.8 ms while idle, so the other end sees a link
+
+E0 has too few counters to count bits, bytes and the length of the frame at once, so E2 keeps the time. Its events mark the byte boundary where a minimum-size frame may end, every byte boundary after that, the end of the FCS and the end of the gap. E3 stays free.
+
+`setup_eth_frame_tx()` in [tt_rp2040_bringup.py](../host/tt_rp2040_bringup.py) loads and configures both engines. After that, sending a frame is one `push_tx(0, frame)`. Wait for the interrupt before pushing the next frame.
+
+| Register | 50 MHz | 60 MHz |
+| :--- | :---: | :---: |
+| E0 `T0` / `T1` | 1 / 2 | 2 / 2 |
+| E2 `T0` / `T1` | 2715 / 39 | 3259 / 47 |
+| Clocks per byte on the wire | 40 | 48 |
+
+**The host has to keep up.** The frame starts when its first byte arrives, and the FIFO holds 8 bytes. The numbers here are for 50 MHz:
+
+- For any length: use an SCLK of `clk/4`, send four bytes, pause for four byte times, then send one byte every 40 clocks. That keeps the FIFO half full, which leaves room for the host to drift by about four bytes in either direction over the frame. At this speed the port is write-only, since MISO needs `clk/8` or slower.
+- Without the pause, a host that needs `P` clocks per byte (42 or more) can send `1 + 320 / (P − 40)` bytes: 161 at 42 clocks, 65 at 45, 33 at 50 and 14 at 64 (`clk/8` with no gaps).
+
+The demo board's RP2040 generates the chip's clock, so firmware can lock its byte rate to the wire. That needs PIO or paced DMA; bit-banging from MicroPython is far too slow. We haven't written that firmware. The timing above comes from simulation.
+
+**If the host falls behind**, the frame is cut off without an FCS as soon as a late byte turns up, so receivers drop it. Past 60 bytes the chip can't tell a late byte from the end of the frame, so there the frame ends early with a valid FCS, and only the leftover bytes give the problem away. Either way the line then stays silent, and within 1.3 ms E0's watchdog fault raises `host_irq` in place of the normal interrupt. Call `setup_eth_frame_tx()` again to recover. At 60 MHz the watchdog's 16 bits cover frames up to about 1,340 bytes; for longer ones, turn it off and use a timeout in the host.
+
 ### Known program limits
 
-A deep review in December 2026 checked every program against its protocol's spec, and two rounds of
-fixes followed (regression tests in `test/test_review.py`). These limits remain:
+What each program leaves out, or needs the host to do:
 
 - **`i2c_master_bidir_1x48`**: reads of more than 4 bytes need the host to pop the RX FIFO while they run.
 - **`i2c_target_slave`**: NACKs a read when its TX FIFO is empty, and ACKs writes even when its RX FIFO is full (the byte is lost and only the sticky overflow flag shows it).
@@ -365,7 +394,7 @@ fixes followed (regression tests in `test/test_review.py`). These limits remain:
 - **`manchester_rx`**: the first bit of every burst must be 1. **`i2s_stereo_tx`**: 8-bit words; after a TX underrun the next word always goes out as Left.
 - **`usb_nrzi_stuff_tx`** / **`usb_nrzi_unstuff_rx`**: made for each other. The transmitter's end of packet is one bit of SE0 where USB uses two, and the receiver relies on that: it sees one line, on which a real 2-bit SE0 looks like more data, so it usually adds a stray byte (mostly `0xFB`) after the packet. For standard low-speed USB use `usb_ls_data_crc16_tx` and `usb_ls_dpll_rx`.
 - **`usb_ls_diff_tx`**: idles with both lines released, so on push-pull `uo_out` pins it shows SE0 between packets; use `uio` pins. **`usb_ls_data_crc16_tx`**: drives J while idle, and its last CRC bit is one cycle short (20 ns at 50 MHz). **`usb_ls_dpll_rx`**: doesn't flag bit-stuff errors.
-- **10BASE-T**: frames are limited by host SPI bandwidth to about the FIFO depth plus what the host can stream (well short of 64 bytes), and a frame cut short by an empty FIFO still gets a valid FCS. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns, a little under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
+- **`eth_10baset_tx`** and **`eth_10baset_fcs32_tx`** send exactly what's in the FIFO: no preamble or padding, and with FCS-32 a frame cut short by an empty FIFO still gets a valid FCS. For standard frames use `eth_10baset_frame_tx`. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns, a little under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
 - **`swd_master_1x48`**: queue a write's 4 data bytes before the engine reaches the data phase. Bytes that arrive late are sent as the wrong word or run as line resets. All 48 rules are in use, so there's no room to wait for them.
 - **`modbus_crc16_tx`**: no parity bit (8E1); 8N2 is the Modbus RTU framing without parity.
 - **`jtag_tap_master`**: with `n_cfg` below 7, the captured TDO bits land in the top bits of the RX byte.
@@ -374,4 +403,8 @@ fixes followed (regression tests in `test/test_review.py`). These limits remain:
 
 ## 10. Results and verification
 
-v1.4 signed off at 54.45 MHz in the slow corner (86.25 MHz typical), with 44,282 cells and 72.1% Metal3 usage. Gate-level simulation passed 20 of 20 tests at the freeze (and all 61 of 61 post-freeze cocotb tests, with 15/15 `sigrok-cli` decodes, against the same frozen netlist on December 22, 2026) and Tiny Tapeout precheck passed. Fast-corner hold slack is +4.1 ps, measured after LibreLane's 0.25 ns clock uncertainty and 5% derate. The full comparison with v1.3, the verification layers and the known limitations are in the [README](../README.md#silicon-status). Unbounded proofs on the taped-out Verilog itself (FIFOs, host SPI decoder, crossbar, CRC unit, bank write locks, `FlushFifo`/`OffEvPinSel`, TCAM lookup, both engine datapaths in `engine_core.sby`, and the top-level register map and wiring in `wiring.sby`, checked by 83 planted-bug mutants) are in [formal/silicon/](../formal/silicon/README.md). The version history is in [ROADMAP.md](ROADMAP.md).
+v1.4 signed off at 68.77 MHz in the slow corner and 108 MHz typical, with 44,828 cells and 72.4% Metal3 usage. Tiny Tapeout's precheck passed, and all 66 cocotb tests pass on the final routed netlist. Worst hold slack is +0.082 ns in the fast corner, after LibreLane's 0.25 ns clock uncertainty and 5% derate.
+
+- [README](../README.md#silicon-status): the full comparison with earlier builds, the verification layers and the known limitations
+- [formal/silicon/](../formal/silicon/README.md): the proofs on the final Verilog
+- [ROADMAP.md](ROADMAP.md): version history and what we learned

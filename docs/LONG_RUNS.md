@@ -1,21 +1,22 @@
 # Long runs on a bigger machine
 
 CI runs every test once per push, with small fuzz counts so it stays fast. This page covers the
-jobs that need more time or more cores: long fuzz campaigns, long differential fuzzing in Scala,
-the slow formal covers, the mutation check, and gate-level simulation against the frozen netlist.
-It's written for a Linux box with 6 or more cores (Ubuntu 24.04 or newer), run by a person or
-by an agent.
+jobs that need more time or more cores. They were last run on a 12-thread Ubuntu server:
 
-## Ground rules
+| Job | Size | Result | Date |
+| :--- | :--- | :--- | :--- |
+| Fuzz campaigns, Verilator | 200 seeds × scale 3 × 16 fuzzers, and 300 seeds × scale 10 × 5 hard fuzzers | 4,700 runs, 0 failures | December 21, 2026 |
+| Fuzz campaign, Icarus 13.0 | 30 seeds × scale 2 × 16 fuzzers | 480 runs, 0 failures | December 21, 2026 |
+| Scala differential fuzzing | 50 seeds × scale 10 (50,000,000 cycles) | 0 failures | December 21, 2026 |
+| `host_spi.sby cover_deep` | Three-byte SPI frames, to step 51 | 7 / 7 traces, 17.5 minutes | December 21, 2026 |
+| Gate-level simulation, earlier v1.4 build | All 61 cocotb tests of that day, in 13 parallel shards | 61 / 61, and 15 / 15 sigrok decodes, 1 h 33 min | December 22, 2026 |
+| Gate-level simulation, final v1.4 build | The same 61 tests, seven at a time | 61 / 61, and 15 / 15 sigrok decodes, 1 h 23 min | December 23, 2026 |
+| Gate-level simulation, Ethernet frames | The 5 tests added since, on both builds | 5 / 5 on each | December 23, 2026 |
+| Fuzz campaign, Ethernet frames, Icarus 13.0 | 8 seeds × scale 6 of `fuzz_eth_frame_tx` | 384 random frames, 0 failures | December 23, 2026 |
 
-- The silicon is frozen. Don't change `src/`, `src/config.json` or the hardware under
-  `chisel/src/main`. Rule programs, tests, tools and docs can change.
-- Don't push `gds-*` or `tapeout-*` tags and don't dispatch `gds.yaml`.
-- Commit as the repo owner (`git config user.name "UlrikTJ"`,
-  `git config user.email "71982954+UlrikTJ@users.noreply.github.com"`). Push to a branch, let
-  `test`, `formal` and `docs` go green, then fast-forward `main`.
-- Campaign output stays out of git (`test/fuzz_campaign/` is ignored). Report results as a short
-  summary instead.
+The silicon is frozen, so nothing found here can change `src/`, `src/config.json` or the hardware in
+`chisel/src/main`. Fixes go into rule programs, tests, tools and docs. Campaign output stays out of
+git (`test/fuzz_campaign/` is ignored).
 
 ## Setup
 
@@ -35,9 +36,9 @@ chmod +x ~/cs && ~/cs setup --yes --apps sbt
 
 Check the toolchain with the normal suite first: `cd test && make` (about 3 minutes).
 
-## 1. Fuzz campaigns (most useful first)
+## 1. Fuzz campaigns
 
-`test/test_fuzz.py` holds 16 randomized fuzzers. `FUZZ_SEED` picks the random stream and
+`test/test_fuzz.py` holds 17 randomized fuzzers. `FUZZ_SEED` picks the random stream and
 `FUZZ_SCALE` multiplies the number of cases. `test/run_fuzz_campaign.py` runs many seeds in
 parallel, one worker per core, each in its own directory:
 
@@ -48,15 +49,15 @@ python3 run_fuzz_campaign.py --seeds 201-2200 --scale 3     # overnight
 python3 run_fuzz_campaign.py --seeds 1-500 --scale 10 --tests 'fuzz_(swd_master|i2c_master|control_plane)'
 ```
 
-At scale 1 one seed of all 16 fuzzers takes about a minute of CPU with Icarus, so scale 3 is
+At scale 1 one seed of all 17 fuzzers takes about a minute of CPU with Icarus, so scale 3 is
 about 3 minutes per seed per core. `--sim verilator` also works.
 
 Each failing (seed, test) pair is printed with the exact command that reproduces it, and its log
 is kept in `test/fuzz_campaign/workerN/log_<seed>.txt`. `summary.json` lists every run.
 
 When something fails, work out which side is wrong before changing anything:
-- **The fuzzer's model is wrong** (it assumed something the docs don't promise): fix the model
-  and say so in the commit message.
+
+- **The fuzzer's model is wrong** (it assumed something the docs don't promise): fix the model.
 - **The program is wrong**: fix the rules in `chisel/src/main/scala/matchwire/Protocols.scala`,
   then `host/verified_bitstreams.json` (regenerate with `sbt "runMain matchwire.EmitBitstreams"`),
   and the Python copy in `host/matchwire_sdk.py` if the program has one (`i2c_master_bidir_1x48`
@@ -87,22 +88,21 @@ python3 random_mutants.py -n 100   # 800 random bugs, about an hour on two cores
 
 ## 4. Gate-level simulation against the frozen netlist
 
-All 61 post-freeze cocotb tests passed at gate level (`GATES=yes`, Tiny Tapeout Icarus 13.0) on December 22, 2026 against the routed netlist from GDS run 49941230664 (13 parallel shards, `1h32m33s`, 0 failures, 15/15 gate-level `sigrok-cli` decodes; supersedes the earlier December 21 59/59 run on `34cc8aa`). To reproduce:
+The netlist is the routed one from GDS run 51288619504.
 
 1. Download the netlist artifact (needs `gh auth login` with access to the repo):
    ```sh
-   gh run download 49941230664 -n tt_submission -D /tmp/tt
+   gh run download 51288619504 -n tt_submission -D /tmp/tt
    cp /tmp/tt/tt_submission/tt_um_matchwire.v test/gate_level_netlist.v
    ```
 2. Install the IHP PDK version that the GDS run used, with `pip install ciel` and
    `ciel enable --pdk-family ihp-sg13cmos5l <version>`. The Tiny Tapeout action reads the
    version from `tt_submission/pdk.json`; if that file isn't in the artifact, the version is in the `gds` job
-   log of run 49941230664.
+   log of run 51288619504.
 3. Run the suite at gate level (`test/gate_level_netlist.v` is gitignored):
    ```sh
    cd test && PDK_ROOT=$HOME/.ciel GATES=yes make -B
    ```
-   The fuzzers run a quarter of their cases at gate level. Expect this to take an hour or more
-   with Icarus.
-
-The December 21, 2026 gate-level pass is recorded in the README's verification section.
+   The fuzzers run a quarter of their cases at gate level. Even so, expect hours on one core. To
+   split the suite across several, run parts of it with `COCOTB_TEST_FILTER`, each in its own copy of
+   `test/`.
