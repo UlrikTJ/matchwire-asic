@@ -14,6 +14,29 @@ from cocotbext.uart import UartSink, UartSource
 
 IS_GLS = os.environ.get("GATES", "").lower() == "yes"
 
+# Project clock of the simulated chip: CLK_MHZ=60 runs every test at 60 MHz. Tests with real-time limits
+# derive their timer values and limits from it; the others count clock cycles.
+CLK_MHZ = int(os.environ.get("CLK_MHZ", "50"))
+assert CLK_MHZ in (50, 60), "the timer values below are for 50 and 60 MHz"
+CLK_HZ = CLK_MHZ * 1_000_000
+CYCLE_PS = 2 * round(500_000 / CLK_MHZ)          # 20.000 or 16.666 ns
+CYCLE_NS = CYCLE_PS / 1000
+USB_BIT = round(CLK_HZ / 1.5e6)                  # low-speed USB: 33 or 40 cycles per bit
+ETH_T0, ETH_T1 = {50: (1, 2), 60: (2, 2)}[CLK_MHZ]          # 10BASE-T half bits: 2 + 3 or 3 + 3 cycles
+ETH_RX_T0, ETH_RX_T1 = {50: (2, 4), 60: (3, 5)}[CLK_MHZ]    # eth_10baset_sfd_rx: lockout after an edge, end of frame
+ETH_BIT = ETH_T0 + ETH_T1 + 2
+I2C_FAST_T0, I2C_FAST_T1 = {50: (32, 29), 60: (38, 32)}[CLK_MHZ]
+
+
+def ns(cycles):
+    """Duration at the exact clock. The simulated 60 MHz period is rounded down to 16.666 ns."""
+    return cycles * 1000 / CLK_MHZ
+
+
+def eth_cell(bit):
+    """One 10BASE-T bit as (TD+, TD-) per clock cycle."""
+    return [(1 - bit, bit)] * (ETH_T0 + 1) + [(bit, 1 - bit)] * (ETH_T1 + 1)
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from host.matchwire_sdk import (
     extract_protocol_rules,
@@ -170,7 +193,7 @@ async def load_program(spi, rules, rules_per_bank=12, bank=0):
 
 
 async def setup_dut(dut):
-    clock = Clock(dut.clk, 20, unit="ns")  # 50 MHz
+    clock = Clock(dut.clk, CYCLE_PS, unit="ps")
     cocotb.start_soon(clock.start())
 
     dut.ena.value = 1
@@ -189,12 +212,12 @@ async def setup_dut(dut):
     spi_bus = SpiBus.from_prefix(dut, "host", cs_name="cs_n")
     spi_cfg = SpiConfig(
         word_width=8,
-        sclk_freq=5e6,
+        sclk_freq=1e9 / (10 * CYCLE_NS),         # clk/10
         cpol=False,
         cpha=False,
         msb_first=True,
         cs_active_low=True,
-        frame_spacing_ns=100,
+        frame_spacing_ns=round(5 * CYCLE_NS),
     )
     spi = SpiMaster(spi_bus, spi_cfg)
 
@@ -300,8 +323,8 @@ async def test_host_spi_and_safety(dut):
 async def test_uart_tx_with_cocotbext(dut):
     spi = await setup_dut(dut)
 
-    # 3.125 Mbaud @ 50 MHz -> 16 cycles/bit (T0 = 15)
-    baud = 3_125_000
+    # 16 cycles/bit (T0 = 15): 3.125 Mbaud at 50 MHz, 3.75 Mbaud at 60 MHz
+    baud = CLK_HZ // 16
 
     # Configure UART TX on uo_out[2] (uart_tx_pin)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
@@ -335,9 +358,9 @@ async def test_uart_tx_with_cocotbext(dut):
 async def test_uart_rx_with_baud_drift(dut):
     spi = await setup_dut(dut)
 
-    # Nominal 3.125 Mbaud (T0=15, T1=7); drive with +2.5% and -2.5% baud drift from independent UartSource
-    uart_source_fast = UartSource(dut.uart_rx_pin, baud=3_203_125, bits=8, stop_bits=1)
-    uart_source_slow = UartSource(dut.uart_rx_pin, baud=3_046_875, bits=8, stop_bits=1)
+    # Nominal 16 cycles/bit (T0=15, T1=7); drive with +2.5% and -2.5% baud drift from independent UartSource
+    uart_source_fast = UartSource(dut.uart_rx_pin, baud=round(CLK_HZ / 16 * 1.025), bits=8, stop_bits=1)
+    uart_source_slow = UartSource(dut.uart_rx_pin, baud=round(CLK_HZ / 16 * 0.975), bits=8, stop_bits=1)
 
     await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0)
     await write_cfg(spi, CFG_ENG0_T1_LO, 7, 0)
@@ -1070,15 +1093,15 @@ async def test_10baset_and_jtag_stretch_goals(dut):
 
     # Part A: 3-Engine 10BASE-T Ethernet (E0=TX, E1=SFD RX, E2=NLP)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01, 0x06, 0x07)
-    await write_cfg(spi, CFG_ENG0_T0_LO, 1, 0)
-    await write_cfg(spi, CFG_ENG0_T1_LO, 2, 0)
+    await write_cfg(spi, CFG_ENG0_T0_LO, ETH_T0, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, ETH_T1, 0)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
     await load_program(spi, load_verified_rules("eth_10baset_tx"), bank=0)
 
     b1 = 0x50
-    await write_cfg(spi, b1 + 0x00, 2, 0)
-    await write_cfg(spi, b1 + 0x02, 4, 0)
+    await write_cfg(spi, b1 + 0x00, ETH_RX_T0, 0)
+    await write_cfg(spi, b1 + 0x02, ETH_RX_T1, 0)
     await write_cfg(spi, b1 + 0x04, 0x07)
     await write_cfg(spi, b1 + 0x05, 0xD5)
     await write_cfg(spi, b1 + 0x06, 0x00)
@@ -1088,7 +1111,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
 
     b2 = 0x60
     await write_cfg(spi, b2 + 0x00, 15, 0)
-    await write_cfg(spi, b2 + 0x02, 4, 0)
+    await write_cfg(spi, b2 + 0x02, CLK_MHZ // 10 - 1, 0)      # 100 ns link pulses
     await write_cfg(spi, b2 + 0x04, 0x20)
     await load_program(spi, load_verified_rules("eth_10baset_nlp"), bank=2)
 
@@ -1133,7 +1156,7 @@ async def test_10baset_and_jtag_stretch_goals(dut):
     eth_task = cocotb.start_soon(loop_eth())
     try:
         await write_cfg(spi, CFG_RUN_MERGE, 0x07)
-        await ClockCycles(dut.clk, 280)
+        await ClockCycles(dut.clk, 280 * CLK_MHZ // 50)
     finally:
         running = False
         await eth_task
@@ -1145,16 +1168,15 @@ async def test_10baset_and_jtag_stretch_goals(dut):
     for bi, byte_val in enumerate(exp_tx):
         for k in range(8):
             bit_val = (byte_val >> k) & 1
-            b_off = eth_start + (bi * 8 + k) * 5
-            assert td_pairs[b_off : b_off + 2] == [(1 - bit_val, bit_val)] * 2
-            assert td_pairs[b_off + 2 : b_off + 5] == [(bit_val, 1 - bit_val)] * 3
-    tp_start = eth_start + 32 * 5
+            b_off = eth_start + (bi * 8 + k) * ETH_BIT
+            assert td_pairs[b_off : b_off + ETH_BIT] == eth_cell(bit_val)
+    tp_start = eth_start + 32 * ETH_BIT
     assert td_pairs[tp_start : tp_start + 12] == [(1, 0)] * 12
     assert all(p == (0, 0) for p in td_pairs[tp_start + 12 :])
 
-    assert len(nlp_widths) >= 2 and all(w == 5 for w in nlp_widths), f"Expected 5-cycle NLP pulses, got {nlp_widths}"
+    assert len(nlp_widths) >= 2 and all(w == CLK_MHZ // 10 for w in nlp_widths), f"Expected 100 ns NLP pulses, got {nlp_widths} cycles"
     for i in range(1, len(nlp_widths)):
-        assert (nlp_starts[i] - nlp_starts[i - 1]) == 54
+        assert (nlp_starts[i] - nlp_starts[i - 1]) == 49 + CLK_MHZ // 10
     b_ab = (await spi_xfer(spi, [CMD_POP_RX, 0x01, 0x00]))[-1]
     b_42 = (await spi_xfer(spi, [CMD_POP_RX, 0x01, 0x00]))[-1]
     assert [b_ab, b_42] == [0xAB, 0x42], f"Expected 10BASE-T RX [0xAB, 0x42], got {[hex(b_ab), hex(b_42)]}"
@@ -1262,8 +1284,8 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     spi = await setup_dut(dut)
 
     # Part A: 4-Bank USB-LS Differential DPLL RX (E0+E1) -> evBus -> Differential ACK TX (E2+E3)
-    await write_cfg(spi, CFG_ENG0_T0_LO, 32, 0)
-    await write_cfg(spi, CFG_ENG0_T1_LO, 15, 0)
+    await write_cfg(spi, CFG_ENG0_T0_LO, USB_BIT - 1, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, (USB_BIT - 1) // 2 - 1, 0)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x57)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0x80)
     await write_cfg(spi, CFG_ENG0_IN_MUX, 0x10)
@@ -1273,8 +1295,8 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
 
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x06, 0x07)
     b2 = 0x60
-    await write_cfg(spi, b2 + 0x00, 31, 0)
-    await write_cfg(spi, b2 + 0x02, 65, 0)
+    await write_cfg(spi, b2 + 0x00, USB_BIT - 2, 0)
+    await write_cfg(spi, b2 + 0x02, 2 * USB_BIT - 1, 0)
     await write_cfg(spi, b2 + 0x04, 0x57)
     await write_cfg(spi, b2 + 0x07, 0x08)
     await load_program(spi, load_verified_rules("usb_ls_diff_tx"), bank=2)
@@ -1319,9 +1341,10 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     try:
         for sym_idx, (dm, dp) in enumerate(syms):
             dut.uio_in.value = (dp << 1) | dm
-            await ClockCycles(dut.clk, 34 if (sym_idx % 3 == 2) else 33)
+            # 1.5 Mbit/s is 33.33 cycles at 50 MHz and exactly 40 at 60 MHz
+            await ClockCycles(dut.clk, USB_BIT + (CLK_MHZ == 50 and sym_idx % 3 == 2))
         dut.uio_in.value = 0x01
-        await ClockCycles(dut.clk, 750)
+        await ClockCycles(dut.clk, 750 * CLK_MHZ // 50)
     finally:
         rec = False
         await samp_task
@@ -1333,8 +1356,8 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
     assert rx_usb == [0xE1, 0xFF, 0x55], f"USB DPLL RX mismatch: {[hex(x) for x in rx_usb]}"
     assert (1, 1) not in tx_pairs
     first_k = tx_pairs.index((0, 1))
-    # USB inter-packet delay: at least 2 bit times (66.7 cycles) after the host's EOP, at most 6.5
-    assert 67 <= (first_k - se0_to_j_idx) <= 216, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
+    # USB inter-packet delay: at least 2 bit times (66.7 cycles at 50 MHz) after the host's EOP, at most 6.5
+    assert 2 * CLK_HZ / 1.5e6 <= (first_k - se0_to_j_idx) <= 6.5 * CLK_HZ / 1.5e6, f"Bad USB turnaround: {first_k - se0_to_j_idx}"
     assert all(p == (0, 0) for p in tx_pairs[se0_to_j_idx:first_k - 1]), "TX drove the lines during the turnaround"
     dec_bits = []
     pos = first_k + 16
@@ -1343,15 +1366,15 @@ async def test_usb_dpll_turnaround_and_can_arb(dut):
         sym = tx_pairs[pos]
         dec_bits.append(1 if sym == prev else 0)
         prev = sym
-        pos += 33
+        pos += USB_BIT
     ack = [sum(dec_bits[bi * 8 + k] << k for k in range(8)) for bi in range(len(dec_bits) // 8)]
     assert ack == [0x80, 0xD2], f"USB Diff ACK mismatch: {[hex(x) for x in ack]}"
     se0_start = tx_pairs.index((0, 0), first_k)
     se0_end = next(i for i in range(se0_start, len(tx_pairs)) if tx_pairs[i] != (0, 0))
-    assert (se0_end - se0_start) == 66
+    assert (se0_end - se0_start) == 2 * USB_BIT
     assert tx_pairs[se0_end] == (1, 0)
     j_end = next(i for i in range(se0_end, len(tx_pairs)) if tx_pairs[i] != (1, 0))
-    assert 32 <= j_end - se0_end <= 34, f"J after EOP lasted {j_end - se0_end} cycles"
+    assert USB_BIT - 1 <= j_end - se0_end <= USB_BIT + 1, f"J after EOP lasted {j_end - se0_end} cycles"
     assert all(p == (0, 0) for p in tx_pairs[j_end:]), "TX didn't release the lines after the packet"
 
     # Part B: CAN 2.0A Open-Drain TX (1x48) + 12-bit bus-idle + 5-Same-Bit Stuffing + Multi-Byte Arb Drain
@@ -1510,8 +1533,8 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     # Part A: 10BASE-T Ethernet + Hardware E0 FCS-32 TX (2x24) sending b"Hi"
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01)
     await write_cfg(spi, CFG_CRC_CTRL, 0x0B)  # crcInitOnes=1, crcXorout=1, crc32Mode=1
-    await write_cfg(spi, CFG_ENG0_T0_LO, 1, 0)
-    await write_cfg(spi, CFG_ENG0_T1_LO, 2, 0)
+    await write_cfg(spi, CFG_ENG0_T0_LO, ETH_T0, 0)
+    await write_cfg(spi, CFG_ENG0_T1_LO, ETH_T1, 0)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x37)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xD5)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
@@ -1534,7 +1557,7 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     td_task = cocotb.start_soon(sample_td())
     try:
         await write_cfg(spi, CFG_RUN_MERGE, 0x11)
-        await ClockCycles(dut.clk, 360)
+        await ClockCycles(dut.clk, 360 * CLK_MHZ // 50)
     finally:
         rec = False
         await td_task
@@ -1545,10 +1568,9 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     for bi, byte_val in enumerate(exp_wire):
         for k in range(8):
             bit_val = (byte_val >> k) & 1
-            b_off = eth_start + (bi * 8 + k) * 5
-            assert td_pairs[b_off : b_off + 2] == [(1 - bit_val, bit_val)] * 2
-            assert td_pairs[b_off + 2 : b_off + 5] == [(bit_val, 1 - bit_val)] * 3
-    tp_start = eth_start + 56 * 5
+            b_off = eth_start + (bi * 8 + k) * ETH_BIT
+            assert td_pairs[b_off : b_off + ETH_BIT] == eth_cell(bit_val)
+    tp_start = eth_start + 56 * ETH_BIT
     assert td_pairs[tp_start : tp_start + 12] == [(1, 0)] * 12
     assert all(p == (0, 0) for p in td_pairs[tp_start + 12 :])
     assert await read_status(spi, STAT_STICKY_ERR) == 0
@@ -1557,7 +1579,7 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     await write_cfg(spi, CFG_RUN_MERGE, 0x00)
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x05)  # poly=0xA001, init_ones=1, reflect=1
-    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0, 31, 0)        # 16 cycles/bit = 3.125 Mbaud, two stop bits
+    await write_cfg(spi, CFG_ENG0_T0_LO, 15, 0, 31, 0)        # 16 cycles/bit, two stop bits
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x17)              # auxCfg=1 (2 CRC bytes), nCfg=7
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
     await load_program(spi, load_verified_rules("modbus_crc16_tx"), bank=0)
@@ -1565,7 +1587,7 @@ async def test_v13_hardware_crc_stretch_goals(dut):
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 10)
     assert int(dut.uart_tx_pin.value) == 1
-    uart_sink = UartSink(dut.uart_tx_pin, baud=3_125_000, bits=8, stop_bits=2)  # attach after the line idles high
+    uart_sink = UartSink(dut.uart_tx_pin, baud=CLK_HZ // 16, bits=8, stop_bits=2)  # attach after the line idles high
 
     await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x01, 0x03, 0x00, 0x00])
     rx = bytearray()
@@ -1670,8 +1692,8 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
 
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00, 0x01)
     await write_cfg(spi, CFG_CRC_POLY_LO, 0x01, 0xA0, 0x07)  # poly=0xA001, initOnes=1, xorout=1, reflect=1
-    await write_cfg(spi, CFG_ENG0_T0_LO, 31, 0)              # every bit is T0 + 2 = T1 + 1 = 33 cycles
-    await write_cfg(spi, CFG_ENG0_T1_LO, 32, 0)
+    await write_cfg(spi, CFG_ENG0_T0_LO, USB_BIT - 2, 0)     # every bit is T0 + 2 = T1 + 1 cycles
+    await write_cfg(spi, CFG_ENG0_T1_LO, USB_BIT - 1, 0)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x57)
     await write_cfg(spi, CFG_ENG0_CONST_CFG, 0xC3)           # USB DATA0 PID
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
@@ -1679,8 +1701,8 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
     await load_program(spi, load_verified_rules("usb_ls_data_crc16_tx"), bank=0)
 
     b2 = 0x60
-    await write_cfg(spi, b2 + 0x00, 32, 0)
-    await write_cfg(spi, b2 + 0x02, 15, 0)
+    await write_cfg(spi, b2 + 0x00, USB_BIT - 1, 0)
+    await write_cfg(spi, b2 + 0x02, (USB_BIT - 1) // 2 - 1, 0)
     await write_cfg(spi, b2 + 0x04, 0x57)
     await write_cfg(spi, b2 + 0x05, 0x80)
     await write_cfg(spi, b2 + 0x06, 0x10)
@@ -1705,11 +1727,11 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
         # Non-palindromic 2-byte payload [0x37, 0xFF] exercises udtx_data_next_byte + cross-boundary stuffing;
         # CRC-16/USB([0x37, 0xFF]) = 0x3FA8 -> Lo=0xA8, Hi=0x3F
         await spi_xfer(spi, [CMD_PUSH_TX, 0x00, 0x37, 0xFF])
-        await ClockCycles(dut.clk, 700)
+        await ClockCycles(dut.clk, 700 * CLK_MHZ // 50)
         assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x40
         pid = (await pop_rx_burst(spi, 2, 1))[0]
         assert pid == 0xC3, f"Expected DATA0 PID 0xC3, got {hex(pid)}"
-        await ClockCycles(dut.clk, 1100)
+        await ClockCycles(dut.clk, 1100 * CLK_MHZ // 50)
     finally:
         loop_on = False
         await loop_task
@@ -1718,9 +1740,9 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
     assert (1, 1) not in diff_log[active_start:]
     se0_start = diff_log.index((0, 0), active_start)
     se0_end = next(i for i in range(se0_start, len(diff_log)) if diff_log[i] != (0, 0))
-    assert (se0_end - se0_start) == 66
+    assert (se0_end - se0_start) == 2 * USB_BIT
     assert diff_log[se0_end] == (1, 0)
-    # SYNC, PID, payload and CRC bits all last 33 cycles: every run of one symbol is a whole number of bits
+    # SYNC, PID, payload and CRC bits all last USB_BIT cycles: every run of one symbol is a whole number of bits
     first_k = diff_log.index((0, 1), active_start)
     runs, cur, n = [], diff_log[first_k], 0
     for p in diff_log[first_k:se0_start]:
@@ -1731,7 +1753,7 @@ async def test_usb_ls_full_transaction_with_hardware_crc16(dut):
             cur, n = p, 1
     runs.append(n)
     runs[-1] += 1                       # the last CRC bit is one cycle short: SE0 starts on its timer
-    assert all(r % 33 == 0 for r in runs), f"bit cells not 33 cycles: runs {runs}"
+    assert all(r % USB_BIT == 0 for r in runs), f"bit cells not {USB_BIT} cycles: runs {runs}"
 
     assert (await read_status(spi, STAT_FIFO_FLAGS) & 0x40) == 0x40
     pkt = await pop_rx_burst(spi, 2, 4)
@@ -2465,37 +2487,37 @@ async def test_review_probes_and_hw_rollover(dut):
     assert 400 <= dt <= 650, f"Hardware spiTsHiLatch tore across rollover: ts1={hex(ts1)}, ts2={hex(ts2)}, dt={dt}"
 
     # Part C: Manual Host SPI clk/8 & clk/10 phase-offset sweep
-    async def phase_read_status(idx, half_ns, offset_ns):
+    async def phase_read_status(idx, half_ps, offset_ps):
         await RisingEdge(dut.clk)
-        if offset_ns > 0:
-            await Timer(offset_ns, unit="ns")
+        if offset_ps > 0:
+            await Timer(offset_ps, unit="ps")
         dut.host_cs_n.value = 0
         dut.host_sclk.value = 0
-        await Timer(half_ns, unit="ns")
+        await Timer(half_ps, unit="ps")
         rx_b = 0
         for tx_b in (CMD_READ_STATUS, idx, 0x00):
             rx_b = 0
             for bit in range(7, -1, -1):
                 dut.host_mosi.value = (tx_b >> bit) & 1
                 dut.host_sclk.value = 0
-                await Timer(half_ns, unit="ns")
+                await Timer(half_ps, unit="ps")
                 dut.host_sclk.value = 1
-                await Timer(half_ns // 2, unit="ns")
+                await Timer(half_ps // 2, unit="ps")
                 rx_b = (rx_b << 1) | int(dut.host_miso.value)
-                await Timer(half_ns - (half_ns // 2), unit="ns")
+                await Timer(half_ps - (half_ps // 2), unit="ps")
         dut.host_sclk.value = 0
-        await Timer(half_ns, unit="ns")
+        await Timer(half_ps, unit="ps")
         dut.host_cs_n.value = 1
         dut.host_mosi.value = 0
         await ClockCycles(dut.clk, 4)
         return rx_b
 
     offsets = (0, 5, 10, 15) if IS_GLS else range(0, 20)
-    for period_ns in (160, 200):
-        half_ns = period_ns // 2
-        for off in offsets:
-            assert await phase_read_status(STAT_WHOAMI, half_ns, off) == 0xA5
-            assert await phase_read_status(STAT_VERSION, half_ns, off) == 0x14
+    for divider in (8, 10):
+        half_ps = divider * CYCLE_PS // 2
+        for off in offsets:                      # in twentieths of a clock cycle
+            assert await phase_read_status(STAT_WHOAMI, half_ps, off * CYCLE_PS // 20) == 0xA5
+            assert await phase_read_status(STAT_VERSION, half_ps, off * CYCLE_PS // 20) == 0x14
     assert await read_status(spi, STAT_STICKY_ERR) == 0
 
 
@@ -2509,14 +2531,15 @@ async def test_real_rates_and_vip_fuzzing(dut):
     uart_src = UartSource(dut.uart_rx_pin, baud=115200, bits=8, stop_bits=1)
 
     await write_cfg(spi, CFG_UO_OUT_SEL0, 0x00)
-    await write_cfg(spi, CFG_ENG0_T0_LO, 433 & 0xFF, 433 >> 8)  # 434 cycles/bit = 115207 baud
+    bit = round(CLK_HZ / 115200)                 # 434 cycles at 50 MHz (115207 baud), 521 at 60 MHz (115163 baud)
+    await write_cfg(spi, CFG_ENG0_T0_LO, (bit - 1) & 0xFF, (bit - 1) >> 8)
     await write_cfg(spi, CFG_ENG0_CNT_AUX, 0x07)
     await write_cfg(spi, CFG_ENG0_CTRL_EV, 0x00)
     await load_program(spi, load_verified_rules("uart_tx"), rules_per_bank=12, bank=0)
 
     b1 = 0x50
-    await write_cfg(spi, b1 + 0x00, 433 & 0xFF, 433 >> 8)
-    await write_cfg(spi, b1 + 0x02, 216 & 0xFF, 216 >> 8)  # 217 cycles half-start
+    await write_cfg(spi, b1 + 0x00, (bit - 1) & 0xFF, (bit - 1) >> 8)
+    await write_cfg(spi, b1 + 0x02, (bit // 2 - 1) & 0xFF, (bit // 2 - 1) >> 8)  # half a bit into the start bit
     await write_cfg(spi, b1 + 0x04, 0x07)
     await write_cfg(spi, b1 + 0x06, 0x08)                  # E1 inA = ui_in[3] (uart_rx_pin)
     await write_cfg(spi, b1 + 0x07, 0x00)
@@ -2545,7 +2568,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
             flags = await read_status(spi, STAT_FIFO_FLAGS)
         if len(got_rx) == len(rx_data):
             break
-        await ClockCycles(dut.clk, 434)
+        await ClockCycles(dut.clk, bit)
     assert bytes(got_rx) == rx_data
 
     # Part A2: Fast-divider randomized UART RX fuzzing mixing valid frames & bad stop bits
@@ -2561,7 +2584,7 @@ async def test_real_rates_and_vip_fuzzing(dut):
     await write_cfg(spi, CFG_RUN_MERGE, 0x01)
     await ClockCycles(dut.clk, 10)
 
-    uart_fast_src = UartSource(dut.uart_rx_pin, baud=2_500_000, bits=8, stop_bits=1)
+    uart_fast_src = UartSource(dut.uart_rx_pin, baud=CLK_HZ // 20, bits=8, stop_bits=1)
     n_uart_fuzz = 4 if IS_GLS else 12
     for rnd in range(n_uart_fuzz):
         byte_val = rng.randrange(256)
@@ -2623,10 +2646,10 @@ async def test_real_rates_and_vip_fuzzing(dut):
         addr=0x50, size=256,
     )
     try:
-        # True 400 kHz uses T0=32, T1=29 -> tLOW=1.32 us (>=1.30 us UM10204), tHIGH=1.26 us (>=0.60 us)
-        i2c_runs = [(32, 29, 0x20, [0x12, 0x34], (1300, 600))]
+        # 400 kHz mode at 50 MHz: T0=32, T1=29 -> tLOW=1.32 us (>=1.30 us UM10204), tHIGH=1.26 us (>=0.60 us)
+        i2c_runs = [(I2C_FAST_T0, I2C_FAST_T1, 0x20, [0x12, 0x34], (1300, 600))]
         if not IS_GLS:
-            i2c_runs.append((197, 4, 0x30, [0xBE, 0xEF], (4700, 4000)))  # UM10204 standard mode (stretching-safe)
+            i2c_runs.append(({50: 197, 60: 237}[CLK_MHZ], 4, 0x30, [0xBE, 0xEF], (4700, 4000)))  # UM10204 standard mode (stretching-safe)
             for k in range(4):
                 i2c_runs.append((4, 4, 0x40 + k * 4, [rng.randrange(256), rng.randrange(256)], None))
 
@@ -2682,11 +2705,11 @@ async def test_real_rates_and_vip_fuzzing(dut):
                 lows_mid = lows
                 highs_mid = highs[1:]
                 assert lows_mid and highs_mid
-                assert min(lows_mid) * 20 >= min_low_ns, (
-                    f"I2C tLOW violated @ T0={t0_div}/T1={t1_div}: {min(lows_mid) * 20} ns < {min_low_ns} ns"
+                assert ns(min(lows_mid)) >= min_low_ns, (
+                    f"I2C tLOW violated @ T0={t0_div}/T1={t1_div}: {ns(min(lows_mid))} ns < {min_low_ns} ns"
                 )
-                assert min(highs_mid) * 20 >= min_high_ns, (
-                    f"I2C tHIGH violated @ T0={t0_div}/T1={t1_div}: {min(highs_mid) * 20} ns < {min_high_ns} ns"
+                assert ns(min(highs_mid)) >= min_high_ns, (
+                    f"I2C tHIGH violated @ T0={t0_div}/T1={t1_div}: {ns(min(highs_mid))} ns < {min_high_ns} ns"
                 )
     finally:
         dut.i2c_sda_slave_o.value = 1

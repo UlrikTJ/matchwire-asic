@@ -1360,18 +1360,18 @@ async def fuzz_control_plane(dut):
 async def fuzz_usb_ls_dpll_rx(dut):
     """usb_ls_dpll_rx (2x24) against a low-speed USB host model: SYNC plus 1-4 random payload
     bytes (biased towards 0xFF runs so bit stuffing kicks in), NRZI on D+/D-, EOP, and a bit
-    rate off by up to +/-1.5% from 1.5 Mb/s at 50 MHz. The receiver must hand back exactly the
+    rate off by up to +/-1.5% from 1.5 Mb/s. The receiver must hand back exactly the
     payload bytes."""
     rng = fuzz_rng(dut, "fuzz_usb_ls_dpll_rx")
     spi = await mw.setup_dut(dut)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 15, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.USB_BIT - 1, 0, (mw.USB_BIT - 1) // 2 - 1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
     await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)       # inA = uio[0] (D-), inB = uio[1] (D+)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x05)
     await mw.load_program(spi, mw.load_verified_rules("usb_ls_dpll_rx"))
-    cell = 50e6 / 1.5e6
+    cell = mw.CLK_HZ / 1.5e6
     for _ in range(n_cases(6)):
         payload = [rng.choice([0xFF, 0x7F, 0xFE, rng.randrange(256)]) for _ in range(rng.randrange(1, 5))]
         drift = rng.uniform(-0.015, 0.015)

@@ -10,7 +10,7 @@ This folder holds the cocotb testbench ([tb.v](tb.v) and eight test modules). It
 | [test_sigrok.py](test_sigrok.py) | 6 | Pin captures of UART, SPI (all modes), I²C with stretching, WS2812B, whole CAN frames and USB low-speed DATA packets for sigrok's decoders |
 | [test_challenge.py](test_challenge.py) | 6 | The blind-challenge protocols ([challenge/](../challenge/README.md)), each against a model and with a sigrok capture |
 | [test_review.py](test_review.py) | 10 | Regression tests for bugs found by checking each program against its protocol's spec: DMX512 break timing, back-to-back Ethernet frames, USB receive with D+/D- skew, USB ACK event routing, CAN's final stuff bit, I²C START/STOP timing, the I²C write master, the USB receiver's extra byte, 1-Wire timing and NEC repeat codes. |
-| [test_ethernet.py](test_ethernet.py) | 4 | Whole Ethernet frames, checked from the TD+/TD- waveform: a UDP broadcast at the 50 and 60 MHz settings, sizes from 1 to 1,514 bytes, a host that's too slow, and link pulses |
+| [test_ethernet.py](test_ethernet.py) | 4 | Whole Ethernet frames, checked from the TD+/TD- waveform: a UDP broadcast with both the 50 and 60 MHz settings, sizes from 1 to 1,514 bytes, a host that's too slow, and link pulses |
 | [test_bringup.py](test_bringup.py) | 1 | `bringup_end_to_end_checks_and_demos`: runs the synchronous MicroPython `host/tt_rp2040_bringup.py` helpers directly against simulated `MatchWireTop` |
 
 All 66 tests also pass at gate level, on the final routed netlist (the fuzzers and Ethernet tests with fewer cases). [docs/LONG_RUNS.md](../docs/LONG_RUNS.md) shows how to run that.
@@ -30,6 +30,8 @@ make -B SIM=verilator   # fastest
 make -B SIM=icarus      # four-state, event-driven
 make -B GATES=yes       # gate level; copy the routed netlist to test/gate_level_netlist.v first
 ```
+
+`CLK_MHZ=60 make -B SIM=verilator` runs the same tests with a 60 MHz clock (the default is 50, and CI runs both). Protocols with a fixed speed then get their [60 MHz timer values](../docs/ARCHITECTURE.md#timer-values-at-50-and-60-mhz) and are held to the same limits in real time. All 66 tests and the 15 sigrok decodes pass at both clocks on the Verilog.
 
 To run one test: `make COCOTB_TEST_FILTER=test_uart_tx_with_cocotbext`. To run several, quote the regex for the shell that cocotb's makefile starts: `make "COCOTB_TEST_FILTER='fuzz_(swd|i2c).*'"`.
 

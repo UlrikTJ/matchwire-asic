@@ -44,9 +44,9 @@ def _runs(levels):
 
 @cocotb.test()
 async def review_dmx512_real_timing(dut):
-    """DMX512 at 250 kbaud and 50 MHz: break >= 92 us, MAB >= 12 us (E1.11 transmitter limits)."""
+    """DMX512 at 250 kbaud: break >= 92 us, MAB >= 12 us (E1.11 transmitter limits)."""
     spi = await mw.setup_dut(dut)
-    cell = 200                                   # 4 us at 50 MHz
+    cell = 4 * mw.CLK_MHZ                        # 4 us
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00)
     t0, t1 = cell - 1, 2 * cell - 1
     await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, t0 & 0xFF, t0 >> 8, t1 & 0xFF, t1 >> 8)
@@ -59,15 +59,15 @@ async def review_dmx512_real_timing(dut):
     state, log = {"on": True}, []
     task = cocotb.start_soon(_sample(dut, state, log))
     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xFF, 0x42])
-    await ClockCycles(dut.clk, 4800 + 600 + 3 * 11 * cell + 500)
+    await ClockCycles(dut.clk, (24 + 3 + 3 * 11) * cell + 500)
     state["on"] = False
     await task
     line = [(u >> 2) & 1 for u in log]
     runs = _runs(line)
     assert runs[0][0] == 1, "line should idle high"
     brk, mab = runs[1], runs[2]
-    assert brk[0] == 0 and brk[1] >= 92 * 50, f"break {brk[1] / 50:.1f} us"
-    assert mab[0] == 1 and mab[1] >= 12 * 50, f"mark after break {mab[1] / 50:.1f} us"
+    assert brk[0] == 0 and brk[1] >= 92 * mw.CLK_MHZ, f"break {brk[1] / mw.CLK_MHZ:.1f} us"
+    assert mab[0] == 1 and mab[1] >= 12 * mw.CLK_MHZ, f"mark after break {mab[1] / mw.CLK_MHZ:.1f} us"
     t = sum(n for _, n in runs[:3])
     slots = []
     for _ in range(3):
@@ -85,11 +85,11 @@ async def review_eth_sfd_back_to_back(dut):
     the next frame's first preamble edge look like an SFD, shifting its payload by a bit."""
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x01)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 1, 0, 2, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.ETH_T0, 0, mw.ETH_T1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x47)
     await mw.load_program(spi, mw.load_verified_rules("eth_10baset_tx"), bank=0)
     e1 = 0x50
-    await mw.write_cfg(spi, e1 + 0x00, 2, 0, 4, 0)
+    await mw.write_cfg(spi, e1 + 0x00, mw.ETH_RX_T0, 0, mw.ETH_RX_T1, 0)
     await mw.write_cfg(spi, e1 + 0x04, 0x07)
     await mw.write_cfg(spi, e1 + 0x05, 0xD5)
     await mw.write_cfg(spi, e1 + 0x06, 0x00)          # inA = uio[0] (looped back from uo_out[2])
@@ -106,7 +106,7 @@ async def review_eth_sfd_back_to_back(dut):
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x02)          # TX halted while queuing, RX keeps running
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + frame)
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x03)
-        await ClockCycles(dut.clk, len(frame) * 40 + 100)
+        await ClockCycles(dut.clk, len(frame) * 8 * mw.ETH_BIT + 100)
         rx = []
         while (await mw.read_status(spi, mw.STAT_FIFO_FLAGS)) & 0x20:
             rx += await mw.pop_rx_burst(spi, 1, 1)
@@ -141,14 +141,14 @@ async def review_usb_dpll_skewed_edges(dut):
     """USB low speed lets both lines sit low for up to 210 ns during a transition. The receiver used
     to need D- and D+ to switch in the same cycle and lost the whole packet otherwise."""
     spi = await mw.setup_dut(dut)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 15, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.USB_BIT - 1, 0, (mw.USB_BIT - 1) // 2 - 1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
     await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)     # inA = D- (uio[0]), inB = D+ (uio[1])
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x05)
     await mw.load_program(spi, mw.load_verified_rules("usb_ls_dpll_rx"))
-    cell = 50e6 / 1.5e6
-    for skew in (0, 1, 4, 9):
+    cell = mw.CLK_HZ / 1.5e6
+    for skew in (0, 1, 4, 9 * mw.CLK_MHZ // 50):
         payload = [0x37, 0xFF, 0x00, 0xA5]           # 4 bytes: fits E0's RX FIFO
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)
         await mw.write_cfg(spi, mw.CFG_FLUSH_FIFO, 0xFF)
@@ -178,7 +178,7 @@ async def review_usb_ack_event_routing(dut):
     """usb_ls_diff_tx answers on event input 0. It used to need event input 1 to be 0 as well, so the
     SDK's default routing (both inputs on channel 0) never sent the ACK."""
     spi = await mw.setup_dut(dut)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 15, 0)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.USB_BIT - 1, 0, (mw.USB_BIT - 1) // 2 - 1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
     await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)
@@ -186,7 +186,7 @@ async def review_usb_ack_event_routing(dut):
     await mw.load_program(spi, mw.load_verified_rules("usb_ls_dpll_rx"), bank=0)
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x06, 0x07)    # uo_out[2] = E2 outA (D-), [3] = outB (D+)
     e2 = 0x60
-    await mw.write_cfg(spi, e2 + 0x00, 31, 0, 65, 0)
+    await mw.write_cfg(spi, e2 + 0x00, mw.USB_BIT - 2, 0, 2 * mw.USB_BIT - 1, 0)
     await mw.write_cfg(spi, e2 + 0x04, 0x57)
     await mw.load_program(spi, mw.load_verified_rules("usb_ls_diff_tx"), bank=2)
     for ctrl_ev in (0x08, 0x00):                 # event input 1 on channel 1, or on channel 0 too
@@ -201,9 +201,9 @@ async def review_usb_ack_event_routing(dut):
         task = cocotb.start_soon(_sample(dut, state, log))
         for s in _usb_symbols([0x37]):
             dut.uio_in.value = s
-            await ClockCycles(dut.clk, 33)
+            await ClockCycles(dut.clk, mw.USB_BIT)
         dut.uio_in.value = 0x01
-        await ClockCycles(dut.clk, 700)
+        await ClockCycles(dut.clk, 700 * mw.CLK_MHZ // 50)
         state["on"] = False
         await task
         pairs = [((u >> 2) & 1, (u >> 3) & 1) for u in log]
@@ -215,12 +215,12 @@ async def review_usb_ack_event_routing(dut):
             sym = pairs[pos]
             dec_bits.append(1 if sym == prev else 0)
             prev = sym
-            pos += 33
+            pos += mw.USB_BIT
         ack = [sum(dec_bits[bi * 8 + k] << k for k in range(8)) for bi in range(len(dec_bits) // 8)]
         assert ack == [0x80, 0xD2], f"CtrlEv {ctrl_ev:#04x}: ACK decoded as {[hex(x) for x in ack]}"
         se0_start = pairs.index((0, 0), first_k)
         se0_end = next(i for i in range(se0_start, len(pairs)) if pairs[i] != (0, 0))
-        assert (se0_end - se0_start) == 66, f"CtrlEv {ctrl_ev:#04x}: EOP SE0 was {se0_end - se0_start} cycles"
+        assert (se0_end - se0_start) == 2 * mw.USB_BIT, f"CtrlEv {ctrl_ev:#04x}: EOP SE0 was {se0_end - se0_start} cycles"
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
 
 
@@ -294,7 +294,7 @@ async def review_i2c_master_start_stop_timing(dut):
     a write, then a repeated-START read with the next write already queued, against a small
     target model that can stretch every SCL low. Checks the UM10204 minimums for START hold
     (tHD;STA), repeated-START setup (tSU;STA), STOP setup (tSU;STO) and bus free time (tBUF),
-    measured on the bus at 20 ns per cycle."""
+    measured on the bus."""
     from host.matchwire_timing import i2c_master, I2C_LIMITS
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
@@ -309,8 +309,8 @@ async def review_i2c_master_start_stop_timing(dut):
     dut.i2c_scl_slave_o.value = 1
     dut.i2c_bus_en.value = 1
     try:
-        for mode, stretch in (("fast", 0), ("fast", 90), ("standard", 0), ("standard", 500)):
-            timing = i2c_master(50_000_000, mode)
+        for mode, stretch in (("fast", 0), ("fast", 90 * mw.CLK_MHZ // 50), ("standard", 0), ("standard", 10 * mw.CLK_MHZ)):
+            timing = i2c_master(mw.CLK_HZ, mode)
             t0, t1 = timing["T0"], timing["T1"]
             lim = I2C_LIMITS[mode]
             await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, t0 & 0xFF, t0 >> 8, t1 & 0xFF, t1 >> 8)
@@ -404,7 +404,7 @@ async def review_i2c_master_start_stop_timing(dut):
                 and len(meas["buf"]) == 1, f"{ctx}: bus conditions seen {meas}"
             assert max(meas["buf"]) < 4 * (t0 + 1) + 10, f"{ctx}: the queued write didn't follow the STOP directly"
             for name, key in (("tHD;STA", "hd_sta"), ("tSU;STA", "su_sta"), ("tSU;STO", "su_sto"), ("tBUF", "buf")):
-                shortest = min(meas[key]) * 20e-9
+                shortest = mw.ns(min(meas[key])) * 1e-9
                 assert shortest >= lim[key], f"{ctx}: {name} {shortest * 1e9:.0f} ns, minimum {lim[key] * 1e9:.0f} ns"
             assert await mw.pop_rx_burst(spi, 0, 1) == [0x5A], ctx
             assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0, ctx
@@ -431,7 +431,7 @@ async def review_i2c_master_tx_register_write(dut):
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
-    timing = i2c_master(50_000_000, "fast")
+    timing = i2c_master(mw.CLK_HZ, "fast")
     t0, t1 = timing["T0"], timing["T1"]
     await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, t0, 0, t1, 0)
     await mw.load_program(spi, mw.load_verified_rules("i2c_master_tx"))
@@ -555,7 +555,7 @@ async def review_onewire_transaction_timing(dut):
     read or write-1 low 1-15 us, write-0 low 60-120 us, slots >= 60 us with >= 1 us recovery,
     >= 480 us after the reset before the first slot) and samples writes 30 us into the slot. To keep
     the simulation short, time is scaled to 10 cycles per microsecond: T0 = 59, T1 = 699 here are
-    T0 = 299, T1 = 3499 at 50 MHz."""
+    T0 = 299, T1 = 3499 at 50 MHz and T0 = 359, T1 = 4199 at 60 MHz."""
     us = 10                                                       # cycles per microsecond
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)
@@ -680,13 +680,16 @@ async def review_onewire_transaction_timing(dut):
 
 @cocotb.test()
 async def review_nec_repeat_and_timeouts(dut):
-    """nec_ir_rx with NEC timing scaled to 1 cycle per microsecond (T0 = 1199, T1 = 1124): a noise
+    """nec_ir_rx with NEC timing scaled to 1 cycle per microsecond. T0 = 1199 and T1 = 1124 are 1.2 ms and
+    1.125 ms, as at 50 MHz. At 60 MHz the 16-bit timer ends at 1.092 ms, so both are 1091 there. A noise
     glitch, a frame, two repeat codes (IRQ, nothing pushed), a frame cut off after 13 bits, then
     another frame, which must come out intact."""
+    longest = 65536 // mw.CLK_MHZ                              # microseconds that fit in the timer
+    t0, t1 = min(1200, longest) - 1, min(1125, longest) - 1
     spi = await mw.setup_dut(dut)
     dut.uart_rx_pin.value = 1
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x08)          # inA = ui_in[3]
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 1199 & 0xFF, 1199 >> 8, 1124 & 0xFF, 1124 >> 8)
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, t0 & 0xFF, t0 >> 8, t1 & 0xFF, t1 >> 8)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x37)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
     await mw.load_program(spi, mw.load_verified_rules("nec_ir_rx"))

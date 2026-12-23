@@ -87,7 +87,7 @@ Whole Ethernet frames (`eth_10baset_frame_tx`) don't fit in the FIFO, so they do
 **Latencies to quote:**
 - 1 cycle (20 ns at 50 MHz): rule match to registered update.
 - 3 cycles (60 ns): pin to pin within one engine (two sync flops plus one engine cycle).
-- 5–6 cycles (100–120 ns): pin to pin through the event bus to another engine.
+- 5 cycles (100 ns): pin to pin through the event bus to another engine.
 - Add about 10 ns of pad delay outside the chip.
 
 **Open-drain buses** (I²C, 1-Wire, CAN): wait at least 4 cycles (`T0`/`T1` ≥ 3) between releasing a line and reading it back, because of the two-flop synchronizer.
@@ -108,6 +108,8 @@ Whole Ethernet frames (`eth_10baset_frame_tx`) don't fit in the FIFO, so they do
 **Fuzzing:**
 - `test/test_fuzz.py` runs in CI at `FUZZ_SCALE=1`, which adds about a minute. Keep it that way; long campaigns go through `test/run_fuzz_campaign.py` on a bigger machine (see `docs/LONG_RUNS.md`, which also has the latest results).
 - When a fuzzer fails, decide whether the model or the program is wrong before changing either. Fix programs in `Protocols.scala`, the bundle and, for `i2c_master_bidir_1x48`, the Python copy in `host/matchwire_sdk.py`.
+
+**Clock:** `CLK_MHZ=60` runs the cocotb suite with a 60 MHz clock; the default is 50. CI's Icarus job runs both. In new tests, take real-time timer values and limits from `CLK_MHZ`, `CLK_HZ` and `ns()` in `test/test.py` so that they pass at both.
 
 **Third-party decoding and the blind challenge:**
 - `test/check_sigrok.py` runs after the cocotb suite in the Icarus job. A capture's `.json` lists the exact annotations sigrok must print; an `ignore` list drops labels that only some decoder versions print (I²C's R/W bit). CI uses Ubuntu's `sigrok-cli` (libsigrokdecode 0.5.3), whose decoders for the drawn protocols match the pinned pool commit except for cosmetic annotation names.

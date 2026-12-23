@@ -21,24 +21,26 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sigrok_captures"
 
 
 def write_capture(name, signals, decoder, annotations, expected, ignore=()):
-    """signals: {channel: [0/1 per 20 ns cycle]}. VCD timescale 10 ns (100 MHz sample rate).
+    """signals: {channel: [0/1 per clock cycle]}. VCD timescale 10 ns (100 MHz sample rate) at 50 MHz and
+    1 ns at 60 MHz, whose cycle isn't a whole number of 10 ns.
     `ignore` lists annotation texts to drop before comparing (labels that only some decoder
     versions print in the selected rows)."""
     os.makedirs(OUT, exist_ok=True)
     names = list(signals)
     ids = {n: chr(33 + i) for i, n in enumerate(names)}
     n = len(signals[names[0]])
-    lines = ["$timescale 10ns $end", "$scope module chip $end"]
+    unit = 10 if mw.CYCLE_NS % 10 == 0 else 1
+    lines = [f"$timescale {unit}ns $end", "$scope module chip $end"]
     lines += [f"$var wire 1 {ids[k]} {k} $end" for k in names]
     lines += ["$upscope $end", "$enddefinitions $end"]
     prev = {}
     for t in range(n):
         changes = [f"{signals[k][t]}{ids[k]}" for k in names if prev.get(k) != signals[k][t]]
         if changes:
-            lines.append(f"#{2 * t}")
+            lines.append(f"#{round(t * mw.CYCLE_NS / unit)}")
             lines += changes
             prev.update({k: signals[k][t] for k in names})
-    lines.append(f"#{2 * n}")
+    lines.append(f"#{round(n * mw.CYCLE_NS / unit)}")
     with open(os.path.join(OUT, name + ".vcd"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     with open(os.path.join(OUT, name + ".json"), "w") as fh:
@@ -121,7 +123,7 @@ async def sigrok_uart_tx(dut):
     sig = await rec
     assert _uart_decode(sig["tx"], bit) == data
     assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
-    write_capture("uart_tx", sig, f"uart:rx=tx:baudrate={round(50e6 / bit)}", "uart=rx-data",
+    write_capture("uart_tx", sig, f"uart:rx=tx:baudrate={round(mw.CLK_HZ / bit)}", "uart=rx-data",
                   [f"{b:02X}" for b in data])
 
 
@@ -161,7 +163,7 @@ async def sigrok_i2c_master(dut):
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x10)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 32, 0, 29, 0)      # the 400 kHz setting
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.I2C_FAST_T0, 0, mw.I2C_FAST_T1, 0)      # the 400 kHz setting
     await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, 0xA1)
     await mw.load_program(spi, mw.load_verified_rules("i2c_master_bidir_1x48"))
     dut.i2c_sda_slave_o.value = 1
@@ -175,13 +177,13 @@ async def sigrok_i2c_master(dut):
     try:
         await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, ptr] + payload)
-        rec = cocotb.start_soon(record(dut, 9000, probes))
+        rec = cocotb.start_soon(record(dut, 9000 * mw.CLK_MHZ // 50, probes))
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
         w = await rec
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
         await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, (len(payload) << 4) | 0x07)
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00, 0xA0, ptr])
-        rec = cocotb.start_soon(record(dut, 9000, probes))
+        rec = cocotb.start_soon(record(dut, 9000 * mw.CLK_MHZ // 50, probes))
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x71)
         r = await rec
         got = await mw.pop_rx_burst(spi, 0, len(payload))
@@ -204,20 +206,21 @@ async def sigrok_ws2812b(dut):
     spi = await mw.setup_dut(dut)
     leds = [[rng.randrange(256) for _ in range(3)] for _ in range(3)]      # (G, R, B) on the wire
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 39, 0, 19, 0)               # 0.8 us / 0.4 us
+    one, zero = 8 * mw.CLK_MHZ // 10, 4 * mw.CLK_MHZ // 10                 # 0.8 us / 0.4 us
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, one - 1, 0, zero - 1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x07)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
     await mw.load_program(spi, mw.load_verified_rules("ws2812b_tx"))
     data = [b for led in leds for b in led]
     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[:8])
-    rec = cocotb.start_soon(record(dut, 3000 + len(data) * 8 * 60 + 3000,
+    rec = cocotb.start_soon(record(dut, 3000 + len(data) * 8 * (one + zero) + 3000,
                                    {"din": lambda: (int(dut.uo_out.value) >> 2) & 1}))
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x01)
     await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data[8:])
     sig = await rec
     highs = [n for v, n in _runs(sig["din"]) if v == 1]
-    assert all(n in (20, 40) for n in highs), sorted(set(highs))
-    bits = [1 if n == 40 else 0 for n in highs]
+    assert all(n in (zero, one) for n in highs), sorted(set(highs))
+    bits = [1 if n == one else 0 for n in highs]
     assert [int("".join(map(str, bits[k:k + 8])), 2) for k in range(0, len(bits), 8)] == data
     assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
     write_capture("ws2812b", sig, "rgb_led_ws281x:din=din", "rgb_led_ws281x=rgb",
@@ -248,12 +251,12 @@ async def sigrok_can_frame(dut):
     arbitration loss on ACK or a spurious stuff bit in EOF, and even earlier in the ACK slot when the
     CRC ends in four ones). Both frames here have a CRC that ends in four ones, so they fail without
     that step."""
-    BIT = 200
+    BIT = 4 * mw.CLK_MHZ
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x70)
     await mw.write_cfg(spi, mw.CFG_OD_MASK, 0x01)
     await mw.write_cfg(spi, mw.CFG_UIO_OUT_SEL0, 0x00)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 149, 0, 49, 0)      # sampled at 75% of the bit
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 3 * BIT // 4 - 1, 0, BIT // 4 - 1, 0)      # sampled at 75% of the bit
     await mw.write_cfg(spi, mw.CFG_ENG0_IN_MUX, 0x00)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x80)
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x04)
@@ -334,7 +337,7 @@ async def sigrok_usb_ls_data(dut):
     spi = await mw.setup_dut(dut)
     await mw.write_cfg(spi, mw.CFG_UO_OUT_SEL0, 0x00, 0x01)                # D- on uo[2], D+ on uo[3]
     await mw.write_cfg(spi, mw.CFG_CRC_POLY_LO, 0x01, 0xA0, 0x07)
-    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, 31, 0, 32, 0)               # 33 cycles per bit
+    await mw.write_cfg(spi, mw.CFG_ENG0_T0_LO, mw.USB_BIT - 2, 0, mw.USB_BIT - 1, 0)
     await mw.write_cfg(spi, mw.CFG_ENG0_CNT_AUX, 0x57)
     await mw.write_cfg(spi, mw.CFG_ENG0_CTRL_EV, 0x00)
     await mw.write_cfg(spi, mw.CFG_ENG0_MATCH_MODE, 0x08)
@@ -345,7 +348,7 @@ async def sigrok_usb_ls_data(dut):
         data = [rng.choice((0x7F, 0xFE, 0xFF, rng.randrange(256))) for _ in range(8)]
         await mw.write_cfg(spi, mw.CFG_ENG0_CONST_CFG, pid)
         await mw.spi_xfer(spi, [mw.CMD_PUSH_TX, 0x00] + data)
-        rec = cocotb.start_soon(record(dut, 33 * 150, {"dm": uo(2), "dp": uo(3)}))
+        rec = cocotb.start_soon(record(dut, mw.USB_BIT * 150, {"dm": uo(2), "dp": uo(3)}))
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x11)
         part = await rec
         await mw.write_cfg(spi, mw.CFG_RUN_MERGE, 0x10)

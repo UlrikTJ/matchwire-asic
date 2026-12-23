@@ -13,6 +13,8 @@ jobs that need more time or more cores. They were last run on a 12-thread Ubuntu
 | Gate-level simulation, final v1.4 build | The same 61 tests, seven at a time | 61 / 61, and 15 / 15 sigrok decodes, 1 h 23 min | December 23, 2026 |
 | Gate-level simulation, Ethernet frames | The 5 tests added since, on both builds | 5 / 5 on each | December 23, 2026 |
 | Fuzz campaign, Ethernet frames, Icarus 13.0 | 8 seeds × scale 6 of `fuzz_eth_frame_tx` | 384 random frames, 0 failures | December 23, 2026 |
+| Whole suite with a 60 MHz clock (`CLK_MHZ=60`) | All 66 cocotb tests on the Verilog, on Verilator and on Icarus | 66 / 66 on each, and 15 / 15 sigrok decodes | December 23, 2026 |
+| Fuzz campaign at 60 MHz, Verilator | 20 seeds × scale 1 × 17 fuzzers | 340 runs, 0 failures | December 23, 2026 |
 
 The silicon is frozen, so nothing found here can change `src/`, `src/config.json` or the hardware in
 `chisel/src/main`. Fixes go into rule programs, tests, tools and docs. Campaign output stays out of

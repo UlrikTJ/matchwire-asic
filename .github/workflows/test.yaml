@@ -71,7 +71,14 @@ jobs:
             test/tb.fst
 
   cocotb-icarus:
+    name: cocotb-icarus (${{ matrix.clk_mhz }} MHz)
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        clk_mhz: [50, 60]
+    env:
+      CLK_MHZ: ${{ matrix.clk_mhz }}  # project clock of the simulated chip, read by test/test.py
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
@@ -135,7 +142,7 @@ jobs:
         if: success() || failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results
+          name: test-results-${{ matrix.clk_mhz }}mhz
           path: |
             test/tb.fst
             src/MatchWireTop.v

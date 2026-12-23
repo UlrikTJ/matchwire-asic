@@ -329,7 +329,7 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `spi_master_mode0` – `mode3` | 1×12 | 7/12 | 4 | Full duplex with a single shift action in all four modes. CS_N stays low while the TX FIFO has bytes, with one idle half period of SCLK between bytes, so a multi-byte command is one frame |
 | `spi_slave_mode0` / `spi_slave_cs_mode0` | 1×12 | 7 / 12 | 4 / 6 | External SCLK on `inB`; the CS version uses an event pin for CS, tri-states MISO and keeps a queued reply for the next frame |
 | `i2c_master_tx` | 2×24 | 24/24 | 16 | Writes the whole TX FIFO as one transaction (START, bytes, STOP); checks every ACK, and on a NACK raises the IRQ, drops the rest and sends STOP. Same bit, START, STOP and bus-free timing as the 1×48 master; needs match mode `0x08` |
-| `i2c_master_bidir_1x48` | 1×48 | 44/48 | 29 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP. START hold, repeated-START setup, STOP setup and bus-free time are each 2(T0+1) cycles, which meets UM10204 whenever `tLOW` does; tested at 100 kHz and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
+| `i2c_master_bidir_1x48` | 1×48 | 44/48 | 29 | Write, read and repeated start using the phase flag; on a NACK it raises the IRQ, drops everything left in the TX FIFO and sends STOP. START hold, repeated-START setup, STOP setup and bus-free time are each 2(T0+1) cycles, which meets UM10204 whenever `tLOW` does; tested in standard mode and at the 400 kHz setting (`T0 = 32`, `T1 = 29`, about 388 kHz) |
 | `i2c_target_slave` | 2×24 | 24/24 | 13 | Hardware 7-bit address match |
 | `spi_snoop_trigger` + `fault_injector` | 2 × 1×12 | 10 + 4 | 5 + 3 | Byte match on a live bus fires an event; the injector pulls the line low for T1+1 cycles, T0+1 cycles after the trigger (the trigger lands 120 ns after the matching byte; with T0 = 1 the glitch starts at 160 ns) |
 | `ws2812b_tx` | 1×12 | 12/12 | 5 | Pulse-width encoding with `T0`/`T1` |
@@ -352,6 +352,28 @@ Each entry in that file also has a `setup` block with the engine settings the pr
 | `nec_ir_rx` | 2×24 | 21/24 | 9 | NEC IR pulse-distance decode; a repeat code raises the IRQ with no data; a mark, space or leader space that runs too long drops back to idle |
 | `photonic_coincidence` / `photonic_timestamp` / `event_spi_dac_tx` | 1×12 | 8 / 11 / 7 | 4 / 8 / 4 | Coincidence strobe, 20 ns ΔT timestamps, SPI DAC driven from the event bus |
 | `photonic_dt_primary` + `photonic_dt_secondary` | 2 × 1×12 | 11 + 2 | 6 + 2 | Two-engine ΔT tagger (E0 and E1, both capturing timestamps); measures signed gaps. E1 (the B side) has no dead time; E0 ignores new A edges during readout, and its strobe (`outA`) and `Ev0` fire for every pair with `\|dT\| <= T0` (including `+1` and negative `dT`) |
+
+### Timer values at 50 and 60 MHz
+
+The rules don't depend on the clock, but the timer values do. The tests use these:
+
+| Program | Speed or timing | 50 MHz `T0` / `T1` | 60 MHz `T0` / `T1` |
+| :--- | :--- | :---: | :---: |
+| `uart_tx` / `uart_rx` | 115,200 baud (`T1` is for the receiver) | 433 / 216 | 520 / 259 |
+| `i2c_master_bidir_1x48` | Fast mode: 388 kHz at 50 MHz, 400 kHz at 60 MHz | 32 / 29 | 38 / 32 |
+| `i2c_master_bidir_1x48` | Standard mode, 83 kHz ([why not 100](../README.md#known-limitations)) | 197 / 4 | 237 / 4 |
+| `ws2812b_tx` | 0.8 µs and 0.4 µs pulses | 39 / 19 | 47 / 23 |
+| `dmx512_tx` | 250 kbaud | 199 / 399 | 239 / 479 |
+| `can_20a_tx_arb` | 250 kbit/s, sampled at 75% | 149 / 49 | 179 / 59 |
+| `usb_ls_dpll_rx` | 1.5 Mbit/s | 32 / 15 | 39 / 18 |
+| `usb_ls_diff_tx` | 1.515 Mbit/s at 50 MHz, 1.5 at 60 MHz | 31 / 65 | 38 / 79 |
+| `usb_ls_data_crc16_tx` | 1.515 Mbit/s at 50 MHz, 1.5 at 60 MHz | 31 / 32 | 38 / 39 |
+| `eth_10baset_tx` / `eth_10baset_fcs32_tx` | 10 Mbit/s | 1 / 2 | 2 / 2 |
+| `eth_10baset_sfd_rx` | 10 Mbit/s | 2 / 4 | 3 / 5 |
+| `onewire_master_tx` | Standard speed (simulated 5–6 times faster) | 299 / 3499 | 359 / 4199 |
+| `nec_ir_rx` | 1.2 ms / 1.125 ms at 50 MHz, 1.092 ms for both at 60 MHz (simulated 50–60 times faster) | 59999 / 56249 | 65535 / 65535 |
+
+At 60 MHz the 16-bit timer ends at 1.092 ms instead of 1.311 ms, which is why `nec_ir_rx` can't keep its 50 MHz times there. [matchwire_timing.py](../host/matchwire_timing.py) works out the values for UART, SPI, I²C and WS2812B at any clock.
 
 ### Sending Ethernet frames
 
@@ -378,7 +400,7 @@ E0 has too few counters to count bits, bytes and the length of the frame at once
 - For any length: use an SCLK of `clk/4`, send four bytes, pause for four byte times, then send one byte every 40 clocks. That keeps the FIFO half full, which leaves room for the host to drift by about four bytes in either direction over the frame. At this speed the port is write-only, since MISO needs `clk/8` or slower.
 - Without the pause, a host that needs `P` clocks per byte (42 or more) can send `1 + 320 / (P − 40)` bytes: 161 at 42 clocks, 65 at 45, 33 at 50 and 14 at 64 (`clk/8` with no gaps).
 
-The demo board's RP2040 generates the chip's clock, so firmware can lock its byte rate to the wire. That needs PIO or paced DMA; bit-banging from MicroPython is far too slow. We haven't written that firmware. The timing above comes from simulation.
+The demo board's RP2350 generates the chip's clock, so firmware can lock its byte rate to the wire. That needs PIO or paced DMA; bit-banging from MicroPython is far too slow. We haven't written that firmware. The timing above comes from simulation.
 
 **If the host falls behind**, the frame is cut off without an FCS as soon as a late byte turns up, so receivers drop it. Past 60 bytes the chip can't tell a late byte from the end of the frame, so there the frame ends early with a valid FCS, and only the leftover bytes give the problem away. Either way the line then stays silent, and within 1.3 ms E0's watchdog fault raises `host_irq` in place of the normal interrupt. Call `setup_eth_frame_tx()` again to recover. At 60 MHz the watchdog's 16 bits cover frames up to about 1,340 bytes; for longer ones, turn it off and use a timeout in the host.
 
@@ -394,7 +416,7 @@ What each program leaves out, or needs the host to do:
 - **`manchester_rx`**: the first bit of every burst must be 1. **`i2s_stereo_tx`**: 8-bit words; after a TX underrun the next word always goes out as Left.
 - **`usb_nrzi_stuff_tx`** / **`usb_nrzi_unstuff_rx`**: made for each other. The transmitter's end of packet is one bit of SE0 where USB uses two, and the receiver relies on that: it sees one line, on which a real 2-bit SE0 looks like more data, so it usually adds a stray byte (mostly `0xFB`) after the packet. For standard low-speed USB use `usb_ls_data_crc16_tx` and `usb_ls_dpll_rx`.
 - **`usb_ls_diff_tx`**: idles with both lines released, so on push-pull `uo_out` pins it shows SE0 between packets; use `uio` pins. **`usb_ls_data_crc16_tx`**: drives J while idle, and its last CRC bit is one cycle short (20 ns at 50 MHz). **`usb_ls_dpll_rx`**: doesn't flag bit-stuff errors.
-- **`eth_10baset_tx`** and **`eth_10baset_fcs32_tx`** send exactly what's in the FIFO: no preamble or padding, and with FCS-32 a frame cut short by an empty FIFO still gets a valid FCS. For standard frames use `eth_10baset_frame_tx`. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns, a little under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
+- **`eth_10baset_tx`** and **`eth_10baset_fcs32_tx`** send exactly what's in the FIFO: no preamble or padding, and with FCS-32 a frame cut short by an empty FIFO still gets a valid FCS. For standard frames use `eth_10baset_frame_tx`. `eth_10baset_fcs32_tx`'s TP_IDL is 240 ns (200 ns at 60 MHz), under the 250 ns minimum, because its aux count also sets the 4 FCS bytes.
 - **`swd_master_1x48`**: queue a write's 4 data bytes before the engine reaches the data phase. Bytes that arrive late are sent as the wrong word or run as line resets. All 48 rules are in use, so there's no room to wait for them.
 - **`modbus_crc16_tx`**: no parity bit (8E1); 8N2 is the Modbus RTU framing without parity.
 - **`jtag_tap_master`**: with `n_cfg` below 7, the captured TDO bits land in the top bits of the RX byte.

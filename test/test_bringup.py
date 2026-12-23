@@ -88,7 +88,7 @@ async def _run_sync(dut, board, fn, half_cycles=3):
 
 
 async def _reset_and_board(dut):
-    cocotb.start_soon(mw.Clock(dut.clk, 20, unit="ns").start())
+    cocotb.start_soon(mw.Clock(dut.clk, mw.CYCLE_PS, unit="ps").start())
     dut.ena.value = 1
     dut.rst_n.value = 0
     dut.host_sclk.value = 0
@@ -117,13 +117,13 @@ async def bringup_end_to_end_checks_and_demos(dut):
     board = await _reset_and_board(dut)
 
     # 1. bringup_check verifies WHOAMI (0xA5), VERSION (0x14), sticky/wdog==0, advancing timestamp
-    host, transport = await _run_sync(dut, board, lambda: bringup_check(board, clock_hz=50_000_000, settle_fn=board.settle))
+    host, transport = await _run_sync(dut, board, lambda: bringup_check(board, clock_hz=mw.CLK_HZ, settle_fn=board.settle))
     assert transport.read_irq() == 0
 
     # 2. demo_uart_tx: attach UART monitor before pushing message so demo_uart_tx's own streaming
     #    loop is verified byte-for-byte on the wire (after the pin is routed and idling high).
     msg = b"Hi"
-    bit_cycles = 10
+    bit_cycles = mw.CLK_MHZ // 5                 # 5 Mbaud
     decoded = []
     done = False
 
@@ -148,7 +148,7 @@ async def bringup_end_to_end_checks_and_demos(dut):
     done_mon = cocotb.start_soon(uart_rx_mon())
     await _run_sync(
         dut, board,
-        lambda: demo_uart_tx(host, message=msg, baud=5_000_000, clock_hz=50_000_000, bundle=bundle),
+        lambda: demo_uart_tx(host, message=msg, baud=5_000_000, clock_hz=mw.CLK_HZ, bundle=bundle),
     )
     for _ in range(100):
         if len(decoded) == len(msg):
@@ -238,8 +238,8 @@ async def bringup_end_to_end_checks_and_demos(dut):
             pairs.append(((uo >> 2) & 1, (uo >> 3) & 1))
 
     eth_task = cocotb.start_soon(eth_sample())
-    await _run_sync(dut, board, lambda: demo_eth_fcs32_tx(host, bundle, payload=payload))
-    await ClockCycles(dut.clk, len(wire) * 40 + 80)
+    await _run_sync(dut, board, lambda: demo_eth_fcs32_tx(host, bundle, payload=payload, clock_hz=mw.CLK_HZ))
+    await ClockCycles(dut.clk, len(wire) * 8 * mw.ETH_BIT + 80)
     rec = False
     await eth_task
     assert all(p != (1, 1) for p in pairs), "TD+ and TD- both high"
@@ -248,11 +248,11 @@ async def bringup_end_to_end_checks_and_demos(dut):
     for bi, byte_val in enumerate(wire):
         for k in range(8):
             b = (byte_val >> k) & 1
-            off = start + (bi * 8 + k) * 5
-            assert pairs[off:off + 2] == [(1 - b, b)] * 2 and pairs[off + 2:off + 5] == [(b, 1 - b)] * 3, (
+            off = start + (bi * 8 + k) * mw.ETH_BIT
+            assert pairs[off:off + mw.ETH_BIT] == mw.eth_cell(b), (
                 f"demo_eth_fcs32_tx: byte {bi} bit {k} mismatch at sample {off}"
             )
-    tp = start + len(wire) * 8 * 5
+    tp = start + len(wire) * 8 * mw.ETH_BIT
     assert pairs[tp:tp + 12] == [(1, 0)] * 12 and all(p == (0, 0) for p in pairs[tp + 12:]), "TP_IDL missing"
     assert (board.ui_in.value & 0xF8) == 0x08, f"ui_in[7:3] clobbered: 0x{board.ui_in.value:02x}"
     sticky = await _run_sync(dut, board, lambda: host.read_sticky_err())

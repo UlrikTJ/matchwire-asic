@@ -395,10 +395,13 @@ def setup_eth_frame_tx(host, bundle, clock_hz=50_000_000, wdog_limit=0xFFFF):
     host.set_run_merge(run_mask=0x05, merge_01=True)
 
 
-def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
+def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5, clock_hz=50_000_000):
     """Stream an IEEE 802.3 10BASE-T frame with E0 hardware CRC-32 FCS (uses E0 8-deep TX FIFO)."""
     if len(payload) > 8:
         raise ValueError("Burst payload exceeds E0 8-byte TX FIFO depth")
+    if clock_hz not in (50_000_000, 60_000_000):
+        raise ValueError("10BASE-T frames need a 50 or 60 MHz project clock")
+    bit = clock_hz // 10_000_000
     host.set_run_merge(run_mask=0)
     host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
     _release_uio_outputs(host)
@@ -408,6 +411,6 @@ def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
     host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)
     # Write only CRC_CTRL so the shared 16-bit CRC polynomial (E1..E3) is not overwritten
     host.write_cfg(CfgAddr.CRC_CTRL, 0x0B)
-    host.configure_engine(0, t0=1, t1=2, n_cfg=7, aux_cfg=3, const_cfg=pid & 0xFF, msb_first=False)
+    host.configure_engine(0, t0=bit // 2 - 1, t1=bit - bit // 2 - 1, n_cfg=7, aux_cfg=3, const_cfg=pid & 0xFF, msb_first=False)
     host.push_tx(0, list(payload))
     host.set_run_merge(run_mask=0x01, merge_01=True)

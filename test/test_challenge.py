@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import programs as cp  # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sigrok_captures")
-CYCLE_NS = 20
+CYCLE_NS = mw.CYCLE_NS
 
 
 def now_cycle():
@@ -68,10 +68,10 @@ def write_capture(name, rec, end_cycle, decoder, annotations, expected, cycle_ns
     import json
     os.makedirs(OUT, exist_ok=True)
     scale = next(s for s in (100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1000, 100, 10, 1)
-                 if cycle_ns % s == 0)
+                 if cycle_ns % s == 0 or s == 1)
     unit = {100_000_000: "100ms", 10_000_000: "10ms", 1_000_000: "1ms", 100_000: "100us",
             10_000: "10us", 1000: "1us", 100: "100ns", 10: "10ns", 1: "1ns"}[scale]
-    per = cycle_ns // scale
+    per = cycle_ns / scale
     names = list(rec.log)
     ids = {n: chr(33 + i) for i, n in enumerate(names)}
     t0 = min(rec.log[n][0][0] for n in names)
@@ -84,15 +84,15 @@ def write_capture(name, rec, end_cycle, decoder, annotations, expected, cycle_ns
     for c, n, v in events:
         if c > end_cycle:
             continue
-        t = (c - t0) * per
+        t = round((c - t0) * per)
         if t == 0:
             continue
         if t != last:
             lines.append(f"#{t}")
             last = t
         lines.append(f"{v}{ids[n]}")
-    if end_cycle > t0 and (end_cycle - t0) * per > last:
-        lines.append(f"#{(end_cycle - t0) * per}")
+    if end_cycle > t0 and round((end_cycle - t0) * per) > last:
+        lines.append(f"#{round((end_cycle - t0) * per)}")
     with open(os.path.join(OUT, name + ".vcd"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     with open(os.path.join(OUT, name + ".json"), "w") as fh:
@@ -183,9 +183,10 @@ async def challenge_morse(dut):
         expected += list(w) + [w]
     write_capture("challenge_morse", rec, end, f"morse:data=key:timeunit={unit * CYCLE_NS * 1e-9:g}",
                   "morse=letter:word", expected)
-    # real speed: 20 WPM is a 60 ms unit, which the prescaler splits exactly at 50 MHz
-    t0, a, n = cp.prescaler_split(3_000_000)
-    assert (t0 + 1) * (a + 1) * (n + 1) == 3_000_000
+    # real speed: 20 WPM is a 60 ms unit, which the prescaler splits exactly at 50 and 60 MHz
+    real = 60_000 * mw.CLK_MHZ
+    t0, a, n = cp.prescaler_split(real)
+    assert (t0 + 1) * (a + 1) * (n + 1) == real
 
 
 # --------------------------------------------------------------------------------------------
@@ -332,7 +333,7 @@ def maple_decode(rec, a="sdcka", b="sdckb"):
 async def challenge_maple_bus(dut):
     spi = await mw.setup_dut(dut)
     dut.i2c_bus_en.value = 1
-    prog = cp.maple_bus(slot_cycles=12)
+    prog = cp.maple_bus(slot_cycles={50: 12, 60: 14}[mw.CLK_MHZ])          # 480 or 467 ns per bit
     await load(spi, prog)
     frames = [cp.maple_frame(0x01, 0x20, 0x00, []),                      # device info request
               cp.maple_frame(0x09, 0x20, 0x00, [0x00000001]),            # get condition, controller
