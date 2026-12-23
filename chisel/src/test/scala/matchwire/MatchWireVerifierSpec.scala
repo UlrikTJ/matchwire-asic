@@ -237,7 +237,7 @@ class MatchWireVerifierSpec extends AnyFlatSpec with Matchers {
     rCanRace.warnings.exists(_.contains("2-FF self-readback hazard on outA/inA")) should be (true)
   }
 
-  it should "reject injected mutations programmatically across all 41 catalog protocols" in {
+  it should "reject injected mutations programmatically across all 43 catalog protocols" in {
     for (entry <- ProtocolCatalog.all) {
       val cfg = entry.verifyCfg
       // 1. Capacity overflow mutation: pad past bankCapacity

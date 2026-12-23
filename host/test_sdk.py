@@ -34,6 +34,7 @@ from host.tt_rp2040_bringup import (
     demo_photonic_coincidence,
     demo_spi_snoop_fault,
     demo_uart_tx,
+    setup_eth_frame_tx,
 )
 
 
@@ -330,6 +331,8 @@ def test_ci_emitted_verified_bitstreams_bit_exact():
         "can_20a_tx_arb": 37,
         "jtag_tap_master": 16,
         "eth_10baset_fcs32_tx": 15,
+        "eth_10baset_frame_tx": 24,
+        "eth_10baset_frame_clock": 10,
         "modbus_crc16_tx": 12,
         "usb_ls_data_crc16_tx": 24,
         "swd_master_1x48": 48,
@@ -400,6 +403,8 @@ def test_bundle_setup_matches_tested_engine_config():
         "can_20a_tx_arb": (0x37, True),
         "swd_master_1x48": (0x37, False),
         "eth_10baset_fcs32_tx": (0x37, False),
+        "eth_10baset_frame_tx": (0x67, False),
+        "eth_10baset_frame_clock": (0x3C, None),
         "modbus_crc16_tx": (0x17, False),
         "usb_ls_data_crc16_tx": (0x57, False),
         "framed_crc16_tx": (0x17, True),
@@ -414,6 +419,7 @@ def test_bundle_setup_matches_tested_engine_config():
         "framed_crc16_tx": (0x1021, 0x01),
         "swd_master_1x48": (0x0001, 0x04),
         "eth_10baset_fcs32_tx": (None, 0x0B),
+        "eth_10baset_frame_tx": (None, 0x0B),
         "modbus_crc16_tx": (0xA001, 0x05),
         "usb_ls_data_crc16_tx": (0xA001, 0x07),
     }
@@ -471,6 +477,28 @@ def test_apply_verified_setup_writes_engine_match_mode_and_crc():
 
     with pytest.raises(ValueError):
         host.apply_verified_setup(0, {"rules_hex": []})
+
+
+def test_setup_eth_frame_tx_register_values():
+    bundle = {"schema_version": 1, "protocols": _bundle_or_skip()["protocols"]}
+    frames = []
+    host = MatchWireHost(lambda frame: frames.append(list(frame)) or [0] * len(frame))
+    for clock_hz, e0, e2 in (
+        (50_000_000, [1, 0, 2, 0], [0x9B, 0x0A, 39, 0]),   # 2 + 3 cycles per bit, 2715
+        (60_000_000, [2, 0, 2, 0], [0xBB, 0x0C, 47, 0]),   # 3 + 3 cycles per bit, 3259
+    ):
+        frames.clear()
+        setup_eth_frame_tx(host, bundle, clock_hz=clock_hz)
+        assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_T0_LO)] + e0 + [0x67, 0xD5, 0xDD, 0x2C, 0xFF, 0xFF] in frames
+        assert [SpiCmd.WRITE_CFG, CfgAddr.eng(2, CfgAddr.OFF_T0_LO)] + e2 + [0x3C, 0x00, 0xDD, 0x00, 0x00, 0x00] in frames
+        assert [SpiCmd.WRITE_CFG, CfgAddr.eng(0, CfgAddr.OFF_MATCH_MODE), 0x08] in frames
+        assert [SpiCmd.WRITE_CFG, CfgAddr.CRC_CTRL, 0x0B] in frames
+        assert frames[0] == [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x00]
+        assert frames[-1] == [SpiCmd.WRITE_CFG, CfgAddr.RUN_MERGE, 0x15]
+        committed = {tx[1] for tx in frames if tx[0] == SpiCmd.COMMIT_RULE}
+        assert committed == {(bank << 4) | slot for bank in (0, 1, 2) for slot in range(12)}
+    with pytest.raises(ValueError):
+        setup_eth_frame_tx(host, bundle, clock_hz=10_000_000)
 
 
 def test_rp2040_demoboard_spi_transport_and_bringup():

@@ -2636,6 +2636,60 @@ class MatchWireProtocolSpec extends AnyFlatSpec with ChiselSim with Matchers {
     }
   }
 
+  it should "send a whole 64-byte 10BASE-T Ethernet frame from 8 host bytes (E0 + E2 timekeeper)" in {
+    simulate(new MatchWireTop()) { dut =>
+      resetDut(dut)
+      val spi = new HostSpiDriver(dut)
+
+      spi.writeCfg(CfgAddr.UoOutSel0, 0x00, 0x01)
+      spi.writeCfg(CfgAddr.CrcCtrl, 0x0b)
+      val b0 = CfgAddr.EngBase
+      spi.writeCfg(b0 + CfgAddr.OffT0Lo, 1, 0)
+      spi.writeCfg(b0 + CfgAddr.OffT1Lo, 2, 0)
+      spi.writeCfg(b0 + CfgAddr.OffCntAuxCfg, 0x67)
+      spi.writeCfg(b0 + CfgAddr.OffConstCfg, 0xd5)
+      spi.writeCfg(b0 + CfgAddr.OffCtrlEv, 0x2c) // evIn0 = E2.Ev0 (channel 4), evIn1 = E2.Ev1 (channel 5)
+      spi.writeCfg(b0 + CfgAddr.OffMatchMode, 0x08)
+      spi.loadProgram(0, Protocols.eth10BaseTFrameTx2x24Rules())
+      val b2 = CfgAddr.EngBase + 2 * CfgAddr.EngStride
+      spi.writeCfg(b2 + CfgAddr.OffT0Lo, 2715 & 0xff, 2715 >> 8)
+      spi.writeCfg(b2 + CfgAddr.OffT1Lo, 39, 0)
+      spi.writeCfg(b2 + CfgAddr.OffCntAuxCfg, 0x3c)
+      spi.writeCfg(b2 + CfgAddr.OffCtrlEv, 0x00) // evIn0 = E0.Ev0
+      spi.loadProgram(2, Protocols.eth10BaseTFrameClockRules())
+
+      val data = "MatchWir".map(_.toInt)
+      spi.pushTx(0, data)
+      val pairs = ArrayBuffer[(Int, Int)]()
+      spi.onCycle = () => {
+        val uo = dut.io.uo_out.peek().litValue.toInt
+        pairs += (((uo >> 2) & 1, (uo >> 3) & 1))
+      }
+      spi.writeCfg(CfgAddr.RunMerge, 0x15)
+      spi.step(72 * 40 + 14 * 40)
+      spi.onCycle = () => ()
+
+      val padded = data ++ Seq.fill(60 - data.length)(0)
+      val crc = new java.util.zip.CRC32()
+      padded.foreach(b => crc.update(b))
+      val wire = Seq.fill(7)(0x55) ++ Seq(0xd5) ++ padded ++ (0 until 4).map(i => ((crc.getValue >> (8 * i)) & 0xff).toInt)
+      val start = pairs.indexWhere(_ != ((0, 0)))
+      start should be >= 0
+      for (bi <- wire.indices; k <- 0 until 8) {
+        val b = (wire(bi) >> k) & 1
+        val off = start + (bi * 8 + k) * 5
+        pairs.slice(off, off + 2) should be (Seq.fill(2)((1 - b, b)))
+        pairs.slice(off + 2, off + 5) should be (Seq.fill(3)((b, 1 - b)))
+      }
+      val tp = start + wire.length * 40
+      pairs.slice(tp, tp + 14) should be (Seq.fill(14)((1, 0))) // 280 ns of TP_IDL
+      pairs.drop(tp + 14).forall(_ == ((0, 0))) should be (true)
+      (spi.readStatus(StatusIdx.IrqSticky) & 0x01) should be (1)
+      (spi.readStatus(StatusIdx.StickyErr) & 0x8f) should be (0)
+      spi.readStatus(StatusIdx.RunWdog) should be (0x05)
+    }
+  }
+
   it should "emulate Modbus RTU 8N2 UART + Hardware Reflected CRC-16 TX" in {
     simulate(new MatchWireTop()) { dut =>
       resetDut(dut)

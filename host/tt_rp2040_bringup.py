@@ -364,6 +364,37 @@ def demo_spi_snoop_fault(
     host.set_run_merge(run_mask=0x03)
 
 
+def setup_eth_frame_tx(host, bundle, clock_hz=50_000_000, wdog_limit=0xFFFF):
+    """Start the 10BASE-T frame transmitter: E0 (banks 0+1) sends, E2 keeps time, TD+/TD- are uo_out[2]/[3].
+
+    It sends link pulses while idle. Send a frame with host.push_tx(0, frame), where frame starts at the
+    destination MAC address: the chip adds the preamble, pads to 60 bytes and appends the FCS. Wait for the
+    IRQ before pushing the next one.
+
+    The whole frame has to go in one SPI burst at about the speed of the wire, 40 project clocks per byte at
+    50 MHz (see "Sending Ethernet frames" in docs/ARCHITECTURE.md). Bit-banged DemoBoardSpiTransport is far
+    too slow for that. If the host falls behind, the line goes silent and the watchdog fault of E0 is set:
+    call this again to recover.
+    """
+    if clock_hz not in (50_000_000, 60_000_000):
+        raise ValueError("10BASE-T frames need a 50 or 60 MHz project clock")
+    bit = clock_hz // 10_000_000
+    byte = 8 * bit
+    host.set_run_merge(run_mask=0)
+    host.flush_fifo(tx_mask=0x01, rx_mask=0x01)
+    host.clear_sticky()
+    host.clear_irq(0x01)
+    meta = host.load_verified_protocol(0, bundle, "eth_10baset_frame_tx")
+    host.apply_verified_setup(0, meta, t0=bit // 2 - 1, t1=bit - bit // 2 - 1, ev_in0=4, ev_in1=5, wdog_limit=wdog_limit)
+    host.set_ev_pin_sel(0, 13, 13)
+    meta = host.load_verified_protocol(2, bundle, "eth_10baset_frame_clock")
+    host.apply_verified_setup(2, meta, t0=68 * byte - 5, t1=byte - 1, ev_in0=0)
+    host.set_ev_pin_sel(2, 13, 13)
+    host.route_uo_out(0, 0)  # uo_out[2] <- E0.outA (TD+)
+    host.route_uo_out(1, 1)  # uo_out[3] <- E0.outB (TD-)
+    host.set_run_merge(run_mask=0x05, merge_01=True)
+
+
 def demo_eth_fcs32_tx(host, bundle, payload=b"Hi", pid=0xD5):
     """Stream an IEEE 802.3 10BASE-T frame with E0 hardware CRC-32 FCS (uses E0 8-deep TX FIFO)."""
     if len(payload) > 8:

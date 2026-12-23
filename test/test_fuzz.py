@@ -23,6 +23,7 @@ from cocotbext.i2c import I2cMemory
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 
 import test as mw
+import test_ethernet as eth
 
 FUZZ_SEED = int(os.environ.get("FUZZ_SEED", "1"), 0)
 FUZZ_SCALE = float(os.environ.get("FUZZ_SCALE", "1"))
@@ -815,6 +816,31 @@ async def fuzz_eth_fcs32_tx(dut):
         tp = start + len(wire) * 8 * 5
         assert pairs[tp:tp + 12] == [(1, 0)] * 12 and all(p == (0, 0) for p in pairs[tp + 12:]), "TP_IDL missing"
         assert await mw.read_status(spi, mw.STAT_STICKY_ERR) == 0
+
+
+@cocotb.test()
+async def fuzz_eth_frame_tx(dut):
+    """eth_10baset_frame_tx + eth_10baset_frame_clock: random frames from hosts with random timing. SCLK is
+    asynchronous to the chip. The host either paces its bytes at the wire's speed to within 0.3%, or
+    starts right away and is up to twice as slow, with a frame short enough for that speed. The whole wire must match
+    the standard, FCS included, at the 50 and 60 MHz settings."""
+    rng = fuzz_rng(dut, "fuzz_eth_frame_tx")
+    spi = await mw.setup_dut(dut)
+    trace = []
+    cocotb.start_soon(eth.record_td(dut, trace))
+    for mhz in (50, 60):
+        await eth.setup_tx(dut, spi, mhz)
+        wire = eth.byte_cycles(mhz)
+        for _ in range(n_cases(4)):
+            if rng.random() < 0.5:
+                period, pause, longest = wire * rng.uniform(0.997, 1.003), 4 * wire, 250
+            else:
+                period, pause = rng.uniform(wire + 2, 2 * wire), 0
+                longest = min(150, 1 + int(8 * wire / (period - wire)))
+            size = longest if rng.random() < 0.2 else rng.randrange(1, longest + 1)
+            frame = bytes(rng.randrange(256) for _ in range(size))
+            await eth.send_and_check(dut, spi, trace, frame, mhz, byte_period=period, pause=pause,
+                                     half=rng.uniform(1.6, min(4.0, period / 16)), phase=rng.random())
 
 
 # --------------------------------------------------------------------------------------------

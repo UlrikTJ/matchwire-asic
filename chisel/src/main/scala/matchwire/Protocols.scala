@@ -2417,6 +2417,151 @@ object Protocols {
   }
 
   /**
+   * 24-Rule 10BASE-T transmitter for whole Ethernet frames (2x24 on E0, needs eth10BaseTFrameClockRules on E2).
+   * Sends [7 x 0x55] + [0xD5 SFD] + [TX FIFO bytes, then zeros up to 60 bytes] + [FCS-32] + [TP_IDL], waits out the
+   * gap between frames and raises the IRQ. While idle it sends a link pulse on every 7th tick from E2.
+   * Requires E0 CrcCtrl=0x0B, constCfg=0xD5, msbFirst=0, nCfg=7, auxCfg=6 (7 preamble bytes, 7 x (T0+1) cycles of
+   * TP_IDL and 7 link ticks), inA on constant 0 (the padding shifts it in), evIn0/evIn1 = E2's Ev0/Ev1 and
+   * phaseKeyMode: outC marks that padding has begun.
+   * E2 times the frame: its Ev0 lands on the byte boundary after the 60th byte and on every one after that, after the
+   * 4th FCS byte and at the end of the gap. The frame ends at the first of those boundaries with an empty FIFO.
+   * A byte that shows up after padding began means the host was too slow. The frame is cut there with no FCS, and
+   * the engine waits in GAP, silent, because GAP only ends with an empty FIFO. The watchdog then reports it.
+   */
+  def eth10BaseTFrameTx2x24Rules(): Seq[Rule] = {
+    val IDLE    = 0
+    val PRE_H1  = 1
+    val PRE_H2  = 2
+    val DATA_H1 = 3
+    val DATA_H2 = 4
+    val FCS_H1  = 5
+    val FCS_H2  = 6
+    val TP_IDL  = 7
+    val GAP     = 8
+    val LINK_1  = 9
+    val LINK_2  = 10
+    Seq(
+      Rule(Key(state = Some(IDLE), txValid = Some(1)),
+           Act(PRE_H1, outA = OutOp.Drive0, outB = OutOp.Drive1, outC = OutCOp.Drive0, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireEv0),
+           name = "efr_start"),
+      Rule(Key(state = Some(IDLE), txValid = Some(0), auxZero = Some(1), evIn = Some(2), evInMask = Some(2)),
+           Act(LINK_1, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "efr_link_pulse"),
+      Rule(Key(state = Some(IDLE), txValid = Some(0), evIn = Some(2), evInMask = Some(2)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, aux = AuxOp.Dec),
+           name = "efr_link_tick"),
+      Rule(Key(state = Some(IDLE)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "efr_idle"),
+      Rule(Key(state = Some(PRE_H1), timerZero = Some(1)),
+           Act(PRE_H2, outA = OutOp.Toggle, outB = OutOp.Toggle, timer = TimerOp.LoadT1),
+           name = "efr_pre_h2"),
+      Rule(Key(state = Some(PRE_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(PRE_H1, timer = TimerOp.LoadT0, cnt = CntOp.Dec),
+           name = "efr_pre_bit"),
+      Rule(Key(state = Some(PRE_H2), auxZero = Some(0), timerZero = Some(1), cntZero = Some(1)),
+           Act(PRE_H1, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "efr_pre_byte"),
+      Rule(Key(state = Some(PRE_H2), auxZero = Some(1), timerZero = Some(1), cntZero = Some(1)),
+           Act(DATA_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadConst, cnt = CntOp.LoadNCfg),
+           name = "efr_sfd"),
+      Rule(Key(state = Some(DATA_H1), timerZero = Some(1)),
+           Act(DATA_H2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1, crc = CrcOp.StepSrBit),
+           name = "efr_data_h2"),
+      Rule(Key(state = Some(DATA_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(DATA_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "efr_data_bit"),
+      Rule(Key(state = Some(DATA_H2), auxZero = Some(1), timerZero = Some(1), cntZero = Some(1)),
+           Act(DATA_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg, crc = CrcOp.Reset),
+           name = "efr_first_byte"),
+      Rule(Key(state = Some(DATA_H2), auxZero = Some(0), txValid = Some(1), sameBit = Some(0), timerZero = Some(1), cntZero = Some(1)),
+           Act(DATA_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadTx, fifo = FifoOp.PopTx, cnt = CntOp.LoadNCfg),
+           name = "efr_next_byte"),
+      Rule(Key(state = Some(DATA_H2), auxZero = Some(0), txValid = Some(1), sameBit = Some(1), timerZero = Some(1), cntZero = Some(1)),
+           Act(GAP, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "efr_late_byte"),
+      Rule(Key(state = Some(DATA_H2), auxZero = Some(0), txValid = Some(0), timerZero = Some(1), cntZero = Some(1), evIn = Some(1), evInMask = Some(1)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg, evOut = EvOutOp.FireEv0),
+           name = "efr_fcs"),
+      Rule(Key(state = Some(DATA_H2), timerZero = Some(1), cntZero = Some(1)),
+           Act(DATA_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, outC = OutCOp.Drive1, sr = SrOp.Shift, cnt = CntOp.LoadNCfg),
+           name = "efr_pad_byte"),
+      Rule(Key(state = Some(FCS_H1), timerZero = Some(1)),
+           Act(FCS_H2, outA = OutOp.DriveSrBit, outB = OutOp.DriveInvSr, timer = TimerOp.LoadT1),
+           name = "efr_fcs_h2"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(0)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.Shift, cnt = CntOp.Dec),
+           name = "efr_fcs_bit"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(1), evIn = Some(1), evInMask = Some(1)),
+           Act(TP_IDL, outA = OutOp.Drive1, outB = OutOp.Drive0, timer = TimerOp.LoadT0, aux = AuxOp.LoadAuxCfg),
+           name = "efr_tp_idl"),
+      Rule(Key(state = Some(FCS_H2), timerZero = Some(1), cntZero = Some(1)),
+           Act(FCS_H1, outA = OutOp.DriveInvSr, outB = OutOp.DriveSrBit, timer = TimerOp.LoadT0, sr = SrOp.LoadCrcLo, cnt = CntOp.LoadNCfg),
+           name = "efr_fcs_byte"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(0)),
+           Act(TP_IDL, timer = TimerOp.LoadT0, aux = AuxOp.Dec),
+           name = "efr_tp_idl_hold"),
+      Rule(Key(state = Some(TP_IDL), timerZero = Some(1), auxZero = Some(1)),
+           Act(GAP, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "efr_gap"),
+      Rule(Key(state = Some(GAP), txValid = Some(0), evIn = Some(1), evInMask = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireHostIrq),
+           name = "efr_done"),
+      Rule(Key(state = Some(LINK_1), timerZero = Some(1)),
+           Act(LINK_2, timer = TimerOp.LoadT1),
+           name = "efr_link_hold"),
+      Rule(Key(state = Some(LINK_2), timerZero = Some(1)),
+           Act(IDLE, outA = OutOp.Drive0, outB = OutOp.Drive0),
+           name = "efr_link_end")
+    )
+  }
+
+  /**
+   * 10-Rule timekeeper for eth10BaseTFrameTx2x24Rules (1x12, on E2; drives no pins). evIn0 = E0's Ev0, which E0 fires
+   * as a frame starts and as its FCS starts. T1 = one byte time - 1. T0 = 68 byte times - 5 (preamble, SFD and 60
+   * bytes, less the event latency). nCfg = 12 makes the gap 13 byte times; auxCfg = 3 counts the 4 FCS bytes.
+   * With no frame on the wire it fires Ev1 every (T0+1) x 13 x 4 cycles (2.8 ms), from which E0 times its link pulses.
+   */
+  def eth10BaseTFrameClockRules(): Seq[Rule] = {
+    val LINK  = 0
+    val BYTES = 1
+    val FCS   = 2
+    val GAP   = 3
+    Seq(
+      Rule(Key(state = Some(LINK), evIn = Some(1), evInMask = Some(1)),
+           Act(BYTES, timer = TimerOp.LoadT0),
+           name = "efc_frame_start"),
+      Rule(Key(state = Some(LINK), timerZero = Some(1), cntZero = Some(0), evIn = Some(0), evInMask = Some(1)),
+           Act(LINK, timer = TimerOp.LoadT0, cnt = CntOp.Dec),
+           name = "efc_link_t0"),
+      Rule(Key(state = Some(LINK), timerZero = Some(1), cntZero = Some(1), auxZero = Some(0), evIn = Some(0), evInMask = Some(1)),
+           Act(LINK, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.Dec),
+           name = "efc_link_cnt"),
+      Rule(Key(state = Some(LINK), timerZero = Some(1), cntZero = Some(1), auxZero = Some(1), evIn = Some(0), evInMask = Some(1)),
+           Act(LINK, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireEv1),
+           name = "efc_link_tick"),
+      Rule(Key(state = Some(BYTES), evIn = Some(1), evInMask = Some(1)),
+           Act(FCS, aux = AuxOp.LoadAuxCfg),
+           name = "efc_fcs_start"),
+      Rule(Key(state = Some(BYTES), timerZero = Some(1), evIn = Some(0), evInMask = Some(1)),
+           Act(BYTES, timer = TimerOp.LoadT1, evOut = EvOutOp.FireEv0),
+           name = "efc_byte"),
+      Rule(Key(state = Some(FCS), timerZero = Some(1), auxZero = Some(0)),
+           Act(FCS, timer = TimerOp.LoadT1, aux = AuxOp.Dec),
+           name = "efc_fcs_byte"),
+      Rule(Key(state = Some(FCS), timerZero = Some(1), auxZero = Some(1)),
+           Act(GAP, timer = TimerOp.LoadT1, cnt = CntOp.LoadNCfg, evOut = EvOutOp.FireEv0),
+           name = "efc_fcs_end"),
+      Rule(Key(state = Some(GAP), timerZero = Some(1), cntZero = Some(0)),
+           Act(GAP, timer = TimerOp.LoadT1, cnt = CntOp.Dec),
+           name = "efc_gap"),
+      Rule(Key(state = Some(GAP), timerZero = Some(1), cntZero = Some(1)),
+           Act(LINK, timer = TimerOp.LoadT0, cnt = CntOp.LoadNCfg, aux = AuxOp.LoadAuxCfg, evOut = EvOutOp.FireEv0),
+           name = "efc_gap_end")
+    )
+  }
+
+  /**
    * 12-Rule Modbus RTU UART TX with Hardware Reflected CRC-16 (fits in 1x12 bank).
    * Requires crcReflect=1, crcInitOnes=1, crcXorout=0 (CrcCtrl=0x05), crcPoly=0xA001,
    * msbFirst=0, nCfg=7, auxCfg=1 (2 CRC bytes: Lo then Hi).

@@ -188,10 +188,10 @@ def test_negative_verifier_catches_bugs():
     assert any("Open-drain hazard on outA" in w for w in r_od.warnings)
 
 
-def test_disassemble_and_verify_all_41_verified_bitstreams(capsys, tmp_path):
+def test_disassemble_and_verify_all_43_verified_bitstreams(capsys, tmp_path):
     bundle_path = os.path.join(os.path.dirname(__file__), "verified_bitstreams.json")
     bundle = load_bitstream_bundle(bundle_path)
-    assert len(bundle["protocols"]) == 41
+    assert len(bundle["protocols"]) == 43
 
     for pid, meta in bundle["protocols"].items():
         assert "od_mask_enabled" in meta and "wdog_limit" in meta

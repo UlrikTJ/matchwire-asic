@@ -238,6 +238,19 @@ object ProtocolSetup {
       crcCtrl = Some(0x0b),
       notes = "Uses the CRC-32 that only E0 has, so run it on E0. T0 = 1, T1 = 2. Sends SFD (0xD5) directly without a 7-byte 0x55 preamble; aux_cfg = 3 gives a 240 ns TP_IDL."
     ),
+    "eth_10baset_frame_tx" -> EngineSetup(
+      nCfg = Some(7),
+      auxCfg = Some(6),
+      msbFirst = Some(false),
+      constCfg = Some(0xd5),
+      crcCtrl = Some(0x0b),
+      notes = "Run on E0 with eth_10baset_frame_clock on E2 and ev_in0 = 4, ev_in1 = 5 (E2's events). Leave in_a on 13 (constant 0). T0 = 1, T1 = 2 at 50 MHz; T0 = T1 = 2 at 60 MHz. Set the watchdog (65535 covers a 1514-byte frame at 50 MHz): it's what reports a host that fell behind. Push a frame in one SPI burst and wait for the IRQ before the next."
+    ),
+    "eth_10baset_frame_clock" -> EngineSetup(
+      nCfg = Some(12),
+      auxCfg = Some(3),
+      notes = "Run on E2 with eth_10baset_frame_tx on E0 and ev_in0 = 0 (E0's event 0). T0 = 68 byte times - 5 and T1 = one byte time - 1: 2715 and 39 at 50 MHz, 3259 and 47 at 60 MHz."
+    ),
     "modbus_crc16_tx" -> EngineSetup(
       nCfg = Some(7),
       auxCfg = Some(1),
